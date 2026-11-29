@@ -319,11 +319,10 @@ struct PopularScreen: View {
                 return CGSize(width: cardWidth, height: floor(height))
             }
 
-            // 单列首屏预留一排海报、货架标题与间距；窄窗还需容纳封面下的文字。
+            // 单列首屏预留一排海报、货架标题与间距；条目信息叠在封面上，首屏自然露出下方一排海报。
             let posterRow = defaultTileWidth * 1.5
             let shelfChrome: CGFloat = 12 + 14 + 44 + 4
-            let information: CGFloat = mode == .narrow ? 112 : 0
-            let remaining = viewportHeight - posterRow - shelfChrome - information
+            let remaining = viewportHeight - posterRow - shelfChrome
             // 极矮窗口仍保留可辨识的封面，完整内容继续通过原生滚动访问。
             let height = floor(max(viewportHeight * 0.33, min(viewportHeight * 0.56, remaining)))
             let width = mode == .narrow ? cardWidth : min(400, floor(insetWidth * 0.46))

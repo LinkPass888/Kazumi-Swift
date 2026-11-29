@@ -60,6 +60,15 @@ struct PopularHero: View {
         CGSize(width: coverSize.width, height: effectiveCoverHeight)
     }
 
+    /// 竖排（单列或双栏）卡片整高：有指定 targetCardHeight 则到底，否则沿用 coverSize.height。
+    private var verticalCardHeight: CGFloat {
+        targetCardHeight ?? coverSize.height
+    }
+
+    private var verticalCardSize: CGSize {
+        CGSize(width: cardWidth, height: verticalCardHeight)
+    }
+
     var body: some View {
         Group {
             if isHorizontal {
@@ -100,7 +109,7 @@ struct PopularHero: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(width: cardWidth, height: targetCardHeight, alignment: .bottomLeading)
+                .frame(width: cardWidth, height: verticalCardHeight, alignment: .bottomLeading)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
@@ -183,17 +192,18 @@ struct PopularHero: View {
 
     /// 竖排叠加模式：封面铺满整张卡片高度，不带底部渐变（渐变由 information 背景提供）。
     private var coverFull: some View {
-        GeometryReader { proxy in
-            let fullSize = proxy.size
+        Group {
             if items.isEmpty {
                 PopularCoverPlaceholder(isLoading: true)
+                    .frame(width: verticalCardSize.width, height: verticalCardSize.height)
                     .accessibilityHidden(true)
             } else if items.count == 1, let current {
-                coverButton(current, size: fullSize)
+                coverButton(current, size: verticalCardSize)
             } else {
-                carouselFull(size: fullSize)
+                carouselFull(size: verticalCardSize)
             }
         }
+        .frame(width: verticalCardSize.width, height: verticalCardSize.height)
         .clipped()
         .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
     }
@@ -216,6 +226,7 @@ struct PopularHero: View {
             }
             .scrollTargetLayout()
         }
+        .frame(width: size.width, height: size.height)
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $scrollID)
@@ -441,7 +452,9 @@ struct PopularHero: View {
             && router.selectedDestination == .popular && router.popularPath.isEmpty
     }
 
-    private var coverPixelSize: Int { KazumiImageLoader.pixelSize(for: coverSize) }
+    private var coverPixelSize: Int {
+        KazumiImageLoader.pixelSize(for: isHorizontal ? effectiveCoverSize : verticalCardSize)
+    }
 
     private var nextAdvance: AdvanceRequest? {
         guard isHeroActive, scrollPhase == .idle, items.count > 1,
