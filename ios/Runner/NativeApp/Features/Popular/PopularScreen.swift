@@ -163,13 +163,6 @@ struct PopularScreen: View {
         ScrollView { content() }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.always, axes: .vertical)
-            // 让原生纵向滚动处理拖动、橡皮筋与回弹，只把过界量用在封面裁切框内。
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                let overPull = max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
-                return 1 + min(overPull, 120) / 550
-            } action: { _, scale in
-                coverPull.scale = scale
-            }
     }
 
     private var showsHero: Bool { !controller.heroItems.isEmpty || isShowingSkeleton }
@@ -183,6 +176,7 @@ struct PopularScreen: View {
                 cardWidth: layout.cardWidth,
                 isHorizontal: layout.mode == .wideStack,
                 pull: coverPull,
+                targetCardHeight: layout.mode == .columns ? max(300, layout.size.height - 16) : nil,
                 selectedID: $selectedHeroID
             )
         }

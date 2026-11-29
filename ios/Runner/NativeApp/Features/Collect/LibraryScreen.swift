@@ -39,6 +39,7 @@ struct LibraryScreen: View {
     /// 同步失败这类一句提示。样式与详情页那颗一致。
     @State private var toastMessage: String?
     @State private var isSyncingBangumi = false
+    @State private var scrollOffsetY: CGFloat = 0
 
     /// 「更新时间」排序用的时刻表：进页先算好，比较器只查表。
     @State private var updateTimes: [Int: Date] = [:]
@@ -143,6 +144,8 @@ struct LibraryScreen: View {
                         }
                 } header: {
                     controlBar(count: entries.count)
+                        // 上滑时控制条按钮跟随移动距离减半（大标题折叠期间 0.5x 缓动，避免冲入小标题背景模糊）。
+                        .offset(y: min(scrollOffsetY * 0.5, 28))
                         .frame(maxWidth: .infinity)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             controlBarHeight = height
@@ -153,6 +156,11 @@ struct LibraryScreen: View {
         .scrollIndicators(.hidden)
         // 追番页与其余二十多个页面同一条：顶部弹性边缘用 .soft（LP 2026-11-29）。
         .scrollEdgeEffectStyle(.soft, for: .top)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+        } action: { _, offset in
+            scrollOffsetY = offset
+        }
         .frame(width: libraryContainerSize.width > 0 ? libraryContainerSize.width : nil)
         .frame(minWidth: 0, maxWidth: .infinity)
         // 在滚动内容外量视口，不让卡片固有宽度参与列宽计算。横屏时仍避开两侧安全区。

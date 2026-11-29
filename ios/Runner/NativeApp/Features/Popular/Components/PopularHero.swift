@@ -14,6 +14,7 @@ struct PopularHero: View {
     let cardWidth: CGFloat
     let isHorizontal: Bool
     let pull: PopularCoverPull
+    let targetCardHeight: CGFloat?
     @Binding var selectedID: Int?
 
     @Environment(AppRouter.self) private var router
@@ -29,19 +30,34 @@ struct PopularHero: View {
     // 保留本页原有的前台检测，避免切后台后继续轮播。
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
+    @State private var measuredInfoHeight: CGFloat = 0
 
     init(
         items: [PopularPoster], coverSize: CGSize, cardWidth: CGFloat, isHorizontal: Bool,
-        pull: PopularCoverPull, selectedID: Binding<Int?>
+        pull: PopularCoverPull = PopularCoverPull(), targetCardHeight: CGFloat? = nil,
+        selectedID: Binding<Int?>
     ) {
         self.items = items
         self.coverSize = coverSize
         self.cardWidth = cardWidth
         self.isHorizontal = isHorizontal
         self.pull = pull
+        self.targetCardHeight = targetCardHeight
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
         _scrollID = State(initialValue: initial.map { .original($0.id) })
+    }
+
+    /// 双栏模式下卡片到底：由整卡目标高度减去信息区实际高度，动态铺满左栏不留空白。
+    private var effectiveCoverHeight: CGFloat {
+        if let target = targetCardHeight, !isHorizontal, measuredInfoHeight > 0 {
+            return max(160, target - measuredInfoHeight)
+        }
+        return coverSize.height
+    }
+
+    private var effectiveCoverSize: CGSize {
+        CGSize(width: coverSize.width, height: effectiveCoverHeight)
     }
 
     var body: some View {
@@ -60,6 +76,7 @@ struct PopularHero: View {
             }
         }
         .frame(width: cardWidth, alignment: .leading)
+        .frame(height: (!isHorizontal ? targetCardHeight : nil), alignment: .top)
         .background(PopularColors.surface(for: colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onChange(of: items.map(\.id), initial: true) { _, _ in
@@ -104,7 +121,7 @@ struct PopularHero: View {
     private var cover: some View {
         // 监听分页框本身在外层纵向滚动区中的可见性，而非某一张横向滑页。
         Color.clear
-            .frame(width: coverSize.width, height: coverSize.height)
+            .frame(width: effectiveCoverSize.width, height: effectiveCoverSize.height)
             .overlay {
                 if items.isEmpty {
                     PopularCoverPlaceholder(isLoading: true)
@@ -124,14 +141,14 @@ struct PopularHero: View {
                         colors: [surface.opacity(0), surface.opacity(0.5), surface],
                         startPoint: .leading, endPoint: .trailing
                     )
-                    .frame(width: coverSize.width * 0.3)
+                    .frame(width: effectiveCoverSize.width * 0.3)
                     .allowsHitTesting(false)
                 } else {
                     LinearGradient(
                         colors: [surface.opacity(0), surface.opacity(0.55), surface],
                         startPoint: .top, endPoint: .bottom
                     )
-                    .frame(height: coverSize.height * 0.28)
+                    .frame(height: effectiveCoverSize.height * 0.28)
                     .allowsHitTesting(false)
                 }
             }
@@ -175,7 +192,7 @@ struct PopularHero: View {
         Button {
             openDetail(poster)
         } label: {
-            PopularHeroImage(url: poster.imageURL, size: coverSize, pixelSize: coverPixelSize, pull: pull)
+            PopularHeroImage(url: poster.imageURL, size: effectiveCoverSize, pixelSize: coverPixelSize, pull: pull)
                 .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
                 .contentShape(Rectangle())
         }
@@ -236,6 +253,9 @@ struct PopularHero: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            measuredInfoHeight = height
+        }
     }
 
     private var pageDots: some View {
@@ -420,9 +440,8 @@ private struct PopularHeroImage: View {
             .overlay {
                 if let image, image.size.width > 0, image.size.height > 0 {
                     let fill = max(size.width / image.size.width, size.height / image.size.height)
-                    let pullScale = reduceMotion ? 1 : pull.scale
-                    let width = image.size.width * fill * pullScale
-                    let height = image.size.height * fill * pullScale
+                    let width = image.size.width * fill
+                    let height = image.size.height * fill
                     Image(uiImage: image)
                         .resizable()
                         .frame(width: width, height: height)
