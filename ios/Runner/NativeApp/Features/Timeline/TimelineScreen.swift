@@ -18,7 +18,6 @@ struct TimelineScreen: View {
     @Environment(SettingsStore.self) private var settings
     @State private var controller = TimelineController()
     @State private var selectedWeekday = TimelineScreen.todayIndex
-    @State private var isShowingSeasonPicker = false
     @State private var weekdayDragX: CGFloat?
     @State private var pageOffsetX: CGFloat = 0
     @State private var pageViewportWidth: CGFloat = 1
@@ -51,11 +50,6 @@ struct TimelineScreen: View {
     private static var todayIndex: Int {
         max(0, min(6, DateTimeHelper.isoWeekday(Date()) - 1))
     }
-
-    private static let seasonColumns = Array(
-        repeating: GridItem(.flexible(), spacing: 8),
-        count: 4
-    )
 
     /// 派生数据：追番状态表，供合并手动条目与筛选共用。
     private var collectTypes: [Int: CollectType] {
@@ -130,9 +124,6 @@ struct TimelineScreen: View {
             ToolbarItem(placement: .topBarTrailing) {
                 optionsButton
             }
-        }
-        .sheet(isPresented: $isShowingSeasonPicker) {
-            seasonSheet
         }
         .task {
             await loadInitialSeason()
@@ -211,16 +202,30 @@ struct TimelineScreen: View {
     // MARK: - 头部
 
     private var seasonTitleButton: some View {
-        Button {
-            isShowingSeasonPicker = true
+        let selectedYear = Calendar(identifier: .gregorian).component(.year, from: controller.selectedDate)
+        return Menu {
+            if let currentYear = Self.seasonYears.first {
+                Section(String(currentYear)) {
+                    seasonMenuItems(for: currentYear)
+                }
+            }
+            Section("往年") {
+                ForEach(Array(Self.seasonYears.dropFirst()), id: \.self) { year in
+                    Menu {
+                        seasonMenuItems(for: year)
+                    } label: {
+                        if selectedYear == year {
+                            Label(String(year), systemImage: "checkmark")
+                        } else {
+                            Text(String(year))
+                        }
+                    }
+                }
+            }
         } label: {
             // LP 3058 定了名字「新番」（Camo 3055 推的）：两字、切到哪季都成立。
             // 标题不再写季度，季度就落在下面一行小字里——页面上得看得见自己在看哪一季。
-            // 字号字重回大标题那档（34 半粗），菜单不变，点它还是弹放送季度。
-            // 季度小字放在标题右边、同一行（LP 3081）：放到标题下面会把标题顶上去，
-            // 而右上那颗按钮不会跟着动，两下就错位了。
-            // Ato 6550：但最大字号下「新番」自己就占掉大半行，季度被挤成「2026 …」，
-            // 那比顶上去难看得多——辅助功能字号下改成上下排，季度独占一行。
+            // 字号字重回大标题那档（34 半粗），改为原位置原生弹出菜单选放送季度。
             let label = Group {
                 HStack(spacing: 4) {
                     Text("新番")
@@ -251,6 +256,26 @@ struct TimelineScreen: View {
         }
         .tint(Color.primary)
         .accessibilityLabel(String(localized: "新番，切换放送季度，当前 \(controller.seasonLabel)"))
+    }
+
+    @ViewBuilder
+    private func seasonMenuItems(for year: Int) -> some View {
+        ForEach([10, 7, 4, 1], id: \.self) { month in
+            let date = Self.seasonStart(year: year, month: month)
+            if date <= Date() {
+                let selected = AnimeSeason.isSameSeason(controller.selectedDate, date)
+                Button {
+                    selectSeason(date)
+                } label: {
+                    let title = String(localized: "\(AnimeSeason.seasonString(month: month))季")
+                    if selected {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        }
     }
 
     /// 保留系统菜单的排序单选和筛选开关；主题色表示有筛选生效。
@@ -715,79 +740,6 @@ struct TimelineScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - 季度
-
-    private var seasonSheet: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    Text(String(localized: "正在查看 \(controller.seasonLabel)"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16)
-
-                    // 与原版一致：最近 20 年，每年四个季度**横向**排列。
-                    ForEach(Self.seasonYears, id: \.self) { year in
-                        yearSection(year)
-                    }
-                }
-                .padding(.vertical, 16)
-            }
-            .navigationTitle("放送季度")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { isShowingSeasonPicker = false }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func yearSection(_ year: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // 年份不走本地化插值，否则会被渲染成「2,026」。
-            Text(year, format: .number.grouping(.never))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-            LazyVGrid(columns: Self.seasonColumns, spacing: 8) {
-                ForEach([1, 4, 7, 10], id: \.self) { month in
-                    seasonChip(year: year, month: month)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private func seasonChip(year: Int, month: Int) -> some View {
-        let date = Self.seasonStart(year: year, month: month)
-        let selected = AnimeSeason.isSameSeason(controller.selectedDate, date)
-        let disabled = date > Date()
-        let foreground: Color = selected ? KazumiPalette.onAccent(for: colorScheme) : .primary
-        let background: Color = selected
-            ? KazumiPalette.accent(for: colorScheme)
-            : KazumiPalette.cardSurface(for: colorScheme)
-
-        return Button {
-            selectSeason(date)
-        } label: {
-            Text(String(localized: "\(AnimeSeason.seasonString(month: month))季"))
-                .font(.subheadline.weight(selected ? .bold : .medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .foregroundStyle(foreground)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(background)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
-    }
-
     // MARK: - 筛选绑定
 
     private var notShowWatchedBinding: Binding<Bool> {
@@ -821,7 +773,6 @@ struct TimelineScreen: View {
     }
 
     private func selectSeason(_ date: Date) {
-        isShowingSeasonPicker = false
         Task {
             await controller.loadSeason(date, collectTypes: collectTypes)
             prefetchCovers()

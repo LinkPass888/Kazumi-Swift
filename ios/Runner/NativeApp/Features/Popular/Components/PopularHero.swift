@@ -91,16 +91,15 @@ struct PopularHero: View {
                 ZStack(alignment: .bottomLeading) {
                     // 封面铺满整张卡片高度（不再裁到 effectiveCoverSize）。
                     coverFull
-                    // 信息区叠在底部，配渐变遮罩保证文字可读。
+                    // 信息区叠在底部，配深色渐变遮罩与白色文字保证可读性，避免浅色模式下底角漏白边。
                     if let current {
-                        information(current)
+                        information(current, overlaid: true)
                             .background(alignment: .bottom) {
-                                let surface = PopularColors.surface(for: colorScheme)
                                 LinearGradient(
-                                    colors: [surface.opacity(0), surface.opacity(0.7), surface],
+                                    colors: [Color.black.opacity(0), Color.black.opacity(0.55), Color.black.opacity(0.84)],
                                     startPoint: .top, endPoint: .bottom
                                 )
-                                .frame(height: measuredInfoHeight * 2)
+                                .frame(height: max(120, measuredInfoHeight * 2))
                                 .allowsHitTesting(false)
                             }
                     } else {
@@ -110,6 +109,7 @@ struct PopularHero: View {
                     }
                 }
                 .frame(width: cardWidth, height: verticalCardHeight, alignment: .bottomLeading)
+                .background(PopularColors.surface(for: colorScheme))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
@@ -290,21 +290,23 @@ struct PopularHero: View {
         router.push(.bangumiInfo(bangumiID: poster.id, zoom: false))
     }
 
-    private func information(_ poster: PopularPoster) -> some View {
+    private func information(_ poster: PopularPoster, overlaid: Bool = false) -> some View {
         let metadata = poster.metaLine
         let summary = poster.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryColor: Color = overlaid ? .white : PopularColors.primary(for: colorScheme)
+        let secondaryColor: Color = overlaid ? .white.opacity(0.82) : PopularColors.secondary(for: colorScheme)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(poster.displayName)
                     .font(.title2.bold())
-                    .foregroundStyle(PopularColors.primary(for: colorScheme))
+                    .foregroundStyle(primaryColor)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 // 右箭头暗示可点进详情。
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(PopularColors.secondary(for: colorScheme))
+                    .foregroundStyle(secondaryColor)
             }
             .accessibilityHidden(true) // 封面按钮已读出片名。
 
@@ -313,11 +315,11 @@ struct PopularHero: View {
                     if let metadata {
                         Text(metadata)
                             .font(.footnote)
-                            .foregroundStyle(PopularColors.secondary(for: colorScheme))
+                            .foregroundStyle(secondaryColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
-                    if items.count > 1 { pageDots }
+                    if items.count > 1 { pageDots(overlaid: overlaid) }
                 }
                 .padding(.top, 4)
             }
@@ -325,7 +327,7 @@ struct PopularHero: View {
             if !summary.isEmpty {
                 Text(summary)
                     .font(.subheadline)
-                    .foregroundStyle(PopularColors.secondary(for: colorScheme))
+                    .foregroundStyle(secondaryColor)
                     .lineSpacing(2)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .truncationMode(.tail)
@@ -341,13 +343,16 @@ struct PopularHero: View {
         }
     }
 
-    private var pageDots: some View {
-        HStack(spacing: 4) {
+    private func pageDots(overlaid: Bool) -> some View {
+        let activeColor: Color = overlaid ? .white : PopularColors.primary(for: colorScheme)
+        let inactiveColor: Color = overlaid
+            ? .white.opacity(colorSchemeContrast == .increased ? 0.75 : 0.5)
+            : PopularColors.secondary(for: colorScheme).opacity(colorSchemeContrast == .increased ? 0.75 : 0.55)
+        return HStack(spacing: 4) {
             ForEach(items.indices, id: \.self) { index in
                 let selected = index == currentIndex
                 Capsule()
-                    .fill(selected ? PopularColors.primary(for: colorScheme)
-                        : PopularColors.secondary(for: colorScheme).opacity(colorSchemeContrast == .increased ? 0.75 : 0.55))
+                    .fill(selected ? activeColor : inactiveColor)
                     .frame(width: selected ? 16 : 6, height: 6)
             }
         }
