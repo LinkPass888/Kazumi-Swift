@@ -327,7 +327,7 @@ struct PopularScreen: View {
                 return CGSize(width: cardWidth, height: floor(height))
             }
 
-            // 这是现有封面基高（112 只参与窄窗上限预算）；竖屏的信息占高在整卡布局时另加。
+            // 单列首屏沿用既有封面基高；112 只参与窄窗口的上限预算。
             let posterRow = defaultTileWidth * 1.5
             let shelfChrome: CGFloat = 12 + 14 + 44 + 4
             let remaining = viewportHeight - posterRow - shelfChrome

@@ -44,7 +44,7 @@ struct TimelineSeasonSelectionTests {
 
     private func sources(network: @escaping @MainActor (Date) async -> Days) -> TimelineController.Sources {
         .init(cached: { _ in nil }, network: network, airTimes: { _ in },
-              aniList: { _ in }, merge: { grouped, _ in grouped })
+              aniList: { _ in }, merge: { grouped, _, _ in grouped })
     }
 
     @Test("当季 → 往季 → 同一个当季：旧结果既不能盖列表，也不能提前结束新的加载")
@@ -95,7 +95,7 @@ struct TimelineSeasonSelectionTests {
             await stale.pause()
             return days(110)
         }
-        deps.merge = { grouped, _ in
+        deps.merge = { grouped, _, _ in
             if stage == .merge && grouped.joined().contains(where: { $0.id == 111 }) { await stale.pause() }
             return grouped
         }
@@ -134,5 +134,65 @@ struct TimelineSeasonSelectionTests {
         #expect(ids(controller) == [777])
         #expect(!controller.isTimeOut)
         #expect(calls == 3)
+    }
+
+    @Test("手动补番仅在本季合入；往季官方条目不消失，手改星期也保留")
+    func extrasFollowSelectedSeasonWithoutChangingRecords() async throws {
+        let suite = "TimelineSeasonSelectionTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = BangumiTimelineStore(defaults: defaults)
+        func item(_ id: Int) -> BangumiItem { BangumiItem(id: id, name: "fixture", nameCn: "测试") }
+        let extra = item(1_900_001), customExtra = item(1_900_002)
+        let overlap = item(1_900_003), officialMoved = item(1_900_004)
+        store.setShowInTimeline(true, for: extra.id, weekday: 3)
+        store.setShowInTimeline(true, for: customExtra.id, weekday: 2)
+        store.setWeekday(4, for: customExtra.id)
+        store.setShowInTimeline(true, for: overlap.id, weekday: 7)
+        store.setWeekday(5, for: officialMoved.id)
+        let types: [Int: CollectType] = [extra.id: .watching, customExtra.id: .watching, overlap.id: .watching]
+        let current = Date()
+        let currentDays: Days = [[officialMoved]] + Array(repeating: [], count: 6)
+        let pastDays: Days = [[], [overlap, officialMoved], [], [], [], [], []]
+        var lookupIDs: [Int] = []
+        var deps = sources { date in date == history ? pastDays : currentDays }
+        deps.cached = { date in date == history ? pastDays : currentDays }
+        deps.merge = { grouped, types, includeAdditions in
+            await TimelineController.mergeCustomEntries(
+                into: grouped, collectTypes: types, includeManualAdditions: includeAdditions,
+                store: store, cachedItem: { id in
+                    lookupIDs.append(id)
+                    return item(id) // 本地夹具使本用例绝不会发详情网络请求。
+                }
+            )
+        }
+        let controller = TimelineController(sources: deps)
+        @MainActor func column(_ id: Int) -> Int? {
+            controller.bangumiCalendar.firstIndex { $0.contains { $0.id == id } }.map { $0 + 1 }
+        }
+
+        await controller.loadSeason(current, collectTypes: types)
+        #expect(column(extra.id) == 3)
+        #expect(column(customExtra.id) == 4)
+        #expect(column(overlap.id) == 7)
+        #expect(column(officialMoved.id) == 5)
+        let beforeHistory = lookupIDs
+
+        await controller.loadSeason(history, collectTypes: types)
+        #expect(ids(controller).sorted() == [overlap.id, officialMoved.id]) // 官方同 ID 只有一份。
+        #expect(column(overlap.id) == 2) // 仅打开「展示」不覆盖官方分组。
+        #expect(column(officialMoved.id) == 5)
+        store.setWeekday(6, for: extra.id)
+        if let refresh = controller.refreshCustomEntries(collectTypes: types) { await refresh.value }
+        await controller.loadSeason(collectTypes: types) // 下拉刷新仍是往季。
+        #expect(ids(controller).sorted() == [overlap.id, officialMoved.id])
+        #expect(lookupIDs == beforeHistory) // 缓存、网络和补时刻都不能偷偷取往季额外条目。
+
+        await controller.loadSeason(current, collectTypes: types)
+        #expect(column(extra.id) == 6)
+        #expect(column(customExtra.id) == 4)
+        #expect(column(overlap.id) == 7)
+        #expect(ids(controller).sorted() == [extra.id, customExtra.id, overlap.id, officialMoved.id])
+        #expect(BangumiTimelineStore(defaults: defaults).entry(for: extra.id)?.showInTimeline == true)
     }
 }

@@ -79,7 +79,9 @@ final class TimelineController {
         var network: @MainActor (Date) async -> [[BangumiItem]] = TimelineController.networkCalendar
         var airTimes: @MainActor (Date) async -> Void = { await BangumiAirTimeService.shared.ensureLoaded(forSeasonOf: $0) }
         var aniList: @MainActor ([Int]) async -> Void = { await BangumiAirTimeService.shared.ensureAniListLoaded($0) }
-        var merge: @MainActor ([[BangumiItem]], [Int: CollectType]) async -> [[BangumiItem]] = TimelineController.mergeCustomEntries
+        var merge: @MainActor ([[BangumiItem]], [Int: CollectType], Bool) async -> [[BangumiItem]] = { days, types, includeAdditions in
+            await TimelineController.mergeCustomEntries(into: days, collectTypes: types, includeManualAdditions: includeAdditions)
+        }
     }
 
     private let sources: Sources
@@ -270,6 +272,7 @@ final class TimelineController {
         mergeTask?.cancel()
         mergeRevision += 1
         let grouped = groupedBaseCalendar()
+        let includeManualAdditions = isCurrentSeason
         let task = Task { [generation, mergeRevision, collectTypes] in
             defer {
                 if generation == self.generation && mergeRevision == self.mergeRevision {
@@ -277,7 +280,7 @@ final class TimelineController {
                 }
             }
             guard !Task.isCancelled else { return }
-            let merged = await sources.merge(grouped, collectTypes)
+            let merged = await sources.merge(grouped, collectTypes, includeManualAdditions)
             guard generation == self.generation, !Task.isCancelled else { return }
             TimelineWeekdayCache.replace(with: grouped)
             bangumiCalendar = applySort(merged)
@@ -315,12 +318,14 @@ final class TimelineController {
     ///
     /// 星期只看两处：bangumi 日历的分组，以及用户点选过的放送星期。
     /// 哪一条算「用户选的」由 `BangumiTimelineStore.resolveWeekdays` 决定。
-    private static func mergeCustomEntries(
+    static func mergeCustomEntries(
         into calendar: [[BangumiItem]],
-        collectTypes: [Int: CollectType]
+        collectTypes: [Int: CollectType],
+        includeManualAdditions: Bool,
+        store: BangumiTimelineStore = .shared,
+        cachedItem: @MainActor (Int) -> BangumiItem? = { BangumiSubjectCache.shared.item(for: $0) }
     ) async -> [[BangumiItem]] {
         guard !calendar.isEmpty else { return calendar }
-        let store = BangumiTimelineStore.shared
         guard !store.entries.isEmpty else { return calendar }
 
         // 日历里已有的番：手动改星期时不用去收藏里找副本。
@@ -332,7 +337,9 @@ final class TimelineController {
         }
         let inCalendar = Set(items.keys)
 
-        let weekdays = store.resolveWeekdays(inCalendar: inCalendar, collectTypes: collectTypes)
+        let weekdays = store.resolveWeekdays(
+            inCalendar: inCalendar, collectTypes: collectTypes, includeManualAdditions: includeManualAdditions
+        )
         guard !weekdays.isEmpty else { return calendar }
 
         // 手动添加的条目：日历里没有的番要单独拉一次详情，拉不到的跳过。
@@ -342,7 +349,7 @@ final class TimelineController {
         // 就是十几轮串行往返，首屏能生生慢十几秒。
         var missing: [Int] = []
         for bangumiID in weekdays.keys where items[bangumiID] == nil {
-            if let cached = BangumiSubjectCache.shared.item(for: bangumiID) {
+            if let cached = cachedItem(bangumiID) {
                 items[bangumiID] = cached
             } else {
                 missing.append(bangumiID)

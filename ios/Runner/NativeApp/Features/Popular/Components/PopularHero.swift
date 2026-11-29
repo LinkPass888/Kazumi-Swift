@@ -35,15 +35,20 @@ struct PopularHero: View {
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
 
+    /// 测试注入同步图片用；生产视图不传，仍走 KazumiImageLoader。
+    var initialImage: UIImage?
+
     init(
         items: [PopularPoster], coverSize: CGSize, cardWidth: CGFloat, arrangement: Arrangement,
-        pull: PopularCoverPull = PopularCoverPull(), selectedID: Binding<Int?>
+        pull: PopularCoverPull = PopularCoverPull(), initialImage: UIImage? = nil,
+        selectedID: Binding<Int?>
     ) {
         self.items = items
         self.coverSize = coverSize
         self.cardWidth = cardWidth
         self.arrangement = arrangement
         self.pull = pull
+        self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
         _scrollID = State(initialValue: initial.map { .original($0.id) })
@@ -70,27 +75,47 @@ struct PopularHero: View {
                 .background(PopularColors.surface(for: colorScheme))
 
             case .portrait:
-                // 叠图前的结构是零间距的「封面 + 自然高度的信息」。让同一份文字参与布局，
-                // 从首帧起就按当前卡宽、字体和可选行占高，不用等测量回写或复制隐藏文字。
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: coverSize.height)
+                // 回到 b7b4f55c 的竖屏尺寸：信息叠在封面上，不参与整卡高度。
+                // coverSize.height 已包含旧信息区的 112pt 预算，加载/字号变化都不改变卡高。
+                ZStack(alignment: .bottomLeading) {
+                    cover(size: coverSize)
+                        .environment(\.colorScheme, .dark) // 骨架与缺图占位落在深底上。
+
+                    // 唯一的底部渐变：宽度等于整张卡，底边到不透明黑，
+                    // 不受文字 16pt 内边距影响；透明覆盖不拦截封面按钮和横滑分页。
+                    LinearGradient(
+                        colors: [.black.opacity(0), .black.opacity(0.55), .black],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(width: cardWidth, height: max(120, coverSize.height * 0.45), alignment: .bottom)
+                    .frame(width: cardWidth, height: coverSize.height, alignment: .bottom)
+                    .allowsHitTesting(false)
+
                     informationPanel(overlaid: true)
+                        .allowsHitTesting(false)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: cardWidth)
-                .allowsHitTesting(false) // 文字和遮罩不挡背后的详情按钮及横向分页。
-                .background {
-                    GeometryReader { card in
-                        cover(size: card.size)
-                            .environment(\.colorScheme, .dark) // 加载骨架及缺图占位均落在深底上。
-                    }
-                }
-                .background(Color.black) // 透明海报像素和分页回弹不再透出白色 groupedRow。
+                .frame(width: cardWidth, height: coverSize.height, alignment: .bottomLeading)
+                .background(Color.black)
 
             case .fixedVertical(let height):
                 ZStack(alignment: .bottomLeading) {
                     cover(size: CGSize(width: cardWidth, height: height))
+                    // 矮竖屏只在这里恢复 HEAD 的信息区内嵌渐变：随文字宽度铺开、底部对齐；
+                    // portrait 不叠第二层，它只用上面那一层全卡宽渐变。
                     informationPanel(overlaid: true)
+                        .background {
+                            if let current {
+                                GeometryReader { info in
+                                    LinearGradient(
+                                        colors: [.black.opacity(0), .black.opacity(0.55), .black.opacity(0.84)],
+                                        startPoint: .top, endPoint: .bottom
+                                    )
+                                    .frame(height: max(120, info.size.height * 2))
+                                    .frame(height: info.size.height, alignment: .bottom)
+                                }
+                                .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .frame(width: cardWidth, height: height, alignment: .bottomLeading)
                 .background(PopularColors.surface(for: colorScheme))
@@ -194,7 +219,11 @@ struct PopularHero: View {
         Button {
             openDetail(poster)
         } label: {
-            PopularHeroImage(url: poster.imageURL, size: size, pixelSize: KazumiImageLoader.pixelSize(for: size), pull: pull)
+            PopularHeroImage(
+                url: poster.imageURL, size: size,
+                pixelSize: KazumiImageLoader.pixelSize(for: size),
+                pull: pull, initialImage: initialImage
+            )
                 .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
                 .contentShape(Rectangle())
         }
@@ -210,6 +239,7 @@ struct PopularHero: View {
     }
 
     private func informationPanel(overlaid: Bool) -> some View {
+        // 横排是独立信息区；portrait 的渐变在 body 里按全卡宽绘制，这里不再叠背景。
         Group {
             if let current {
                 information(current, overlaid: overlaid)
@@ -218,20 +248,6 @@ struct PopularHero: View {
                 Color.clear
                     .frame(maxWidth: .infinity, minHeight: 112)
                     .accessibilityHidden(true)
-            }
-        }
-        .background {
-            if overlaid, arrangement == .portrait || current != nil {
-                GeometryReader { info in
-                    LinearGradient(
-                        colors: [.black.opacity(0), .black.opacity(0.55),
-                                 arrangement == .portrait ? .black : .black.opacity(0.84)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: max(120, info.size.height * 2))
-                    .frame(height: info.size.height, alignment: .bottom)
-                }
-                .allowsHitTesting(false)
             }
         }
     }
@@ -248,11 +264,6 @@ struct PopularHero: View {
                     .foregroundStyle(primaryColor)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                // 右箭头暗示可点进详情。
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(secondaryColor)
             }
             .accessibilityHidden(true) // 封面按钮已读出片名。
 
@@ -452,18 +463,23 @@ private struct PopularHeroImage: View {
     let size: CGSize
     let pixelSize: Int
     let pull: PopularCoverPull
+    let initialImage: UIImage?
 
     @State private var image: UIImage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(url: String, size: CGSize, pixelSize: Int, pull: PopularCoverPull) {
+    /// 生产路径：首帧直接用内存缓存；`initialImage` 只给不触网的布局测试用。
+    init(url: String, size: CGSize, pixelSize: Int, pull: PopularCoverPull, initialImage: UIImage? = nil) {
         self.url = url
         self.size = size
         self.pixelSize = pixelSize
         self.pull = pull
+        self.initialImage = initialImage
         let loader = KazumiImageLoader.shared
-        _image = State(initialValue: loader.cachedImage(for: url, pixelSize: pixelSize)
-            ?? loader.cachedImage(for: url, pixelSize: 120))
+        let cached = initialImage
+            ?? loader.cachedImage(for: url, pixelSize: pixelSize)
+            ?? loader.cachedImage(for: url, pixelSize: 120)
+        _image = State(initialValue: cached)
     }
 
     var body: some View {
@@ -486,6 +502,7 @@ private struct PopularHeroImage: View {
             .clipped()
             .accessibilityHidden(true)
             .task(id: pixelSize) {
+                if initialImage != nil { return }
                 guard !KazumiImageLoader.cacheKey(for: url).isEmpty else { return }
                 let loader = KazumiImageLoader.shared
                 if let cached = loader.cachedImage(for: url, pixelSize: pixelSize) {
