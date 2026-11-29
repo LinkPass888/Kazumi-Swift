@@ -47,11 +47,15 @@ struct PopularScreen: View {
         .modifier(PopularToolbarEdgeObserver { usesVerticalToolbar = $0 })
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if #available(iOS 27.1, macCatalyst 27.1, *) {
+            #if !targetEnvironment(macCatalyst)
+            if #available(iOS 27.1, *) {
                 tagToolbarItem.axisBehavior(.horizontalOnly)
             } else {
                 tagToolbarItem
             }
+            #else
+            tagToolbarItem
+            #endif
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     router.push(.search(keyword: ""))

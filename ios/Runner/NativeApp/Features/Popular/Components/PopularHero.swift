@@ -101,6 +101,7 @@ struct PopularHero: View {
 
     // MARK: - 卡片
 
+    @ViewBuilder
     private var cover: some View {
         // 监听分页框本身在外层纵向滚动区中的可见性，而非某一张横向滑页。
         let surface = PopularColors.surface(for: colorScheme)
