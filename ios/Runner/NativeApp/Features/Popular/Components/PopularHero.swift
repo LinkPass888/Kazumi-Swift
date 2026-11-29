@@ -64,21 +64,47 @@ struct PopularHero: View {
         let layout = isHorizontal
             ? AnyLayout(HStackLayout(alignment: .center, spacing: 0))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-        layout {
-            cover
-            if let current {
-                information(current)
-            } else {
-                // 加载中保留同一张卡的形状，不画假标题或操作行。
-                Color.clear
-                    .frame(maxWidth: .infinity, minHeight: 112)
-                    .accessibilityHidden(true)
+        if isHorizontal {
+            // 横排模式（wideStack）保留原 HStack 布局。
+            layout {
+                cover
+                if let current {
+                    information(current)
+                } else {
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                        .accessibilityHidden(true)
+                }
             }
+            .frame(width: cardWidth, alignment: .leading)
+            .background(PopularColors.surface(for: colorScheme))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        } else {
+            // 竖排模式：封面铺满整张卡片，条目信息叠在封面底部。
+            ZStack(alignment: .bottomLeading) {
+                // 封面铺满整张卡片高度（不再裁到 effectiveCoverSize）。
+                coverFull
+                // 信息区叠在底部，配渐变遮罩保证文字可读。
+                if let current {
+                    information(current)
+                        .background(alignment: .bottom) {
+                            let surface = PopularColors.surface(for: colorScheme)
+                            LinearGradient(
+                                colors: [surface.opacity(0), surface.opacity(0.7), surface],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                            .frame(height: measuredInfoHeight * 2)
+                            .allowsHitTesting(false)
+                        }
+                } else {
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: cardWidth, height: targetCardHeight, alignment: .bottomLeading)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .frame(width: cardWidth, alignment: .leading)
-        .frame(height: (!isHorizontal ? targetCardHeight : nil), alignment: .top)
-        .background(PopularColors.surface(for: colorScheme))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -156,6 +182,52 @@ struct PopularHero: View {
             .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
     }
 
+    /// 竖排叠加模式：封面铺满整张卡片高度，不带底部渐变（渐变由 information 背景提供）。
+    private var coverFull: some View {
+        GeometryReader { proxy in
+            let fullSize = proxy.size
+            if items.isEmpty {
+                PopularCoverPlaceholder(isLoading: true)
+                    .accessibilityHidden(true)
+            } else if items.count == 1, let current {
+                coverButton(current, size: fullSize)
+            } else {
+                carouselFull(size: fullSize)
+            }
+        }
+        .clipped()
+        .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
+    }
+
+    private func carouselFull(size: CGSize) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                ForEach(pages) { page in
+                    coverButton(page.poster, size: size)
+                        .accessibilityHidden(page.id != (scrollID ?? .original(items[currentIndex].id)))
+                        .accessibilityAdjustableAction { direction in
+                            switch direction {
+                            case .increment: move(by: 1)
+                            case .decrement: move(by: -1)
+                            @unknown default: break
+                            }
+                        }
+                        .id(page.id)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $scrollID)
+        .onScrollPhaseChange { oldPhase, phase in
+            scrollPhase = phase
+            if phase == .idle && oldPhase != .animating {
+                lastPageChangeAt = Date()
+            }
+        }
+    }
+
     private var carousel: some View {
         ScrollView(.horizontal) {
             // 全部真页与两张克隆提前布局，进入下一页时不会在动画途中建视图。
@@ -188,11 +260,12 @@ struct PopularHero: View {
         }
     }
 
-    private func coverButton(_ poster: PopularPoster) -> some View {
-        Button {
+    private func coverButton(_ poster: PopularPoster, size: CGSize? = nil) -> some View {
+        let imageSize = size ?? effectiveCoverSize
+        return Button {
             openDetail(poster)
         } label: {
-            PopularHeroImage(url: poster.imageURL, size: effectiveCoverSize, pixelSize: coverPixelSize, pull: pull)
+            PopularHeroImage(url: poster.imageURL, size: imageSize, pixelSize: coverPixelSize, pull: pull)
                 .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
                 .contentShape(Rectangle())
         }

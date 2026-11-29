@@ -306,7 +306,7 @@ struct PopularScreen: View {
 
         var cardWidth: CGFloat {
             guard mode == .columns else { return insetWidth }
-            return floor((insetWidth - columnSpacing) / 2)
+            return floor((insetWidth - columnSpacing) / 3)
         }
 
         var coverSize: CGSize {
@@ -349,7 +349,10 @@ enum PopularCopy {
 /// 这些角色色只用于推荐页；强调色继续由全局主题提供。
 enum PopularColors {
     static func background(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .black : KazumiPalette.groupedBackground(for: scheme)
+        if scheme == .dark {
+            return KazumiThemeColor.oledEnhance ? .black : Color(white: 0.07)
+        }
+        return KazumiPalette.groupedBackground(for: scheme)
     }
 
     static func surface(for scheme: ColorScheme) -> Color { KazumiPalette.groupedRow(for: scheme) }
