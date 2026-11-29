@@ -149,8 +149,6 @@ struct LibraryScreen: View {
             }
         }
         .scrollIndicators(.hidden)
-        // 追番页与其余二十多个页面同一条：顶部弹性边缘用 .soft（LP 2026-11-29）。
-        .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(width: libraryContainerSize.width > 0 ? libraryContainerSize.width : nil)
         .frame(minWidth: 0, maxWidth: .infinity)
         // 在滚动内容外量视口，不让卡片固有宽度参与列宽计算。横屏时仍避开两侧安全区。
