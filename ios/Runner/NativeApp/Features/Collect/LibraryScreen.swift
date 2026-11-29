@@ -207,9 +207,8 @@ struct LibraryScreen: View {
         // LP 2026-10-23：切换原来是一帧跳过去，「太快太突兀」。
         .animation(.smooth(duration: 0.32), value: isSearching)
         .padding(.horizontal, 16)
-        .padding(.top, 2)
-        // LP 2535 / Colo 2537：顶栏底色下沿贴着控制条下沿；原来那 12 点搬到网格顶上。
-        // Colo 2550 提过底边留 −4 收回多出的那点，LP 2556 看了说不好看，回退成 0。
+        .padding(.top, 8)
+        // 留出 8pt 呼吸间距，避免上滑小标题折叠时系统导航栏毛玻璃边缘遮挡控制条按钮胶囊。
     }
 
     private func defaultRow(count: Int) -> some View {
