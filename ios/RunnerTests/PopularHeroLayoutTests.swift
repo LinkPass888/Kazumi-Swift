@@ -102,7 +102,7 @@ struct PopularHeroLayoutTests {
         }
     }
 
-    @Test("真实竖图与横图的四个角都完整落在居中等比海报里")
+    @Test("竖图与横图都居中等比显示，只在照片本身的四角露出页底")
     func artworkFitsBothOrientations() throws {
         let viewport = CGSize(width: 320, height: 240)
         let colors: [Ink] = [.red, .green, .blue, .yellow]
@@ -118,23 +118,25 @@ struct PopularHeroLayoutTests {
                                         width: original.width / 2, height: original.height / 2))
                 }
             }
-            let render = try snapshot(PopularHeroArtwork(image: cover, size: viewport).background(Color.black))
+            let render = try snapshot(PopularHeroArtwork(image: cover, size: viewport).background(pageBackground))
             let scale = min(320 / original.width, 228 / original.height)
             let x = (viewport.width - original.width * scale) / 2
             let y = (viewport.height - original.height * scale) / 2
-            let left = Int(x) + 6, right = Int(viewport.width - x) - 7
-            let top = Int(y) + 6, bottom = Int(viewport.height - y) - 7
-            for (point, color) in zip([(left, top), (right, top), (left, bottom), (right, bottom)], colors) {
-                #expect(try pixel(render, x: point.0, y: point.1).matches(color))
+            let left = Int(x.rounded(.up)), right = Int((viewport.width - x).rounded(.down)) - 1
+            let top = Int(y.rounded(.up)), bottom = Int((viewport.height - y).rounded(.down)) - 1
+            let corners = [(left, top, 1, 1), (right, top, -1, 1), (left, bottom, 1, -1), (right, bottom, -1, -1)]
+            for ((cornerX, cornerY, dx, dy), color) in zip(corners, colors) {
+                #expect(try pixel(render, x: cornerX + dx, y: cornerY + dy).matches(.magenta))
+                #expect(try pixel(render, x: cornerX + 12 * dx, y: cornerY + 12 * dy).matches(color))
             }
-            // 留白必须是居中的两对边，不允许 fill 或拉伸到整个矩形。
+            // 留白保持居中；竖图不拉宽，横图不拉高。
             if original.width < original.height {
-                for sx in [Int(x) - 5, Int(viewport.width - x) + 4] {
-                    #expect(try pixel(render, x: sx, y: 120).matches(.black))
+                for sx in [left - 5, right + 5] {
+                    #expect(try pixel(render, x: sx, y: 120).matches(.magenta))
                 }
             } else {
-                for sy in [Int(y) - 5, Int(viewport.height - y) + 4] {
-                    #expect(try pixel(render, x: 160, y: sy).matches(.black))
+                for sy in [top - 5, bottom + 5] {
+                    #expect(try pixel(render, x: 160, y: sy).matches(.magenta))
                 }
             }
         }
@@ -156,15 +158,77 @@ struct PopularHeroLayoutTests {
             context.fill(CGRect(x: original.width - 8, y: 0, width: 8, height: original.height))
         }
 
-        let render = try snapshot(hero(size: size, initialImage: cover))
+        let render = try snapshot(hero(size: size, initialImage: cover).background(pageBackground))
         let imageRows = try rows(in: render, x: render.width / 2, matching: .green)
         #expect(abs(imageRows.count - 40) <= 1) // 等比缩到 320pt 宽后应高 40pt。
         let top = try #require(imageRows.first)
         let bottom = try #require(imageRows.last)
+        let middle = (top + bottom) / 2
+        #expect(try pixel(render, x: 1, y: middle).matches(.red))
+        #expect(try pixel(render, x: render.width - 2, y: middle).matches(.blue))
         for y in [top + 1, bottom - 1] {
-            #expect(try pixel(render, x: 1, y: y).matches(.red))
-            #expect(try pixel(render, x: render.width - 2, y: y).matches(.blue))
+            #expect(try pixel(render, x: 1, y: y).matches(.magenta))
+            #expect(try pixel(render, x: render.width - 2, y: y).matches(.magenta))
         }
+        // 不止照片的圆角，整张 Hero 本来也没有盖住页底。
+        #expect(try pixel(render, x: 48, y: 2).matches(.magenta))
+    }
+
+    @Test("占位的圆角也裁在可见矩形上，而不是整个槽位")
+    func placeholderRoundsVisibleBounds() throws {
+        let viewport = CGSize(width: 320, height: 240)
+        let artwork = PopularHeroArtwork(image: nil, size: viewport, isLoading: true)
+            .environment(\.colorScheme, .light)
+        let render = try snapshot(artwork.background(pageBackground))
+        // 152×228 的居中占位从 (84, 6) 开始。
+        #expect(try pixel(render, x: 85, y: 7).matches(.magenta))
+        #expect(try !pixel(render, x: 96, y: 18).matches(.magenta))
+        #expect(try !pixel(render, x: 85, y: 120).matches(.magenta))
+    }
+
+    @Test("Hero 元数据按评分、年份、已有集数拼接，并且缺项不留分隔符")
+    func metadataFormatsPresentFields() {
+        let locale = Locale(identifier: "zh-Hans-CN")
+        var poster = PopularPoster(id: 10, name: "示例", airDate: "2026-10-01", rating: 9.24, totalEpisodes: 12)
+        let full = PopularHeroMetadata(poster: poster, locale: locale)
+        #expect(full.visible == "★ 9.2 · 2026 · 12 集")
+        #expect(full.spoken == "评分 9.2，2026，12 集")
+        poster.airDate = "unknown"
+        #expect(PopularHeroMetadata(poster: poster, locale: locale).visible == "★ 9.2 · 12 集")
+        poster.airDate = "2026-10-01"
+        poster.totalEpisodes = 0
+        #expect(PopularHeroMetadata(poster: poster, locale: locale).visible == "★ 9.2 · 2026")
+    }
+
+    @Test("Hero 缺评分时显示本地化的暂无评分")
+    func metadataUsesMissingScoreCopy() {
+        let locale = Locale(identifier: "zh-Hans-CN")
+        var poster = PopularPoster(id: 10, name: "示例", airDate: "2026-10-01", totalEpisodes: 12)
+        #expect(PopularHeroMetadata(poster: poster, locale: locale).visible == "暂无评分 · 2026 · 12 集")
+        poster.airDate = ""
+        poster.totalEpisodes = 0
+        let missing = PopularHeroMetadata(poster: poster, locale: locale)
+        #expect(missing.visible == "暂无评分")
+        #expect(missing.spoken == missing.visible)
+        poster.rating = .infinity
+        #expect(PopularHeroMetadata(poster: poster, locale: locale).visible == "暂无评分")
+    }
+
+    @Test("年份和集数在三个档位的真实 Hero 中都可见", arguments: [399, 488, 720])
+    func metadataRendersInEveryTier(height: Int) throws {
+        let size = CGSize(width: 320, height: CGFloat(height))
+        func render(_ poster: PopularPoster) throws -> Data {
+            let image = try snapshot(hero(size: size, items: [poster]))
+            return try #require(image.dataProvider?.data) as Data
+        }
+
+        let full = try render(Self.poster)
+        var noYear = Self.poster
+        noYear.airDate = ""
+        #expect(try render(noYear) != full)
+        var noEpisodes = Self.poster
+        noEpisodes.totalEpisodes = 0
+        #expect(try render(noEpisodes) != full)
     }
 
     @Test("只有余量充足的 expanded 档才渲染简介第四行")
@@ -226,8 +290,10 @@ struct PopularHeroLayoutTests {
         return try #require(renderer.cgImage)
     }
 
+    private var pageBackground: Color { Color(uiColor: Ink.magenta.uiColor) }
+
     private enum Ink {
-        case red, green, blue, yellow, black
+        case red, green, blue, yellow, magenta
 
         var uiColor: UIColor {
             switch self {
@@ -235,7 +301,7 @@ struct PopularHeroLayoutTests {
             case .green: .green
             case .blue: .blue
             case .yellow: .yellow
-            case .black: .black
+            case .magenta: .magenta
             }
         }
     }
@@ -251,7 +317,7 @@ struct PopularHeroLayoutTests {
             case .green: green > 180 && red < 65 && blue < 65
             case .blue: blue > 210 && red < 45 && green < 45
             case .yellow: red > 210 && green > 210 && blue < 45
-            case .black: red < 20 && green < 20 && blue < 20
+            case .magenta: red > 210 && green < 45 && blue > 210
             }
         }
     }

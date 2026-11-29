@@ -12,6 +12,9 @@ struct PopularHero: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .footnote) private var metadataSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
     @State private var scrollID: PageID?
     @State private var isPageVisible = false
     @State private var isCoverVisible = false
@@ -22,7 +25,6 @@ struct PopularHero: View {
 
     /// 测试注入同步图片用；生产视图不传，仍走 KazumiImageLoader。
     private let initialImage: UIImage?
-    @State private var presentedInformation: PopularPoster?
 
     init(items: [PopularPoster], size: CGSize, initialImage: UIImage? = nil, selectedID: Binding<Int?>) {
         self.items = items
@@ -55,13 +57,6 @@ struct PopularHero: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(PopularColors.surface(for: colorScheme))
-        }
-        .sheet(item: $presentedInformation) { poster in
-            PopularHeroFullInformation(poster: poster)
-        }
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -179,69 +174,63 @@ struct PopularHero: View {
     }
 
     private func heading(_ poster: PopularPoster) -> some View {
-        ViewThatFits(in: .vertical) {
+        let metadata = PopularHeroMetadata(poster: poster, locale: locale)
+        return ViewThatFits(in: .vertical) {
             if !dynamicTypeSize.isAccessibilitySize {
-                heading(poster, lines: 2)
+                heading(poster, lines: 2, metadata: metadata)
             }
-            heading(poster, lines: 1)
+            heading(poster, lines: 1, metadata: metadata)
+            // 矮窗或极大字号放不下一整行元数据时，优先保住标题按钮。
+            heading(poster, lines: 1, metadata: metadata, showsMetadata: false)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
     }
 
-    private func heading(_ poster: PopularPoster, lines: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+    private func heading(_ poster: PopularPoster, lines: Int, metadata: PopularHeroMetadata,
+                         showsMetadata: Bool = true) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             Button {
-                presentedInformation = poster
+                openDetail(poster)
             } label: {
-                HStack(spacing: 5) {
-                    Text(poster.displayName)
-                        .font(.title3.bold())
-                        .lineLimit(lines)
-                        .truncationMode(.tail)
-                    Image(systemName: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(PopularColors.secondary(for: colorScheme))
-                        .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                Text(poster.displayName)
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(lines)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(poster.displayName)
-            .accessibilityHint("查看完整简介与条目信息")
-            Group {
-                if poster.rating > 0, poster.rating.isFinite {
-                    Text(poster.rating, format: .number.precision(.fractionLength(1)))
-                        .font(.footnote.monospacedDigit().weight(.semibold))
-                        .accessibilityLabel(Text("评分 \(poster.rating, format: .number.precision(.fractionLength(1)))"))
-                } else {
-                    Text("暂无评分")
-                        .font(.footnote)
-                        .foregroundStyle(PopularColors.secondary(for: colorScheme))
-                }
+            .accessibilityHint("打开详情")
+            .accessibilityValue(Text(verbatim: metadata.spoken), isEnabled: !showsMetadata)
+
+            if showsMetadata {
+                Text(verbatim: metadata.visible)
+                    .font(.system(size: metadataSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityLabel(Text(verbatim: metadata.spoken))
             }
-            .lineLimit(1)
-            .frame(maxWidth: 64, alignment: .trailing) // 评分栏不能占掉标题的宽度。
         }
-        .foregroundStyle(PopularColors.primary(for: colorScheme))
     }
 
     @ViewBuilder
     private func details(_ poster: PopularPoster, tier: PopularHeroTier) -> some View {
-        if tier != .compact {
+        let summary = poster.heroSummary
+        if tier != .compact, !summary.isEmpty {
             ViewThatFits(in: .vertical) {
                 switch tier {
                 case .compact:
                     EmptyView()
                 case .regular:
-                    detailText(poster, lines: 3, showMetadata: false)
-                    detailText(poster, lines: 1, showMetadata: false)
+                    detailText(summary, lines: 3)
+                    detailText(summary, lines: 1)
                 case .expanded:
-                    detailText(poster, lines: nil, showMetadata: true)
-                    detailText(poster, lines: 6, showMetadata: true)
-                    detailText(poster, lines: 2, showMetadata: true)
-                    detailText(poster, lines: 0, showMetadata: true)
+                    detailText(summary, lines: nil)
+                    detailText(summary, lines: 6)
+                    detailText(summary, lines: 2)
                 }
                 Color.clear.frame(height: 0)
             }
@@ -249,22 +238,14 @@ struct PopularHero: View {
         }
     }
 
-    private func detailText(_ poster: PopularPoster, lines: Int?, showMetadata: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if showMetadata, let metadata = poster.heroMetadata {
-                Text(metadata)
-                    .font(.footnote)
-            }
-            if lines != 0, !poster.heroSummary.isEmpty {
-                Text(poster.heroSummary)
-                    .font(.subheadline)
-                    .lineLimit(lines)
-                    .truncationMode(.tail)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(PopularColors.secondary(for: colorScheme))
+    private func detailText(_ summary: String, lines: Int?) -> some View {
+        Text(summary)
+            .font(.system(size: summarySize))
+            .lineLimit(lines)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
     }
 
     private func actions(_ current: PopularPoster) -> some View {
@@ -386,7 +367,7 @@ struct PopularHero: View {
 
     private var isHeroActive: Bool {
         isPageVisible && isCoverVisible && isAppActive && !reduceMotion
-            && presentedInformation == nil && router.selectedDestination == .popular && router.popularPath.isEmpty
+            && router.selectedDestination == .popular && router.popularPath.isEmpty
     }
 
     private struct PrefetchRequest: Equatable {
@@ -488,65 +469,54 @@ struct PopularHeroArtwork: View {
 
     var body: some View {
         let insetHeight = size.height - min(12, size.height * 0.2)
-        return ZStack {
+        Group {
             if let image, image.size.width > 0, image.size.height > 0 {
+                let scale = min(size.width / image.size.width, insetHeight / image.size.height)
                 Image(uiImage: image)
                     .resizable()
-                    .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
-                    .frame(width: size.width, height: insetHeight)
+                    .frame(width: image.size.width * scale, height: image.size.height * scale)
             } else {
                 let insetWidth = size.width - min(24, size.width * 0.2)
                 PopularCoverPlaceholder(isLoading: isLoading)
                     .frame(width: min(insetWidth, insetHeight * 2 / 3), height: insetHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
+        // 先裁可见的图像或占位矩形，再放进居中的槽位；留白不参与圆角裁切。
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(width: size.width, height: size.height)
     }
 }
 
 private extension PopularPoster {
     var heroSummary: String { summary.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    // 评分已独立显示。复用榜单元信息已有的年份、集数格式和本地化。
-    var heroMetadata: String? {
-        var copy = self
-        copy.rating = 0
-        return copy.metaLine
-    }
 }
 
-private struct PopularHeroFullInformation: View {
-    let poster: PopularPoster
-    @Environment(\.dismiss) private var dismiss
+/// 仅焦点区用评分优先的顺序；货架和榜单继续使用 PopularPoster.metaLine。
+struct PopularHeroMetadata {
+    let visible: String
+    let spoken: String
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(poster.displayName)
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    if let metadata = poster.metaLine {
-                        Text(metadata).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if !poster.heroSummary.isEmpty {
-                        Text(poster.heroSummary)
-                            .font(.body)
-                            .textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-            }
-            .navigationTitle("条目信息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
+    init(poster: PopularPoster, locale: Locale) {
+        let visibleScore: String
+        let spokenScore: String
+        if poster.rating > 0, poster.rating.isFinite {
+            let score = poster.rating.formatted(.number.precision(.fractionLength(1)).locale(locale))
+            visibleScore = "★ \(score)"
+            spokenScore = String(localized: LocalizedStringResource("评分 \(score)", locale: locale))
+        } else {
+            let missingScore = String(localized: LocalizedStringResource("暂无评分", locale: locale))
+            visibleScore = missingScore
+            spokenScore = missingScore
         }
+        var details: [String] = []
+        let year = poster.airDate.prefix(4)
+        if year.count == 4, year.allSatisfy(\.isNumber) { details.append(String(year)) }
+        if poster.totalEpisodes > 0 {
+            let count = String(poster.totalEpisodes)
+            details.append(String(localized: LocalizedStringResource("\(count) 集", locale: locale)))
+        }
+        visible = ([visibleScore] + details).joined(separator: " · ")
+        spoken = ([spokenScore] + details).joined(separator: "，")
     }
 }
 
