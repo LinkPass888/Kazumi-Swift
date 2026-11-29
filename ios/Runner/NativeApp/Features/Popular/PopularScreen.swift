@@ -27,7 +27,7 @@ struct PopularScreen: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = FeedLayout(size: proxy.size, bottomInset: proxy.safeAreaInsets.bottom)
+            let layout = FeedLayout(size: proxy.size)
             // 只替换窄窗中与导航工具栏共用顶部的 iPad 标签；紧凑档的系统底栏照旧。
             let showsTextTabs = layout.mode == .narrow && usesPadTabPlacement
                 && horizontalSizeClass == .regular && !usesVerticalToolbar
@@ -174,9 +174,8 @@ struct PopularScreen: View {
                 items: controller.heroItems,
                 coverSize: layout.coverSize,
                 cardWidth: layout.cardWidth,
-                isHorizontal: layout.mode == .wideStack,
+                arrangement: layout.heroArrangement,
                 pull: coverPull,
-                targetCardHeight: layout.mode == .columns ? max(300, layout.size.height - 16) : nil,
                 selectedID: $selectedHeroID
             )
         }
@@ -292,14 +291,23 @@ struct PopularScreen: View {
     }
 
     @MainActor
-    private struct FeedLayout {
+    struct FeedLayout {
         enum Mode { case narrow, columns, wideStack }
+        // 前景不忽略安全区；使用容器提议的尺寸，不再加减系统栏的 inset。
         let size: CGSize
-        let bottomInset: CGFloat
 
         var mode: Mode {
             if size.width < 700 { return .narrow }
             return size.width > size.height ? .columns : .wideStack
+        }
+
+        var heroArrangement: PopularHero.Arrangement {
+            switch mode {
+            case .narrow where size.height > size.width: .portrait
+            case .narrow: .fixedVertical(height: coverSize.height)
+            case .columns: .fixedVertical(height: max(300, size.height - 16))
+            case .wideStack: .horizontal
+            }
         }
 
         private var insetWidth: CGFloat { max(0, size.width - 2 * sidePadding) }
@@ -319,7 +327,7 @@ struct PopularScreen: View {
                 return CGSize(width: cardWidth, height: floor(height))
             }
 
-            // 单列首屏预留一排海报、货架标题与间距；窄窗合并原信息区高度（112pt），让大封面更舒展。
+            // 这是现有封面基高（112 只参与窄窗上限预算）；竖屏的信息占高在整卡布局时另加。
             let posterRow = defaultTileWidth * 1.5
             let shelfChrome: CGFloat = 12 + 14 + 44 + 4
             let remaining = viewportHeight - posterRow - shelfChrome

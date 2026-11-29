@@ -47,9 +47,11 @@ final class TimelineController {
     /// 每次合并都从它重新开始，改掉星期的番才能从原来那一天挪走。
     private(set) var baseCalendar: [[BangumiItem]] = []
     private(set) var selectedDate = Date()
-    /// 屏幕上这片列表属于哪个季度（`seasonKey(of:)`）。
-    /// 换季度时得先清空，不然新季度加载期里看到的是上一季那些番（LP 5050 那次改动引入的坑）。
-    private var loadedSeasonKey: Int?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var mergeTask: Task<Void, Never>?
+    @ObservationIgnored private var mergeRevision = 0
+    private var collectTypes: [Int: CollectType] = [:]
     private(set) var isLoading = false
     private(set) var isTimeOut = false
     var sort: TimelineSort = .defaultOrder
@@ -71,7 +73,19 @@ final class TimelineController {
 
     private let defaults = UserDefaults.standard
 
-    init() {
+    @MainActor
+    struct Sources {
+        var cached: @MainActor (Date) async -> [[BangumiItem]]? = TimelineController.cachedCalendar
+        var network: @MainActor (Date) async -> [[BangumiItem]] = TimelineController.networkCalendar
+        var airTimes: @MainActor (Date) async -> Void = { await BangumiAirTimeService.shared.ensureLoaded(forSeasonOf: $0) }
+        var aniList: @MainActor ([Int]) async -> Void = { await BangumiAirTimeService.shared.ensureAniListLoaded($0) }
+        var merge: @MainActor ([[BangumiItem]], [Int: CollectType]) async -> [[BangumiItem]] = TimelineController.mergeCustomEntries
+    }
+
+    private let sources: Sources
+
+    init(sources: Sources = Sources()) {
+        self.sources = sources
         notShowWatchedBangumis = defaults.bool(forKey: FilterKeys.notShowWatched)
         notShowAbandonedBangumis = defaults.bool(forKey: FilterKeys.notShowAbandoned)
         onlyShowWatchingBangumis = defaults.bool(forKey: FilterKeys.onlyShowWatching)
@@ -152,131 +166,125 @@ final class TimelineController {
         onlyShowWatchingBangumis = false
     }
 
-    /// 对应 loadSeason。
-    ///
-    /// 首次打开慢的根因在这里：日历 → 季度时刻 → AniList 本来是三步串着等，
-    /// 而且列表要等三步全跑完才上屏（LP 2026-10-28）。现在两处改了：
-    ///   * 季度时刻表跟日历并行拉——两者互不依赖，串着等是白等一个来回；
-    ///   * 日历一到就先铺列表，AniList 那轮实测时刻到了再排一次序。
-    func loadSeason(_ date: Date, collectTypes: [Int: CollectType] = [:]) async {
-        guard !isLoading else { return }
+    /// 菜单回调内同步登记；即使同一个日期被连续选中，每次也有自己的代次。
+    @discardableResult
+    func selectSeason(_ date: Date, collectTypes: [Int: CollectType] = [:]) -> Task<Void, Never> {
+        loadTask?.cancel()
+        mergeTask?.cancel()
+        mergeTask = nil
+        generation += 1
+        if !AnimeSeason.isSameSeason(selectedDate, date) {
+            baseCalendar = []
+            bangumiCalendar = []
+            TimelineWeekdayCache.replace(with: [])
+        }
+        selectedDate = date
+        self.collectTypes = collectTypes
         isLoading = true
         isTimeOut = false
-        selectedDate = date
-        defer { isLoading = false }
-
-        // 先用上次那份垫上（LP 5050 / 5051）：
-        // 原来这里一进来就把 `bangumiCalendar` 清空，接着等网络 —— 结果每次冷启动
-        // 都是一块灰底 + 一个转圈。这份日历一天最多变几条，缓存足够先用。
-        let isCurrent = AnimeSeason.isSameSeason(date, Date())
-        let seasonKey = Self.seasonKey(for: date)
-        // 换季度了：屏幕上的东西属于上一季，必须清掉，
-        // 不然新季加载期里看到的是上一季那些番。同季刷新则保留，等网络回来盖。
-        if loadedSeasonKey != seasonKey {
-            bangumiCalendar = []
-            baseCalendar = []
-            loadedSeasonKey = seasonKey
-        }
-        let cached: [[BangumiItem]]?
-        if isCurrent {
-            cached = await BangumiAPI.cachedCalendar()
-        } else {
-            cached = await TimelineCache.shared.seasonRawDays(start: AnimeSeason.seasonRange(for: date).start)
-                .map { days in
-                    days.map { day in
-                        guard case let .array(list) = day else { return [] }
-                        return list.compactMap { entry in
-                            guard !entry["subject"].isNull else { return nil }
-                            return BangumiItem.fromJSON(entry["subject"])
-                        }
-                    }
-                }
-        }
-        if bangumiCalendar.allSatisfy(\.isEmpty), let cached, !cached.allSatisfy(\.isEmpty) {
-            // 有缓存：先画出来，用户这时已经能看了。
-            await adopt(cached, date: date, collectTypes: collectTypes)
-        }
-
-        // 季度时刻表（github.io 上那份季度文件，冷缓存时要一路走到网络）只影响卡片上的
-        // 「HH:mm 更新」胶囊和时间排序，不该把日历本身挡在门外：以前这里 `await airTime`
-        // 排在铺屏之前，日历 300ms 就回来了也得等它，网络差的时候首屏一慢十几秒。
-        // 现在让它自己跑，日历一到就铺屏，时刻回来再重排一次。
-        let airTimeTask = Task { await BangumiAirTimeService.shared.ensureLoaded(forSeasonOf: date) }
-
-        var calendar: [[BangumiItem]]
-        if isCurrent {
-            calendar = await BangumiAPI.calendar()
-        } else {
-            let range = AnimeSeason.seasonRange(for: date)
-            calendar = await seasonCalendar(start: range.start, end: range.end)
-        }
-
-        // 这期间用户可能已经点了别的季度，那一轮的结果不能再盖上去。
-        guard selectedDate == date else { return }
-
-        // 网络回来是空的（断网、接口挂了），就保留屏幕上那份，不拿空表去盖。
-        // 否则用户刚才已经看到缓存那版，转眼变成错误页（LP 5056）。
-        if calendar.allSatisfy(\.isEmpty), !baseCalendar.allSatisfy(\.isEmpty) {
-            isTimeOut = false
-            return
-        }
-
-        // 先铺列表：AniList 那一步慢的时候要好几秒，等它回来才上屏等于白等。
-        baseCalendar = calendar
-        let merged = await mergeCustomEntries(into: groupedBaseCalendar(), collectTypes: collectTypes)
-        bangumiCalendar = applySort(merged)
-        isTimeOut = bangumiCalendar.allSatisfy(\.isEmpty)
-
-        // 时刻表到位后重排一次：默认顺序按当天时刻从早到晚，卡片上的「HH:mm 更新」
-        // 胶囊也来自它。这时候列表早就在屏幕上了，用户看到的是顺序微调，不是白等。
-        await airTimeTask.value
-        guard selectedDate == date else { return }
-        let timed = await mergeCustomEntries(into: groupedBaseCalendar(), collectTypes: collectTypes)
-        bangumiCalendar = applySort(timed)
-
-        // 季度表拿到 MAL id 之后，再用 AniList 补一轮实测时刻（连同手动添加到时间表的条目一并查）：
-        // 只查还没到下一集播出时刻的那些番，按 25 部一批，请求量与当季番数无关。
-        await BangumiAirTimeService.shared.ensureAniListLoaded(timed.flatMap { $0.map(\.id) })
-        guard selectedDate == date else { return }
-        // 默认顺序按当天时刻从早到晚，所以时刻到了要重排一次；
-        // 其余排序不依赖时刻，重算一遍结果不变。
-        let refreshed = await mergeCustomEntries(into: groupedBaseCalendar(), collectTypes: collectTypes)
-        bangumiCalendar = applySort(refreshed)
+        let task = Task { [generation] in await load(date, generation: generation) }
+        loadTask = task
+        return task
     }
 
-    /// 把缓存那份先铺上去（`baseCalendar` 随后会被网络那轮盖掉）。
-    private func adopt(
-        _ calendar: [[BangumiItem]],
-        date: Date,
-        collectTypes: [Int: CollectType]
-    ) async {
-        guard selectedDate == date else { return }
-        baseCalendar = calendar
-        let merged = await mergeCustomEntries(into: groupedBaseCalendar(), collectTypes: collectTypes)
-        guard selectedDate == date else { return }
-        // 网络那轮回来之前，这份就是屏幕上要显示的。
+    /// 下拉刷新等异步调用方仍等这一轮完成；菜单则在事件发生时同步登记选择。
+    func loadSeason(_ date: Date? = nil, collectTypes: [Int: CollectType] = [:]) async {
+        // 无指定季度的刷新与菜单在同一个主线程事件里取值、登记，不携带旧页面的日期。
+        await selectSeason(date ?? selectedDate, collectTypes: collectTypes).value
+    }
+
+    /// 重新出现时只补一份缺失的数据，不重新选择「当季」。七个空桶也算没有数据。
+    func loadIfNeeded(collectTypes: [Int: CollectType]) {
+        guard !isLoading, bangumiCalendar.allSatisfy(\.isEmpty) else { return }
+        selectSeason(selectedDate, collectTypes: collectTypes)
+    }
+
+    private func load(_ date: Date, generation: Int) async {
+        guard generation == self.generation else { return }
+        defer {
+            if generation == self.generation {
+                isLoading = false
+                isTimeOut = bangumiCalendar.allSatisfy(\.isEmpty)
+                loadTask = nil
+            }
+        }
         if bangumiCalendar.allSatisfy(\.isEmpty) {
-            bangumiCalendar = applySort(merged)
+            let cached = await sources.cached(date)
+            guard generation == self.generation else { return }
+            if let cached, !cached.allSatisfy(\.isEmpty) {
+                baseCalendar = cached
+                await rebuildCalendar(for: generation)
+            }
+        }
+
+        guard generation == self.generation else { return }
+        // 季度表与网络日历并行；既不挡住铺屏，也不让慢时刻请求挡住空数据重试。
+        let airTimes = Task { if !Task.isCancelled { await sources.airTimes(date) } }
+        defer { airTimes.cancel() }
+        let calendar = await sources.network(date)
+        guard generation == self.generation else { return }
+        if !calendar.allSatisfy(\.isEmpty) || baseCalendar.allSatisfy(\.isEmpty) {
+            baseCalendar = calendar
+            await rebuildCalendar(for: generation)
+        }
+        guard generation == self.generation, !bangumiCalendar.allSatisfy(\.isEmpty) else { return }
+
+        await airTimes.value
+        guard generation == self.generation else { return }
+        await rebuildCalendar(for: generation)
+        guard generation == self.generation else { return }
+        await sources.aniList(bangumiCalendar.flatMap { $0.map(\.id) })
+        guard generation == self.generation else { return }
+        await rebuildCalendar(for: generation)
+    }
+
+    private static func cachedCalendar(for date: Date) async -> [[BangumiItem]]? {
+        if AnimeSeason.isSameSeason(date, Date()) { return await BangumiAPI.cachedCalendar() }
+        let days = await TimelineCache.shared.seasonRawDays(start: AnimeSeason.seasonRange(for: date).start)
+        return days?.map { day in
+            guard case let .array(list) = day else { return [] }
+            return list.compactMap { entry in
+                guard !entry["subject"].isNull else { return nil }
+                return BangumiItem.fromJSON(entry["subject"])
+            }
         }
     }
 
-    /// 季度身份：年 × 4 + 季（同一年同一季才算同一份数据）。
-    private static func seasonKey(for date: Date) -> Int {
-        let calendar = Calendar(identifier: .gregorian)
-        let comps = calendar.dateComponents([.year, .month], from: date)
-        let year = comps.year ?? 0
-        let month = comps.month ?? 1
-        return year * 4 + (month - 1) / 3
+    /// 手动改星期、缓存、网络、补时刻都经过同一个发布点。新合并取代旧合并，
+    /// 即使两者属于同一次选季，迟到的详情请求也不能把旧分组写回去。
+    @discardableResult
+    func refreshCustomEntries(collectTypes: [Int: CollectType]) -> Task<Void, Never>? {
+        self.collectTypes = collectTypes
+        guard !baseCalendar.isEmpty else { return nil }
+        return startMerge()
     }
 
-    /// 对应 refreshCustomTimelineEntries：详情页改完星期 / 开关展示后立刻生效。
-    ///
-    /// 每次都从接口返回的原始日历重新合并，改掉星期的番才能从原来那一天挪走，
-    /// 而不是两处都留一份。
-    func refreshCustomEntries(collectTypes: [Int: CollectType]) async {
-        guard !baseCalendar.isEmpty else { return }
-        let merged = await mergeCustomEntries(into: groupedBaseCalendar(), collectTypes: collectTypes)
-        bangumiCalendar = applySort(merged)
+    private func rebuildCalendar(for generation: Int) async {
+        guard generation == self.generation else { return }
+        _ = startMerge()
+        // 合并过程中详情页可能又改了星期；下一阶段要用最新合并后的 ID。
+        while generation == self.generation, let mergeTask { await mergeTask.value }
+    }
+
+    private func startMerge() -> Task<Void, Never> {
+        mergeTask?.cancel()
+        mergeRevision += 1
+        let grouped = groupedBaseCalendar()
+        let task = Task { [generation, mergeRevision, collectTypes] in
+            defer {
+                if generation == self.generation && mergeRevision == self.mergeRevision {
+                    self.mergeTask = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let merged = await sources.merge(grouped, collectTypes)
+            guard generation == self.generation, !Task.isCancelled else { return }
+            TimelineWeekdayCache.replace(with: grouped)
+            bangumiCalendar = applySort(merged)
+            isTimeOut = !isLoading && bangumiCalendar.allSatisfy(\.isEmpty)
+        }
+        mergeTask = task
+        return task
     }
 
     /// bangumi 日历按放进时间表的**列**重新分一次桶（0 = 星期一）。
@@ -300,8 +308,6 @@ final class TimelineController {
                 grouped[column - 1].append(item)
             }
         }
-        // 详情页 / 追番页拿不到日历，用这份结果对齐同一列。
-        TimelineWeekdayCache.replace(with: grouped)
         return grouped
     }
 
@@ -309,7 +315,7 @@ final class TimelineController {
     ///
     /// 星期只看两处：bangumi 日历的分组，以及用户点选过的放送星期。
     /// 哪一条算「用户选的」由 `BangumiTimelineStore.resolveWeekdays` 决定。
-    private func mergeCustomEntries(
+    private static func mergeCustomEntries(
         into calendar: [[BangumiItem]],
         collectTypes: [Int: CollectType]
     ) async -> [[BangumiItem]] {
@@ -346,6 +352,7 @@ final class TimelineController {
             let batchSize = 6
             var start = 0
             while start < missing.count {
+                guard !Task.isCancelled else { return calendar }
                 let batch = Array(missing[start..<min(start + batchSize, missing.count)])
                 let fetched = await withTaskGroup(
                     of: (Int, BangumiItem?).self,
@@ -380,16 +387,18 @@ final class TimelineController {
     }
 
     /// 对应 _getSchedulesBySeason：每页 20 条、最多 4 页并发拉取，按放送星期分列并落盘缓存。
-    private func seasonCalendar(start: String, end: String) async -> [[BangumiItem]] {
+    private static func networkCalendar(for date: Date) async -> [[BangumiItem]] {
+        if AnimeSeason.isSameSeason(date, Date()) { return await BangumiAPI.calendar() }
+        let range = AnimeSeason.seasonRange(for: date)
         if BangumiAcceleration.isMirrorEnabled {
-            let mirror = await BangumiAPI.mirrorSeasonCalendar(start: start, end: end)
-            if !mirror.isEmpty { return mirror }
+            let mirror = await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+            if Task.isCancelled || !mirror.allSatisfy(\.isEmpty) { return mirror }
         }
-        return await BangumiAPI.seasonCalendarBySearch(start: start, end: end)
+        return await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
     }
 
     /// 对应 changeSort。
-    func changeSort(_ sort: TimelineSort) async {
+    func changeSort(_ sort: TimelineSort) {
         self.sort = sort
         bangumiCalendar = applySort(bangumiCalendar)
     }

@@ -9,12 +9,16 @@ final class PopularCoverPull {
 }
 
 struct PopularHero: View {
+    enum Arrangement: Equatable {
+        case portrait, horizontal
+        case fixedVertical(height: CGFloat)
+    }
+
     let items: [PopularPoster]
     let coverSize: CGSize
     let cardWidth: CGFloat
-    let isHorizontal: Bool
+    let arrangement: Arrangement
     let pull: PopularCoverPull
-    let targetCardHeight: CGFloat?
     @Binding var selectedID: Int?
 
     @Environment(AppRouter.self) private var router
@@ -30,89 +34,69 @@ struct PopularHero: View {
     // 保留本页原有的前台检测，避免切后台后继续轮播。
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
-    @State private var measuredInfoHeight: CGFloat = 0
 
     init(
-        items: [PopularPoster], coverSize: CGSize, cardWidth: CGFloat, isHorizontal: Bool,
-        pull: PopularCoverPull = PopularCoverPull(), targetCardHeight: CGFloat? = nil,
-        selectedID: Binding<Int?>
+        items: [PopularPoster], coverSize: CGSize, cardWidth: CGFloat, arrangement: Arrangement,
+        pull: PopularCoverPull = PopularCoverPull(), selectedID: Binding<Int?>
     ) {
         self.items = items
         self.coverSize = coverSize
         self.cardWidth = cardWidth
-        self.isHorizontal = isHorizontal
+        self.arrangement = arrangement
         self.pull = pull
-        self.targetCardHeight = targetCardHeight
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
         _scrollID = State(initialValue: initial.map { .original($0.id) })
     }
 
-    /// 双栏模式下卡片到底：由整卡目标高度减去信息区实际高度，动态铺满左栏不留空白。
-    private var effectiveCoverHeight: CGFloat {
-        if let target = targetCardHeight, !isHorizontal, measuredInfoHeight > 0 {
-            return max(160, target - measuredInfoHeight)
-        }
-        return coverSize.height
-    }
-
-    private var effectiveCoverSize: CGSize {
-        CGSize(width: coverSize.width, height: effectiveCoverHeight)
-    }
-
-    /// 竖排（单列或双栏）卡片整高：有指定 targetCardHeight 则到底，否则沿用 coverSize.height。
-    private var verticalCardHeight: CGFloat {
-        targetCardHeight ?? coverSize.height
-    }
-
-    private var verticalCardSize: CGSize {
-        CGSize(width: cardWidth, height: verticalCardHeight)
-    }
-
     var body: some View {
         Group {
-            if isHorizontal {
-                // 横排模式（wideStack）保留原 HStack 布局。
+            switch arrangement {
+            case .horizontal:
                 HStack(alignment: .center, spacing: 0) {
-                    cover
-                    if let current {
-                        information(current)
-                    } else {
-                        Color.clear
-                            .frame(maxWidth: .infinity, minHeight: 112)
-                            .accessibilityHidden(true)
-                    }
+                    cover(size: coverSize)
+                        .overlay(alignment: .trailing) {
+                            let surface = PopularColors.surface(for: colorScheme)
+                            LinearGradient(
+                                colors: [surface.opacity(0), surface.opacity(0.5), surface],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                            .frame(width: coverSize.width * 0.3)
+                            .allowsHitTesting(false)
+                        }
+                    informationPanel(overlaid: false)
                 }
                 .frame(width: cardWidth, alignment: .leading)
                 .background(PopularColors.surface(for: colorScheme))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            } else {
-                // 竖排模式：封面铺满整张卡片，条目信息叠在封面底部。
-                ZStack(alignment: .bottomLeading) {
-                    // 封面铺满整张卡片高度（不再裁到 effectiveCoverSize）。
-                    coverFull
-                    // 信息区叠在底部，配深色渐变遮罩与白色文字保证可读性，避免浅色模式下底角漏白边。
-                    if let current {
-                        information(current, overlaid: true)
-                            .background(alignment: .bottom) {
-                                LinearGradient(
-                                    colors: [Color.black.opacity(0), Color.black.opacity(0.55), Color.black.opacity(0.84)],
-                                    startPoint: .top, endPoint: .bottom
-                                )
-                                .frame(height: max(120, measuredInfoHeight * 2))
-                                .allowsHitTesting(false)
-                            }
-                    } else {
-                        Color.clear
-                            .frame(maxWidth: .infinity, minHeight: 112)
-                            .accessibilityHidden(true)
+
+            case .portrait:
+                // 叠图前的结构是零间距的「封面 + 自然高度的信息」。让同一份文字参与布局，
+                // 从首帧起就按当前卡宽、字体和可选行占高，不用等测量回写或复制隐藏文字。
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: coverSize.height)
+                    informationPanel(overlaid: true)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: cardWidth)
+                .allowsHitTesting(false) // 文字和遮罩不挡背后的详情按钮及横向分页。
+                .background {
+                    GeometryReader { card in
+                        cover(size: card.size)
+                            .environment(\.colorScheme, .dark) // 加载骨架及缺图占位均落在深底上。
                     }
                 }
-                .frame(width: cardWidth, height: verticalCardHeight, alignment: .bottomLeading)
+                .background(Color.black) // 透明海报像素和分页回弹不再透出白色 groupedRow。
+
+            case .fixedVertical(let height):
+                ZStack(alignment: .bottomLeading) {
+                    cover(size: CGSize(width: cardWidth, height: height))
+                    informationPanel(overlaid: true)
+                }
+                .frame(width: cardWidth, height: height, alignment: .bottomLeading)
                 .background(PopularColors.surface(for: colorScheme))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -120,9 +104,7 @@ struct PopularHero: View {
             guard let newID, items.contains(where: { $0.id == newID.posterID }) else { return }
             if oldID?.posterID != newID.posterID { lastPageChangeAt = Date() }
             selectedID = newID.posterID
-            prefetchAhead()
         }
-        .onChange(of: coverPixelSize) { _, _ in prefetchAhead() }
         .onChange(of: isHeroActive) { _, active in
             if active { lastPageChangeAt = Date() }
         }
@@ -144,75 +126,44 @@ struct PopularHero: View {
             guard !Task.isCancelled, cloneToSettle == clone else { return }
             jump(to: .original(clone.posterID))
         }
-        .task(id: nextAdvance) {
-            guard let request = nextAdvance else { return }
-            await autoAdvance(request)
-        }
     }
 
     // MARK: - 卡片
 
-    private var cover: some View {
-        // 监听分页框本身在外层纵向滚动区中的可见性，而非某一张横向滑页。
-        Color.clear
-            .frame(width: effectiveCoverSize.width, height: effectiveCoverSize.height)
+    private func cover(size: CGSize) -> some View {
+        let pixelSize = KazumiImageLoader.pixelSize(for: size)
+        let prefetch = PrefetchRequest(urls: upcomingURLs, pixelSize: pixelSize)
+        let advance = nextAdvance(pixelSize: pixelSize)
+        return Color.clear
+            .frame(width: size.width, height: size.height)
             .overlay {
                 if items.isEmpty {
                     PopularCoverPlaceholder(isLoading: true)
                         .accessibilityHidden(true)
                 } else if items.count == 1, let current {
-                    coverButton(current)
+                    coverButton(current, size: size)
                 } else {
-                    carousel
-                }
-            }
-            // 封面底部（竖排）/ 右侧（横排）渐变叠层：从透明到 surface 色，
-            // 让大封面自然过渡到信息区，增加深度和电影海报感。
-            .overlay(alignment: isHorizontal ? .trailing : .bottom) {
-                let surface = PopularColors.surface(for: colorScheme)
-                if isHorizontal {
-                    LinearGradient(
-                        colors: [surface.opacity(0), surface.opacity(0.5), surface],
-                        startPoint: .leading, endPoint: .trailing
-                    )
-                    .frame(width: effectiveCoverSize.width * 0.3)
-                    .allowsHitTesting(false)
-                } else {
-                    LinearGradient(
-                        colors: [surface.opacity(0), surface.opacity(0.55), surface],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: effectiveCoverSize.height * 0.28)
-                    .allowsHitTesting(false)
+                    carousel(size: size)
                 }
             }
             .clipped()
             .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
-    }
-
-    /// 竖排叠加模式：封面铺满整张卡片高度，不带底部渐变（渐变由 information 背景提供）。
-    private var coverFull: some View {
-        Group {
-            if items.isEmpty {
-                PopularCoverPlaceholder(isLoading: true)
-                    .frame(width: verticalCardSize.width, height: verticalCardSize.height)
-                    .accessibilityHidden(true)
-            } else if items.count == 1, let current {
-                coverButton(current, size: verticalCardSize)
-            } else {
-                carouselFull(size: verticalCardSize)
+            .onChange(of: prefetch, initial: true) { _, request in
+                guard !request.urls.isEmpty else { return }
+                KazumiImageLoader.shared.prefetch(request.urls, pixelSize: request.pixelSize)
             }
-        }
-        .frame(width: verticalCardSize.width, height: verticalCardSize.height)
-        .clipped()
-        .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
+            .task(id: advance) {
+                if let advance { await autoAdvance(advance) }
+            }
     }
 
-    private func carouselFull(size: CGSize) -> some View {
+    private func carousel(size: CGSize) -> some View {
         ScrollView(.horizontal) {
+            // 全部真页与两张克隆提前布局，进入下一页时不会在动画途中建视图。
             HStack(spacing: 0) {
                 ForEach(pages) { page in
                     coverButton(page.poster, size: size)
+                        // 保留系统滚动容器的横扫，只让当前封面成为读屏停靠点。
                         .accessibilityHidden(page.id != (scrollID ?? .original(items[currentIndex].id)))
                         .accessibilityAdjustableAction { direction in
                             switch direction {
@@ -232,37 +183,6 @@ struct PopularHero: View {
         .scrollPosition(id: $scrollID)
         .onScrollPhaseChange { oldPhase, phase in
             scrollPhase = phase
-            if phase == .idle && oldPhase != .animating {
-                lastPageChangeAt = Date()
-            }
-        }
-    }
-
-    private var carousel: some View {
-        ScrollView(.horizontal) {
-            // 全部真页与两张克隆提前布局，进入下一页时不会在动画途中建视图。
-            HStack(spacing: 0) {
-                ForEach(pages) { page in
-                    coverButton(page.poster)
-                        // 保留系统滚动容器的横扫，只让当前封面成为读屏停靠点。
-                        .accessibilityHidden(page.id != (scrollID ?? .original(items[currentIndex].id)))
-                        .accessibilityAdjustableAction { direction in
-                            switch direction {
-                            case .increment: move(by: 1)
-                            case .decrement: move(by: -1)
-                            @unknown default: break
-                            }
-                        }
-                        .id(page.id)
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $scrollID)
-        .onScrollPhaseChange { oldPhase, phase in
-            scrollPhase = phase
             // 手指按着、横滑或惯性滚动时停计时；放手重新等五秒。
             if phase == .idle && oldPhase != .animating {
                 lastPageChangeAt = Date()
@@ -270,12 +190,11 @@ struct PopularHero: View {
         }
     }
 
-    private func coverButton(_ poster: PopularPoster, size: CGSize? = nil) -> some View {
-        let imageSize = size ?? effectiveCoverSize
-        return Button {
+    private func coverButton(_ poster: PopularPoster, size: CGSize) -> some View {
+        Button {
             openDetail(poster)
         } label: {
-            PopularHeroImage(url: poster.imageURL, size: imageSize, pixelSize: coverPixelSize, pull: pull)
+            PopularHeroImage(url: poster.imageURL, size: size, pixelSize: KazumiImageLoader.pixelSize(for: size), pull: pull)
                 .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
                 .contentShape(Rectangle())
         }
@@ -290,7 +209,34 @@ struct PopularHero: View {
         router.push(.bangumiInfo(bangumiID: poster.id, zoom: false))
     }
 
-    private func information(_ poster: PopularPoster, overlaid: Bool = false) -> some View {
+    private func informationPanel(overlaid: Bool) -> some View {
+        Group {
+            if let current {
+                information(current, overlaid: overlaid)
+            } else {
+                // 112pt 是旧信息区加载时的最小高度，不是有标题和简介时的行高。
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 112)
+                    .accessibilityHidden(true)
+            }
+        }
+        .background {
+            if overlaid, arrangement == .portrait || current != nil {
+                GeometryReader { info in
+                    LinearGradient(
+                        colors: [.black.opacity(0), .black.opacity(0.55),
+                                 arrangement == .portrait ? .black : .black.opacity(0.84)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(height: max(120, info.size.height * 2))
+                    .frame(height: info.size.height, alignment: .bottom)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func information(_ poster: PopularPoster, overlaid: Bool) -> some View {
         let metadata = poster.metaLine
         let summary = poster.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryColor: Color = overlaid ? .white : PopularColors.primary(for: colorScheme)
@@ -338,9 +284,6 @@ struct PopularHero: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            measuredInfoHeight = height
-        }
     }
 
     private func pageDots(overlaid: Bool) -> some View {
@@ -414,7 +357,6 @@ struct PopularHero: View {
             let target = PageID.original(current.id)
             if scrollID != target { jump(to: target) }
             selectedID = current.id
-            prefetchAhead()
         } else {
             scrollID = nil
         }
@@ -457,11 +399,12 @@ struct PopularHero: View {
             && router.selectedDestination == .popular && router.popularPath.isEmpty
     }
 
-    private var coverPixelSize: Int {
-        KazumiImageLoader.pixelSize(for: isHorizontal ? effectiveCoverSize : verticalCardSize)
+    private struct PrefetchRequest: Equatable {
+        let urls: [String]
+        let pixelSize: Int
     }
 
-    private var nextAdvance: AdvanceRequest? {
+    private func nextAdvance(pixelSize: Int) -> AdvanceRequest? {
         guard isHeroActive, scrollPhase == .idle, items.count > 1,
               let scrollID, !scrollID.isClone else { return nil }
         let pages = self.pages
@@ -469,22 +412,21 @@ struct PopularHero: View {
               pages.indices.contains(position + 1) else { return nil }
         let next = pages[position + 1]
         guard !KazumiImageLoader.cacheKey(for: next.poster.imageURL).isEmpty else { return nil }
-        return AdvanceRequest(page: next.id, url: next.poster.imageURL, pixelSize: coverPixelSize, startedAt: lastPageChangeAt)
+        return AdvanceRequest(page: next.id, url: next.poster.imageURL, pixelSize: pixelSize, startedAt: lastPageChangeAt)
     }
 
-    private func prefetchAhead() {
-        guard items.count > 1, let scrollID else { return }
+    private var upcomingURLs: [String] {
+        guard items.count > 1, let scrollID else { return [] }
         let pages = self.pages
-        guard let position = pages.firstIndex(where: { $0.id == scrollID }) else { return }
-        let urls = pages.dropFirst(position + 1).prefix(2).map(\.poster.imageURL)
-        KazumiImageLoader.shared.prefetch(urls, pixelSize: coverPixelSize)
+        guard let position = pages.firstIndex(where: { $0.id == scrollID }) else { return [] }
+        return pages.dropFirst(position + 1).prefix(2).map(\.poster.imageURL)
     }
 
     private func autoAdvance(_ request: AdvanceRequest) async {
         let remaining = max(0.3, 5 - Date().timeIntervalSince(request.startedAt))
         do {
             try await Task.sleep(for: .seconds(remaining))
-            while !Task.isCancelled, nextAdvance == request {
+            while !Task.isCancelled, nextAdvance(pixelSize: request.pixelSize) == request {
                 // 图没准备好时停在当前帧，绝不自动切出占位图。
                 if KazumiImageLoader.shared.cachedImage(for: request.url, pixelSize: request.pixelSize) != nil {
                     withAnimation(.easeInOut(duration: 0.55)) { scrollID = request.page }

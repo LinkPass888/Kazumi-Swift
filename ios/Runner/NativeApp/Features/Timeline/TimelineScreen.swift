@@ -70,6 +70,7 @@ struct TimelineScreen: View {
     @State private var watchedIDs: Set<Int> = []
     @State private var droppedIDs: Set<Int> = []
     @State private var filteredCalendar: [[BangumiItem]] = []
+    @State private var coverPrefetch: Task<Void, Never>?
     /// 缓存窗口级水平安全区，仅在出现或几何尺寸变化时刷新。
     @State private var cachedWindowInsets = HorizontalInsets()
 
@@ -125,25 +126,28 @@ struct TimelineScreen: View {
                 optionsButton
             }
         }
-        .task {
-            await loadInitialSeason()
+        .onAppear {
+            controller.loadIfNeeded(collectTypes: collectTypes)
+        }
+        .onDisappear {
+            coverPrefetch?.cancel()
+            coverPrefetch = nil
         }
         .onChange(of: library.entries, initial: true) { _, _ in
             rebuildLibraryIDs()
         }
         .onChange(of: controller.bangumiCalendar, initial: true) { _, _ in
+            // 只消费控制器已接受的列表，不从某个旧 load/refresh 的完成回调触发。
             rebuildFilteredCalendar()
+            prepareWeekdayMove()
+            prefetchCovers()
         }
         .onChange(of: filterScrollKey) { _, _ in
             rebuildFilteredCalendar()
         }
         // 详情页改完放送星期 / 点亮「在时间表展示」后，回到这里立刻重排。
         .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
-            Task {
-                await controller.refreshCustomEntries(collectTypes: collectTypes)
-                rebuildFilteredCalendar()
-                prepareWeekdayMove()
-            }
+            controller.refreshCustomEntries(collectTypes: collectTypes)
         }
         // 详情页开合：记下是哪部番，返回时按需播淡入。
         .onChange(of: openedDetailID) { _, new in
@@ -306,13 +310,13 @@ struct TimelineScreen: View {
         )
     }
 
-    /// 排序一改，controller 要重排整张时间表（异步），所以 setter 里起个任务。
+    /// 排序只重排已显示的数据，不另排一个可能晚于下一次点击的任务。
     private var sortBinding: Binding<TimelineSort> {
         Binding(
             get: { controller.sort },
             set: { newValue in
                 guard newValue != controller.sort else { return }
-                Task { await controller.changeSort(newValue) }
+                controller.changeSort(newValue)
             }
         )
     }
@@ -525,10 +529,7 @@ struct TimelineScreen: View {
                 Text("本季时间表加载失败")
                     .font(.headline)
                 Button("重试") {
-                    Task {
-                        await controller.loadSeason(controller.selectedDate, collectTypes: collectTypes)
-                        prefetchCovers()
-                    }
+                    selectSeason(controller.selectedDate)
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -669,8 +670,7 @@ struct TimelineScreen: View {
             // 顶部渐进模糊边（.soft）：只作用于顶部一条，不叠材质、不加底色。
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable {
-                await controller.loadSeason(controller.selectedDate, collectTypes: collectTypes)
-                prefetchCovers()
+                await controller.loadSeason(collectTypes: collectTypes)
             }
             // 卡片换了列之后，把它滚进可见范围，否则淡入发生在屏幕外等于没发生。
             .onChange(of: flashItemID) { _, new in
@@ -765,18 +765,8 @@ struct TimelineScreen: View {
 
     // MARK: - 动作
 
-    private func loadInitialSeason() async {
-        guard controller.bangumiCalendar.isEmpty else { return }
-        selectedWeekday = Self.todayIndex
-        await controller.loadSeason(Date(), collectTypes: collectTypes)
-        prefetchCovers()
-    }
-
     private func selectSeason(_ date: Date) {
-        Task {
-            await controller.loadSeason(date, collectTypes: collectTypes)
-            prefetchCovers()
-        }
+        controller.selectSeason(date, collectTypes: collectTypes)
     }
 
     /// 季初那一个月的 1 号（与原版 `DateTime(year, month)` 一致）。
@@ -804,7 +794,10 @@ struct TimelineScreen: View {
             return controller.bangumiCalendar[day].map(\.largeImage)
         }
         let cover = CGSize(width: 88, height: 88 / BangumiPosterCard.coverAspectRatio)
-        KazumiImageLoader.shared.prefetch(urls, pixelSize: KazumiImageLoader.pixelSize(for: cover))
+        coverPrefetch?.cancel()
+        coverPrefetch = urls.isEmpty ? nil : KazumiImageLoader.shared.prefetch(
+            urls, pixelSize: KazumiImageLoader.pixelSize(for: cover)
+        )
     }
 }
 
