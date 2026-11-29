@@ -1,24 +1,9 @@
-import Observation
 import SwiftUI
 import UIKit
 
-/// 过界位移只让封面图片重绘，正文与货架不逐帧重排。
-@MainActor @Observable
-final class PopularCoverPull {
-    var scale: CGFloat = 1
-}
-
 struct PopularHero: View {
-    enum Arrangement: Equatable {
-        case portrait, horizontal
-        case fixedVertical(height: CGFloat)
-    }
-
     let items: [PopularPoster]
-    let coverSize: CGSize
-    let cardWidth: CGFloat
-    let arrangement: Arrangement
-    let pull: PopularCoverPull
+    let size: CGSize
     @Binding var selectedID: Int?
 
     @Environment(AppRouter.self) private var router
@@ -36,18 +21,12 @@ struct PopularHero: View {
     @State private var lastPageChangeAt = Date()
 
     /// 测试注入同步图片用；生产视图不传，仍走 KazumiImageLoader。
-    var initialImage: UIImage?
+    private let initialImage: UIImage?
+    @State private var presentedInformation: PopularPoster?
 
-    init(
-        items: [PopularPoster], coverSize: CGSize, cardWidth: CGFloat, arrangement: Arrangement,
-        pull: PopularCoverPull = PopularCoverPull(), initialImage: UIImage? = nil,
-        selectedID: Binding<Int?>
-    ) {
+    init(items: [PopularPoster], size: CGSize, initialImage: UIImage? = nil, selectedID: Binding<Int?>) {
         self.items = items
-        self.coverSize = coverSize
-        self.cardWidth = cardWidth
-        self.arrangement = arrangement
-        self.pull = pull
+        self.size = size
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
@@ -55,73 +34,34 @@ struct PopularHero: View {
     }
 
     var body: some View {
-        Group {
-            switch arrangement {
-            case .horizontal:
-                HStack(alignment: .center, spacing: 0) {
-                    cover(size: coverSize)
-                        .overlay(alignment: .trailing) {
-                            let surface = PopularColors.surface(for: colorScheme)
-                            LinearGradient(
-                                colors: [surface.opacity(0), surface.opacity(0.5), surface],
-                                startPoint: .leading, endPoint: .trailing
-                            )
-                            .frame(width: coverSize.width * 0.3)
-                            .allowsHitTesting(false)
-                        }
-                    informationPanel(overlaid: false)
+        GeometryReader { card in
+            let tier = PopularHeroTier(height: card.size.height)
+            PopularHeroLayout(size: card.size) {
+                GeometryReader { artwork in
+                    cover(size: artwork.size)
                 }
-                .frame(width: cardWidth, alignment: .leading)
-                .background(PopularColors.surface(for: colorScheme))
-
-            case .portrait:
-                // 回到 b7b4f55c 的竖屏尺寸：信息叠在封面上，不参与整卡高度。
-                // coverSize.height 已包含旧信息区的 112pt 预算，加载/字号变化都不改变卡高。
-                ZStack(alignment: .bottomLeading) {
-                    cover(size: coverSize)
-                        .environment(\.colorScheme, .dark) // 骨架与缺图占位落在深底上。
-
-                    // 唯一的底部渐变：宽度等于整张卡，底边到不透明黑，
-                    // 不受文字 16pt 内边距影响；透明覆盖不拦截封面按钮和横滑分页。
-                    LinearGradient(
-                        colors: [.black.opacity(0), .black.opacity(0.55), .black],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(width: cardWidth, height: max(120, coverSize.height * 0.45), alignment: .bottom)
-                    .frame(width: cardWidth, height: coverSize.height, alignment: .bottom)
-                    .allowsHitTesting(false)
-
-                    informationPanel(overlaid: true)
-                        .allowsHitTesting(false)
+                ZStack(alignment: .leading) {
+                    if let current { heading(current) }
                 }
-                .frame(width: cardWidth, height: coverSize.height, alignment: .bottomLeading)
-                .background(Color.black)
-
-            case .fixedVertical(let height):
-                ZStack(alignment: .bottomLeading) {
-                    cover(size: CGSize(width: cardWidth, height: height))
-                    // 矮竖屏只在这里恢复 HEAD 的信息区内嵌渐变：随文字宽度铺开、底部对齐；
-                    // portrait 不叠第二层，它只用上面那一层全卡宽渐变。
-                    informationPanel(overlaid: true)
-                        .background {
-                            if let current {
-                                GeometryReader { info in
-                                    LinearGradient(
-                                        colors: [.black.opacity(0), .black.opacity(0.55), .black.opacity(0.84)],
-                                        startPoint: .top, endPoint: .bottom
-                                    )
-                                    .frame(height: max(120, info.size.height * 2))
-                                    .frame(height: info.size.height, alignment: .bottom)
-                                }
-                                .allowsHitTesting(false)
-                            }
-                        }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+                ZStack(alignment: .leading) {
+                    if let current { details(current, tier: tier) }
                 }
-                .frame(width: cardWidth, height: height, alignment: .bottomLeading)
-                .background(PopularColors.surface(for: colorScheme))
+                .clipped()
+                ZStack(alignment: .trailing) {
+                    if let current { actions(current) }
+                }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(width: size.width, height: size.height)
+        .background {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(PopularColors.surface(for: colorScheme))
+        }
+        .sheet(item: $presentedInformation) { poster in
+            PopularHeroFullInformation(poster: poster)
+        }
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -163,7 +103,7 @@ struct PopularHero: View {
             .frame(width: size.width, height: size.height)
             .overlay {
                 if items.isEmpty {
-                    PopularCoverPlaceholder(isLoading: true)
+                    PopularHeroArtwork(image: nil, size: size, isLoading: true)
                         .accessibilityHidden(true)
                 } else if items.count == 1, let current {
                     coverButton(current, size: size)
@@ -222,7 +162,7 @@ struct PopularHero: View {
             PopularHeroImage(
                 url: poster.imageURL, size: size,
                 pixelSize: KazumiImageLoader.pixelSize(for: size),
-                pull: pull, initialImage: initialImage
+                initialImage: initialImage
             )
                 .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
                 .contentShape(Rectangle())
@@ -238,70 +178,110 @@ struct PopularHero: View {
         router.push(.bangumiInfo(bangumiID: poster.id, zoom: false))
     }
 
-    private func informationPanel(overlaid: Bool) -> some View {
-        // 横排是独立信息区；portrait 的渐变在 body 里按全卡宽绘制，这里不再叠背景。
-        Group {
-            if let current {
-                information(current, overlaid: overlaid)
-            } else {
-                // 112pt 是旧信息区加载时的最小高度，不是有标题和简介时的行高。
-                Color.clear
-                    .frame(maxWidth: .infinity, minHeight: 112)
-                    .accessibilityHidden(true)
+    private func heading(_ poster: PopularPoster) -> some View {
+        ViewThatFits(in: .vertical) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                heading(poster, lines: 2)
             }
+            heading(poster, lines: 1)
         }
-    }
-
-    private func information(_ poster: PopularPoster, overlaid: Bool) -> some View {
-        let metadata = poster.metaLine
-        let summary = poster.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primaryColor: Color = overlaid ? .white : PopularColors.primary(for: colorScheme)
-        let secondaryColor: Color = overlaid ? .white.opacity(0.82) : PopularColors.secondary(for: colorScheme)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(poster.displayName)
-                    .font(.title2.bold())
-                    .foregroundStyle(primaryColor)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityHidden(true) // 封面按钮已读出片名。
-
-            if metadata != nil || items.count > 1 {
-                HStack(spacing: 8) {
-                    if let metadata {
-                        Text(metadata)
-                            .font(.footnote)
-                            .foregroundStyle(secondaryColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    if items.count > 1 { pageDots(overlaid: overlaid) }
-                }
-                .padding(.top, 4)
-            }
-
-            if !summary.isEmpty {
-                Text(summary)
-                    .font(.subheadline)
-                    .foregroundStyle(secondaryColor)
-                    .lineSpacing(2)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.top, 6)
     }
 
-    private func pageDots(overlaid: Bool) -> some View {
-        let activeColor: Color = overlaid ? .white : PopularColors.primary(for: colorScheme)
-        let inactiveColor: Color = overlaid
-            ? .white.opacity(colorSchemeContrast == .increased ? 0.75 : 0.5)
-            : PopularColors.secondary(for: colorScheme).opacity(colorSchemeContrast == .increased ? 0.75 : 0.55)
+    private func heading(_ poster: PopularPoster, lines: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Button {
+                presentedInformation = poster
+            } label: {
+                HStack(spacing: 5) {
+                    Text(poster.displayName)
+                        .font(.title3.bold())
+                        .lineLimit(lines)
+                        .truncationMode(.tail)
+                    Image(systemName: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(PopularColors.secondary(for: colorScheme))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(poster.displayName)
+            .accessibilityHint("查看完整简介与条目信息")
+            Group {
+                if poster.rating > 0, poster.rating.isFinite {
+                    Text(poster.rating, format: .number.precision(.fractionLength(1)))
+                        .font(.footnote.monospacedDigit().weight(.semibold))
+                        .accessibilityLabel(Text("评分 \(poster.rating, format: .number.precision(.fractionLength(1)))"))
+                } else {
+                    Text("暂无评分")
+                        .font(.footnote)
+                        .foregroundStyle(PopularColors.secondary(for: colorScheme))
+                }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: 64, alignment: .trailing) // 评分栏不能占掉标题的宽度。
+        }
+        .foregroundStyle(PopularColors.primary(for: colorScheme))
+    }
+
+    @ViewBuilder
+    private func details(_ poster: PopularPoster, tier: PopularHeroTier) -> some View {
+        if tier != .compact {
+            ViewThatFits(in: .vertical) {
+                switch tier {
+                case .compact:
+                    EmptyView()
+                case .regular:
+                    detailText(poster, lines: 3, showMetadata: false)
+                    detailText(poster, lines: 1, showMetadata: false)
+                case .expanded:
+                    detailText(poster, lines: nil, showMetadata: true)
+                    detailText(poster, lines: 6, showMetadata: true)
+                    detailText(poster, lines: 2, showMetadata: true)
+                    detailText(poster, lines: 0, showMetadata: true)
+                }
+                Color.clear.frame(height: 0)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func detailText(_ poster: PopularPoster, lines: Int?, showMetadata: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if showMetadata, let metadata = poster.heroMetadata {
+                Text(metadata)
+                    .font(.footnote)
+            }
+            if lines != 0, !poster.heroSummary.isEmpty {
+                Text(poster.heroSummary)
+                    .font(.subheadline)
+                    .lineLimit(lines)
+                    .truncationMode(.tail)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(PopularColors.secondary(for: colorScheme))
+    }
+
+    private func actions(_ current: PopularPoster) -> some View {
+        HStack(spacing: 8) {
+            if items.count > 1 { pageDots }
+            Spacer(minLength: 0)
+            PopularHeroPlayButton(poster: current)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+    }
+
+    private var pageDots: some View {
+        let activeColor = PopularColors.primary(for: colorScheme)
+        let inactiveColor = PopularColors.secondary(for: colorScheme)
+            .opacity(colorSchemeContrast == .increased ? 0.75 : 0.55)
         return HStack(spacing: 4) {
             ForEach(items.indices, id: \.self) { index in
                 let selected = index == currentIndex
@@ -310,7 +290,6 @@ struct PopularHero: View {
                     .frame(width: selected ? 16 : 6, height: 6)
             }
         }
-        .fixedSize()
         .accessibilityHidden(true)
     }
 
@@ -407,7 +386,7 @@ struct PopularHero: View {
 
     private var isHeroActive: Bool {
         isPageVisible && isCoverVisible && isAppActive && !reduceMotion
-            && router.selectedDestination == .popular && router.popularPath.isEmpty
+            && presentedInformation == nil && router.selectedDestination == .popular && router.popularPath.isEmpty
     }
 
     private struct PrefetchRequest: Equatable {
@@ -457,49 +436,34 @@ struct PopularHero: View {
     }
 }
 
-/// 与其它封面共用加载器与缓存；只在首页定义 50% / 40% 的 fill 裁切。
+/// 与其它封面共用加载器与缓存，显示时保留海报原始比例。
 private struct PopularHeroImage: View {
     let url: String
     let size: CGSize
     let pixelSize: Int
-    let pull: PopularCoverPull
     let initialImage: UIImage?
 
     @State private var image: UIImage?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 生产路径：首帧直接用内存缓存；`initialImage` 只给不触网的布局测试用。
-    init(url: String, size: CGSize, pixelSize: Int, pull: PopularCoverPull, initialImage: UIImage? = nil) {
+    init(url: String, size: CGSize, pixelSize: Int, initialImage: UIImage? = nil) {
         self.url = url
         self.size = size
         self.pixelSize = pixelSize
-        self.pull = pull
         self.initialImage = initialImage
-        let loader = KazumiImageLoader.shared
-        let cached = initialImage
-            ?? loader.cachedImage(for: url, pixelSize: pixelSize)
-            ?? loader.cachedImage(for: url, pixelSize: 120)
-        _image = State(initialValue: cached)
+        if let initialImage {
+            _image = State(initialValue: initialImage)
+        } else if KazumiImageLoader.cacheKey(for: url).isEmpty {
+            _image = State(initialValue: nil)
+        } else {
+            let loader = KazumiImageLoader.shared
+            _image = State(initialValue: loader.cachedImage(for: url, pixelSize: pixelSize)
+                           ?? loader.cachedImage(for: url, pixelSize: 120))
+        }
     }
 
     var body: some View {
-        Color.clear
-            .frame(width: size.width, height: size.height)
-            .overlay {
-                if let image, image.size.width > 0, image.size.height > 0 {
-                    let fill = max(size.width / image.size.width, size.height / image.size.height)
-                    let width = image.size.width * fill
-                    let height = image.size.height * fill
-                    Image(uiImage: image)
-                        .resizable()
-                        .frame(width: width, height: height)
-                        // 水平居中；裁掉的纵向余量 40% 在顶部、60% 在底部。
-                        .position(x: size.width / 2, y: height / 2 - (height - size.height) * 0.4)
-                } else {
-                    PopularCoverPlaceholder(isLoading: false)
-                }
-            }
-            .clipped()
+        PopularHeroArtwork(image: image, size: size)
             .accessibilityHidden(true)
             .task(id: pixelSize) {
                 if initialImage != nil { return }
@@ -513,6 +477,76 @@ private struct PopularHeroImage: View {
                 guard !Task.isCancelled, let cached = loader.cachedImage(for: url, pixelSize: pixelSize) else { return }
                 image = cached
             }
+    }
+}
+
+/// 同一原始宽高比适用于缓存图、网络图和离线渲染测试。
+struct PopularHeroArtwork: View {
+    let image: UIImage?
+    let size: CGSize
+    var isLoading = false
+
+    var body: some View {
+        let insetHeight = size.height - min(12, size.height * 0.2)
+        return ZStack {
+            if let image, image.size.width > 0, image.size.height > 0 {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
+                    .frame(width: size.width, height: insetHeight)
+            } else {
+                let insetWidth = size.width - min(24, size.width * 0.2)
+                PopularCoverPlaceholder(isLoading: isLoading)
+                    .frame(width: min(insetWidth, insetHeight * 2 / 3), height: insetHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+}
+
+private extension PopularPoster {
+    var heroSummary: String { summary.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // 评分已独立显示。复用榜单元信息已有的年份、集数格式和本地化。
+    var heroMetadata: String? {
+        var copy = self
+        copy.rating = 0
+        return copy.metaLine
+    }
+}
+
+private struct PopularHeroFullInformation: View {
+    let poster: PopularPoster
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(poster.displayName)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if let metadata = poster.metaLine {
+                        Text(metadata).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if !poster.heroSummary.isEmpty {
+                        Text(poster.heroSummary)
+                            .font(.body)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+            }
+            .navigationTitle("条目信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
 

@@ -141,6 +141,10 @@ private struct KazumiNavigationStack<Content: View>: View {
                     AppRouteView(route: route, zoomNamespace: zoomNamespace)
                 }
         }
+        .onChange(of: pathBinding.wrappedValue) { previous, _ in
+            guard destination == .popular else { return }
+            PopularHeroPlayback.reopenSourcesAfterFailedResume(from: previous, router: router)
+        }
     }
 
     private var pathBinding: Binding<[AppRoute]> {
@@ -161,6 +165,8 @@ struct AppRouteView: View {
         switch route {
         case .bangumiInfo(let bangumiID, let zoom):
             BangumiInfoScreen(bangumiID: bangumiID, zoomNamespace: zoom ? zoomNamespace : nil)
+        case .bangumiSources(let bangumiID):
+            BangumiInfoScreen(bangumiID: bangumiID, opensSourcesOnEntry: true)
         case .search(let keyword):
             SearchScreen(initialKeyword: keyword, zoomNamespace: zoomNamespace)
         case .popularList(let source):

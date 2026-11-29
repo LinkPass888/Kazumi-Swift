@@ -6,7 +6,6 @@ struct PopularScreen: View {
     var zoomNamespace: Namespace.ID?
 
     @State private var controller = PopularController()
-    @State private var coverPull = PopularCoverPull()
     @State private var selectedHeroID: Int?
     @State private var visibleFeedTarget: FeedTarget?
     @State private var usesPadTabPlacement = false
@@ -27,16 +26,17 @@ struct PopularScreen: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = FeedLayout(size: proxy.size)
             // 只替换窄窗中与导航工具栏共用顶部的 iPad 标签；紧凑档的系统底栏照旧。
-            let showsTextTabs = layout.mode == .narrow && usesPadTabPlacement
+            let showsTextTabs = proxy.size.width < FeedLayout.wideThreshold && usesPadTabPlacement
                 && horizontalSizeClass == .regular && !usesVerticalToolbar
 
-            feed(layout)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if showsTextTabs { narrowTabs }
-                }
-                .toolbar(showsTextTabs ? .hidden : .automatic, for: .tabBar)
+            GeometryReader { feedViewport in
+                feed(FeedLayout(size: feedViewport.size))
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if showsTextTabs { narrowTabs }
+            }
+            .toolbar(showsTextTabs ? .hidden : .automatic, for: .tabBar)
         }
         .background(PopularColors.background(for: colorScheme).ignoresSafeArea())
         .background {
@@ -172,10 +172,7 @@ struct PopularScreen: View {
         if showsHero {
             PopularHero(
                 items: controller.heroItems,
-                coverSize: layout.coverSize,
-                cardWidth: layout.cardWidth,
-                arrangement: layout.heroArrangement,
-                pull: coverPull,
+                size: layout.heroSize,
                 selectedID: $selectedHeroID
             )
         }
@@ -293,21 +290,13 @@ struct PopularScreen: View {
     @MainActor
     struct FeedLayout {
         enum Mode { case narrow, columns, wideStack }
+        static let wideThreshold: CGFloat = 700
         // 前景不忽略安全区；使用容器提议的尺寸，不再加减系统栏的 inset。
         let size: CGSize
 
         var mode: Mode {
-            if size.width < 700 { return .narrow }
+            if size.width < Self.wideThreshold { return .narrow }
             return size.width > size.height ? .columns : .wideStack
-        }
-
-        var heroArrangement: PopularHero.Arrangement {
-            switch mode {
-            case .narrow where size.height > size.width: .portrait
-            case .narrow: .fixedVertical(height: coverSize.height)
-            case .columns: .fixedVertical(height: max(300, size.height - 16))
-            case .wideStack: .horizontal
-            }
         }
 
         private var insetWidth: CGFloat { max(0, size.width - 2 * sidePadding) }
@@ -317,25 +306,14 @@ struct PopularScreen: View {
             return floor((insetWidth - columnSpacing) / 3)
         }
 
-        var coverSize: CGSize {
-            let viewportHeight = max(0, size.height)
-            if mode == .columns {
-                // 左栏首屏展示完整封面卡片（封面 + 条目信息一起），不超出屏幕；
-                // 扣除底部边距 16pt 与条目信息区高度（约 138pt），适配 iPad 及 Duo 展开后各种拉伸尺寸。
-                let infoReserve: CGFloat = 138
-                let height = max(viewportHeight * 0.35, viewportHeight - infoReserve - 16)
-                return CGSize(width: cardWidth, height: floor(height))
-            }
-
-            // 单列首屏沿用既有封面基高；112 只参与窄窗口的上限预算。
-            let posterRow = defaultTileWidth * 1.5
-            let shelfChrome: CGFloat = 12 + 14 + 44 + 4
-            let remaining = viewportHeight - posterRow - shelfChrome
-            let cap = mode == .narrow ? viewportHeight * 0.56 + 112 : viewportHeight * 0.56
-            // 极矮窗口仍保留可辨识的封面，完整内容继续通过原生滚动访问。
-            let height = floor(max(viewportHeight * 0.33, min(cap, remaining)))
-            let width = mode == .narrow ? cardWidth : min(400, floor(insetWidth * 0.46))
-            return CGSize(width: width, height: height)
+        var heroSize: CGSize {
+            // 纵向滚动容器不会为子视图提议高度：用首页安全区内的高度给整卡定预算。
+            // 分栏留底边；单栏尽量留一排货架，但短窗优先让海报和信息同屏。
+            let available = max(1, size.height - (mode == .columns ? 16 : 12))
+            if mode == .columns { return CGSize(width: cardWidth, height: available) }
+            let shelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
+            let height = max(min(240, available), available - shelfPreview)
+            return CGSize(width: cardWidth, height: height)
         }
 
         var shelfWidth: CGFloat {
