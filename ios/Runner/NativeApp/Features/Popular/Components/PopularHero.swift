@@ -103,6 +103,7 @@ struct PopularHero: View {
 
     private var cover: some View {
         // 监听分页框本身在外层纵向滚动区中的可见性，而非某一张横向滑页。
+        let surface = PopularColors.surface(for: colorScheme)
         Color.clear
             .frame(width: coverSize.width, height: coverSize.height)
             .overlay {
@@ -113,6 +114,25 @@ struct PopularHero: View {
                     coverButton(current)
                 } else {
                     carousel
+                }
+            }
+            // 封面底部（竖排）/ 右侧（横排）渐变叠层：从透明到 surface 色，
+            // 让大封面自然过渡到信息区，增加深度和电影海报感。
+            .overlay(alignment: isHorizontal ? .trailing : .bottom) {
+                if isHorizontal {
+                    LinearGradient(
+                        colors: [surface.opacity(0), surface.opacity(0.5), surface],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                    .frame(width: coverSize.width * 0.3)
+                    .allowsHitTesting(false)
+                } else {
+                    LinearGradient(
+                        colors: [surface.opacity(0), surface.opacity(0.55), surface],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(height: coverSize.height * 0.28)
+                    .allowsHitTesting(false)
                 }
             }
             .clipped()
@@ -174,12 +194,19 @@ struct PopularHero: View {
         let metadata = poster.metaLine
         let summary = poster.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 0) {
-            Text(poster.displayName)
-                .font(.title2.bold())
-                .foregroundStyle(PopularColors.primary(for: colorScheme))
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityHidden(true) // 封面按钮已读出片名。
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(poster.displayName)
+                    .font(.title2.bold())
+                    .foregroundStyle(PopularColors.primary(for: colorScheme))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                // 右箭头暗示可点进详情。
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(PopularColors.secondary(for: colorScheme))
+            }
+            .accessibilityHidden(true) // 封面按钮已读出片名。
 
             if metadata != nil || items.count > 1 {
                 HStack(spacing: 8) {
