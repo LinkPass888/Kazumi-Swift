@@ -13,7 +13,7 @@ struct PopularHero: View {
     @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
     @ScaledMetric(relativeTo: .footnote) private var metadataSize: CGFloat = 13
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
-    @State private var scrollID: PageID?
+    @State private var scrollID: PageID? = .original(-1)
     @State private var settledPage: PageID?
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var isPageVisible = false
@@ -136,52 +136,64 @@ struct PopularHero: View {
     }
 
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
-        let ids = pages.map(\.id)
-        let strip = PopularHeroStrip(viewport: size, artworkSizes: artworks.map(\.fittedSize))
-        return PopularHeroPagingTrack(size: size, ids: ids, selection: $scrollID, onPhaseChange: { oldPhase, phase, page in
-            scrollPhase = phase
-            if phase == .idle {
-                // 落页才换下方信息，拖动中不让文字重排改变封面槽位。
-                settledPage = page
-                if let page { select(page) }
-                if oldPhase != .animating { lastPageChangeAt = Date() }
-            }
-        }) { trackPage in
-            let focus = min(max(Int(trackPage.rounded()), 0), ids.count - 1)
-            ZStack {
-                stripBand(strip, artworks: artworks, trackPage: trackPage, focusedPage: focus)
-                // 提前画好克隆的回跳落点：原生位置先更新、几何回调晚一帧也不会露空白。
-                if let landing = strip.recenteredPage(near: trackPage) {
-                    stripBand(strip, artworks: artworks, trackPage: landing, focusedPage: nil)
+        let pages = self.pages
+        let cardWidth = PopularHeroCarousel.cardWidth(in: size.width)
+        let cardSize = CGSize(width: cardWidth, height: size.height)
+        return ScrollView(.horizontal) {
+            LazyHStack(spacing: PopularHeroCarousel.spacing) {
+                ForEach(pages) { page in
+                    carouselCard(page, artworks: artworks, cardSize: cardSize)
                 }
             }
-            .frame(width: CGFloat(ids.count) * size.width, height: size.height)
+            .scrollTargetLayout()
+            .padding(.horizontal, PopularHeroCarousel.inset)
         }
+        .frame(width: size.width, height: size.height)
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
+        .scrollPosition(id: $scrollID, anchor: .center)
+        .onScrollPhaseChange { oldPhase, phase, context in
+            scrollPhase = phase
+            guard phase == .idle else { return }
+            let offset = context.geometry.contentOffset.x + context.geometry.contentInsets.leading
+            if let index = PopularHeroCarousel.settledIndex(
+                offsetFromStart: offset, viewportWidth: size.width, count: pages.count
+            ), pages.indices.contains(index) {
+                settledPage = pages[index].id
+                select(pages[index].id)
+            }
+            if oldPhase != .animating { lastPageChangeAt = Date() }
+        }
+        .environment(\.layoutDirection, .leftToRight)
     }
 
-    private func stripBand(_ strip: PopularHeroStrip, artworks: [PopularHeroArtwork],
-                           trackPage: CGFloat, focusedPage: Int?) -> some View {
-        ForEach(strip.placements(at: trackPage)) { placement in
-            let index = placement.posterIndex
-            coverButton(items[index], artwork: artworks[index], position: index)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: move(by: 1)
-                    case .decrement: move(by: -1)
-                    @unknown default: break
-                    }
-                }
-                .accessibilityHidden(placement.trackPage != focusedPage)
-                // 等宽外框仅供过渡测量；按钮仍只占真实图像，轨道也不受外框影响。
-                .frame(width: strip.viewport.width, height: strip.viewport.height)
-                .scrollTransition(
-                    reduceMotion ? .identity : .interactive(timingCurve: .linear).threshold(.visible(1)),
-                    axis: .horizontal
-                ) { content, phase in
-                    content.opacity(phase.isIdentity ? 1 : 0.58)
-                }
-                .position(x: trackPage * strip.viewport.width + placement.frame.midX, y: placement.frame.midY)
+    private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
+                              cardSize: CGSize) -> some View {
+        let index = page.posterIndex
+        return Button {
+            openDetail(items[index])
+        } label: {
+            PopularHeroArtworkCard(
+                artwork: artworks[index], cardWidth: cardSize.width, reduceMotion: reduceMotion
+            )
+            .opacity(PopularHeroCarousel.cardOpacity(
+                isCentered: scrollID == page.id, reduceMotion: reduceMotion
+            ))
         }
+        .buttonStyle(.plain)
+        .id(page.id)
+        .accessibilityLabel(items[index].displayName)
+        .accessibilityValue(pageDescription(position: index + 1))
+        .accessibilityHint("打开详情")
+        .accessibilityHidden(scrollID != page.id)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: move(by: 1)
+            case .decrement: move(by: -1)
+            @unknown default: break
+            }
+        }
+        .frame(width: cardSize.width, height: cardSize.height)
     }
 
     private func coverButton(_ poster: PopularPoster, artwork: PopularHeroArtwork, position: Int) -> some View {
@@ -316,33 +328,10 @@ struct PopularHero: View {
 
     // MARK: - 循环分页
 
-    private enum PageID: Hashable {
-        case leadingClone(Int)
-        case original(Int)
-        case trailingClone(Int)
+    private typealias PageID = PopularHeroCarousel.PageID
 
-        var posterID: Int {
-            switch self {
-            case .leadingClone(let id), .original(let id), .trailingClone(let id): id
-            }
-        }
-
-        var isClone: Bool {
-            if case .original = self { return false }
-            return true
-        }
-    }
-
-    private struct Page: Identifiable {
-        let id: PageID
-        let poster: PopularPoster
-    }
-
-    private var pages: [Page] {
-        let originals = items.map { Page(id: .original($0.id), poster: $0) }
-        guard let first = items.first, let last = items.last, items.count > 1 else { return originals }
-        return [Page(id: .leadingClone(last.id), poster: last)] + originals
-            + [Page(id: .trailingClone(first.id), poster: first)]
+    private var pages: [PopularHeroCarousel.Page] {
+        PopularHeroCarousel.pages(for: items.map(\.id))
     }
 
     private var currentIndex: Int {
@@ -428,15 +417,16 @@ struct PopularHero: View {
         guard let position = pages.firstIndex(where: { $0.id == scrollID }),
               pages.indices.contains(position + 1) else { return nil }
         let next = pages[position + 1]
-        guard !KazumiImageLoader.cacheKey(for: next.poster.imageURL).isEmpty else { return nil }
-        return AdvanceRequest(page: next.id, url: next.poster.imageURL, pixelSize: pixelSize, startedAt: lastPageChangeAt)
+        let url = items[next.posterIndex].imageURL
+        guard !KazumiImageLoader.cacheKey(for: url).isEmpty else { return nil }
+        return AdvanceRequest(page: next.id, url: url, pixelSize: pixelSize, startedAt: lastPageChangeAt)
     }
 
     private var upcomingURLs: [String] {
         guard items.count > 1, let scrollID else { return [] }
         let pages = self.pages
         guard let position = pages.firstIndex(where: { $0.id == scrollID }) else { return [] }
-        return pages.dropFirst(position + 1).prefix(2).map(\.poster.imageURL)
+        return pages.dropFirst(position + 1).prefix(2).map { items[$0.posterIndex].imageURL }
     }
 
     private func autoAdvance(_ request: AdvanceRequest) async {
@@ -463,65 +453,6 @@ struct PopularHero: View {
     }
 }
 
-/// 等宽轨道是唯一的滚动目标。图带在轨道内布局，系统的拖动也能从海报按钮上开始。
-private struct PopularHeroPagingTrack<ID: Hashable, Band: View>: View {
-    let size: CGSize
-    let ids: [ID]
-    @Binding var selection: ID?
-    let onPhaseChange: (ScrollPhase, ScrollPhase, ID?) -> Void
-    let band: (CGFloat) -> Band
-
-    // 高频滚动更新只重建封面轨道，不重算下方文字、按钮和预取任务。
-    @State private var observedPage: CGFloat?
-
-    init(size: CGSize, ids: [ID], selection: Binding<ID?>,
-         onPhaseChange: @escaping (ScrollPhase, ScrollPhase, ID?) -> Void,
-         @ViewBuilder band: @escaping (CGFloat) -> Band) {
-        self.size = size
-        self.ids = ids
-        _selection = selection
-        self.onPhaseChange = onPhaseChange
-        self.band = band
-    }
-
-    var body: some View {
-        let initial = selection.flatMap { ids.firstIndex(of: $0) } ?? 1
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(ids, id: \.self) { id in
-                    Color.clear.frame(width: size.width, height: size.height)
-                        .accessibilityHidden(true)
-                        .id(id)
-                }
-            }
-            .scrollTargetLayout()
-            .contentShape(.interaction, Rectangle())
-            .overlay(alignment: .topLeading) {
-                band(observedPage ?? CGFloat(initial))
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $selection, anchor: .center)
-        .onScrollGeometryChange(for: CGFloat?.self, of: { Self.page(in: $0) }) { _, page in
-            // 跟随系统报出的实时位置，不给每一帧再叠加一套插值动画。
-            withTransaction(Transaction(animation: nil)) { observedPage = page }
-        }
-        .onScrollPhaseChange { oldPhase, phase, context in
-            let index = Self.page(in: context.geometry).map { Int($0.rounded()) }
-            let id = index.flatMap { ids.indices.contains($0) ? ids[$0] : nil }
-            onPhaseChange(oldPhase, phase, id)
-        }
-        .environment(\.layoutDirection, .leftToRight)
-    }
-
-    private nonisolated static func page(in geometry: ScrollGeometry) -> CGFloat? {
-        guard geometry.containerSize.width > 0 else { return nil }
-        return (geometry.contentOffset.x + geometry.contentInsets.leading) / geometry.containerSize.width
-    }
-}
-
 /// 同一原始宽高比适用于缓存图、网络图和离线渲染测试。
 struct PopularHeroArtwork: View {
     let image: UIImage?
@@ -530,14 +461,17 @@ struct PopularHeroArtwork: View {
 
     static let outline = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
-    var fittedSize: CGSize { PopularHeroStrip.fittedSize(imageSize: image?.size, in: size) }
+    var fittedSize: CGSize { PopularHeroCarousel.fittedSize(imageSize: image?.size, in: size) }
 
     var body: some View {
-        fittedArtwork.frame(width: size.width, height: size.height)
+        fittedArtwork().frame(width: size.width, height: size.height)
     }
 
-    var fittedArtwork: some View {
-        let fit = fittedSize
+    func fittedArtwork(cardWidth: CGFloat? = nil) -> some View {
+        let fit = PopularHeroCarousel.fittedSize(
+            imageSize: image?.size,
+            in: CGSize(width: cardWidth ?? size.width, height: size.height)
+        )
         return Group {
             if let image, image.size.width > 0, image.size.height > 0 {
                 Image(uiImage: image).resizable()
