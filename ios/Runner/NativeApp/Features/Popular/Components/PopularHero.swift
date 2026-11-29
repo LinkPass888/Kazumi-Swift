@@ -61,49 +61,48 @@ struct PopularHero: View {
     }
 
     var body: some View {
-        let layout = isHorizontal
-            ? AnyLayout(HStackLayout(alignment: .center, spacing: 0))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-        if isHorizontal {
-            // 横排模式（wideStack）保留原 HStack 布局。
-            layout {
-                cover
-                if let current {
-                    information(current)
-                } else {
-                    Color.clear
-                        .frame(maxWidth: .infinity, minHeight: 112)
-                        .accessibilityHidden(true)
+        Group {
+            if isHorizontal {
+                // 横排模式（wideStack）保留原 HStack 布局。
+                HStack(alignment: .center, spacing: 0) {
+                    cover
+                    if let current {
+                        information(current)
+                    } else {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: 112)
+                            .accessibilityHidden(true)
+                    }
                 }
-            }
-            .frame(width: cardWidth, alignment: .leading)
-            .background(PopularColors.surface(for: colorScheme))
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        } else {
-            // 竖排模式：封面铺满整张卡片，条目信息叠在封面底部。
-            ZStack(alignment: .bottomLeading) {
-                // 封面铺满整张卡片高度（不再裁到 effectiveCoverSize）。
-                coverFull
-                // 信息区叠在底部，配渐变遮罩保证文字可读。
-                if let current {
-                    information(current)
-                        .background(alignment: .bottom) {
-                            let surface = PopularColors.surface(for: colorScheme)
-                            LinearGradient(
-                                colors: [surface.opacity(0), surface.opacity(0.7), surface],
-                                startPoint: .top, endPoint: .bottom
-                            )
-                            .frame(height: measuredInfoHeight * 2)
-                            .allowsHitTesting(false)
-                        }
-                } else {
-                    Color.clear
-                        .frame(maxWidth: .infinity, minHeight: 112)
-                        .accessibilityHidden(true)
+                .frame(width: cardWidth, alignment: .leading)
+                .background(PopularColors.surface(for: colorScheme))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            } else {
+                // 竖排模式：封面铺满整张卡片，条目信息叠在封面底部。
+                ZStack(alignment: .bottomLeading) {
+                    // 封面铺满整张卡片高度（不再裁到 effectiveCoverSize）。
+                    coverFull
+                    // 信息区叠在底部，配渐变遮罩保证文字可读。
+                    if let current {
+                        information(current)
+                            .background(alignment: .bottom) {
+                                let surface = PopularColors.surface(for: colorScheme)
+                                LinearGradient(
+                                    colors: [surface.opacity(0), surface.opacity(0.7), surface],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                                .frame(height: measuredInfoHeight * 2)
+                                .allowsHitTesting(false)
+                            }
+                    } else {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: 112)
+                            .accessibilityHidden(true)
+                    }
                 }
+                .frame(width: cardWidth, height: targetCardHeight, alignment: .bottomLeading)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
-            .frame(width: cardWidth, height: targetCardHeight, alignment: .bottomLeading)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
