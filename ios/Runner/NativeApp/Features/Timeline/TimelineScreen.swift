@@ -3,8 +3,7 @@
 //  Kazumi
 //
 //  1:1 复刻 lib/pages/timeline/timeline_page.dart：
-//  * 顶栏左边是**放送季度**（点开切换季度），右边是「排序与筛选」玻璃药丸
-//    （图标 + 当前排序名，有筛选时带角标）——与原版窄屏顶栏一致；
+//  * 原生顶栏左边是「新番」和当前放送季度（点开切换季度），右边是「排序与筛选」菜单；
 //  * 下面是一排 7 天的选择器：今天显示「今天」，其余显示「周X」，各带当日数量；
 //  * 主体是所选那天的卡片列表（BangumiTimelineCard），
 //    带「HH:mm 更新」「第 N 话」两个胶囊和正在追的书签。
@@ -31,11 +30,6 @@ struct TimelineScreen: View {
 
     /// 量到的页面尺寸（§6.0：列数与限宽都按容器算，不按整屏）。
     @State private var containerSize: CGSize = .zero
-
-    /// B 档：宽且不矮。
-    private var isWideTier: Bool {
-        containerSize.width >= 700 && containerSize.height >= 600
-    }
 
     /// C 档：宽但矮（§六之二）。
     private var isShortTier: Bool {
@@ -120,25 +114,23 @@ struct TimelineScreen: View {
                 guard size.width > 0 else { return }
                 containerSize = size
             }
-            // 头部与星期条合成一块吸附在顶部：两块都是固定块，
-            // 只提 header 的话内容仍会从星期条下面硬切过去。
-            // LP 2026-10-24（后一条）：顶栏不要毛玻璃了，改纯色底。
-            // 这块（标题＋星期条）铺页面的底色，一直铺进状态栏，上滑时内容不从缝里透出来。
+            // 星期条固定在系统顶栏下方，不跟随日列表滚动。
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    header
-                    weekdaySelector
-                }
-                // `ignoresSafeAreaEdges: .top` 是关键（Colo 2026-10-24）：不加只从状态栏
-                // 下面那 62 点开始铺，最上面一条还是光的，内容照样从时钟后面穿过去。
-                .background(
-                    KazumiPalette.background(for: colorScheme),
-                    ignoresSafeAreaEdges: .top
-                )
+                weekdaySelector
+                    .background(KazumiPalette.background(for: colorScheme), ignoresSafeAreaEdges: .top)
             }
             .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbarBackground(KazumiPalette.background(for: colorScheme), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                seasonTitleButton
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                optionsButton
+            }
+        }
         .sheet(isPresented: $isShowingSeasonPicker) {
             seasonSheet
         }
@@ -218,23 +210,7 @@ struct TimelineScreen: View {
 
     // MARK: - 头部
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            seasonTitleButton(expands: !isWideTier)
-            // 筛选钮一律靠右（LP 7182 / Ato 7179：iPad 横屏照抄手机竖屏的对齐；
-            // 原 §6.1 的 700 空档上限 + 尾部 Spacer 会把宽档按钮拽离右缘，撤）。
-            Spacer(minLength: 8)
-            optionsButton
-        }
-        // iPad 宽档标题边距 20，跟「我的」页系统大标题取齐（Colo 7261）；手机档照旧 16。
-        .padding(.horizontal, isWideTier ? 20 : 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-    }
-
-    /// 顶栏标题就是当前季度，和原版 `_buildSeasonPicker(inAppBar: true)` 一致。
-    /// 点击区域覆盖整块标题，当前季度 + 箭头即可。
-    private func seasonTitleButton(expands: Bool) -> some View {
+    private var seasonTitleButton: some View {
         Button {
             isShowingSeasonPicker = true
         } label: {
@@ -251,17 +227,18 @@ struct TimelineScreen: View {
                         // C 档大标题改 inline（§六之二）：34 半粗 → 20 半粗。
                         .font(isShortTier ? Font.title3.weight(.semibold) : Font.largeTitle.weight(.semibold))
                         .tracking(-0.4)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                     // 尖角跟着标题一档走：34 配 17（Colo 3035 定的是 28 配 15）。
                     Image(systemName: "chevron.down")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 Text(controller.seasonLabel)
                     // 13 号、次要色（Colo 3061）。
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             }
             Group {
@@ -271,17 +248,12 @@ struct TimelineScreen: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) { label }
                 }
             }
-            // 宽档标题按内容宽排，空档由 header 的 Spacer 控制（§6.1）。
-            .frame(maxWidth: expands ? .infinity : nil, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .tint(Color.primary)
         .accessibilityLabel(String(localized: "新番，切换放送季度，当前 \(controller.seasonLabel)"))
     }
 
-    /// 右上角：排序与筛选。LP 2631/2632/2637：去掉排序名，只留符号，玻璃底留着。
-    /// LP 2643 / Colo 2644：点开改成从这颗按钮弹出的菜单 —— 排序用 Picker（天然带 ✓），
-    /// 筛选用 Menu 里的 Toggle（选中就带 ✓）；有筛选生效时这颗胶囊换成实心主题色、
-    /// 图标换 onAccent，且不再叠玻璃（玻璃会和实心色搅在一起）。
+    /// 保留系统菜单的排序单选和筛选开关；主题色表示有筛选生效。
     private var optionsButton: some View {
         let filterCount = controller.activeFilterCount
         let hasFilters = filterCount > 0
@@ -298,7 +270,8 @@ struct TimelineScreen: View {
                 Toggle("只看正在追的番剧", isOn: onlyShowWatchingBinding)
             }
         } label: {
-            iconCapsule(hasFilters: hasFilters)
+            Image(systemName: "line.3.horizontal.decrease")
+                .foregroundStyle(hasFilters ? KazumiPalette.accent(for: colorScheme) : Color.secondary)
         }
         .accessibilityLabel("排序与筛选")
         .accessibilityValue(
@@ -317,32 +290,6 @@ struct TimelineScreen: View {
                 Task { await controller.changeSort(newValue) }
             }
         )
-    }
-
-    /// 那颗按钮本体。LP 2652 / Colo 2653：36×36 正圆，图标 18 居中，命中区 44；
-    /// 有筛选时填实心主题色 + onAccent 图标，形状不跟着变，还是正圆。
-    /// 40 见方的胶囊由 `kazumiGlassShapeModifier` 渲染出来就是正圆，36 同理。
-    @ViewBuilder
-    private func iconCapsule(hasFilters: Bool) -> some View {
-        let circle = Circle()
-        // 标题回到大标题那档，这颗也跟着长一档：40 正圆、图标 20（LP 3050）。
-        let icon = Image(systemName: "line.3.horizontal.decrease")
-            .font(.system(size: 20, weight: .bold))
-        if hasFilters {
-            icon
-                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
-                .frame(width: 40, height: 40)
-                .background(circle.fill(KazumiPalette.accent(for: colorScheme)))
-                .contentShape(circle)
-                .frame(width: 44, height: 44)
-        } else {
-            icon
-                .foregroundStyle(.secondary)
-                .frame(width: 40, height: 40)
-                .kazumiGlassCapsule(interactive: true)
-                .contentShape(circle)
-                .frame(width: 44, height: 44)
-        }
     }
 
     // MARK: - 星期选择器

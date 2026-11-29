@@ -55,7 +55,6 @@ final class PopularController {
 
     private var specs: [RowSpec] {
         [
-            // LP 3044：这一行改名「热门番组」，原来挂在封面大标题上的标签菜单也挪到它头上。
             RowSpec(name: "trending", title: String(localized: "热门番组"), ttl: PopularRowCache.TTL.fast, list: .trending),
             RowSpec(name: "season", title: String(localized: "本季新番"), ttl: PopularRowCache.TTL.slow, list: .season),
             RowSpec(name: "ranked", title: String(localized: "综合排名"), ttl: PopularRowCache.TTL.slow, list: .ranked),
@@ -99,6 +98,7 @@ final class PopularController {
             await existing.value
             return
         }
+        if rows.isEmpty { isLoading = true }
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performLoad()

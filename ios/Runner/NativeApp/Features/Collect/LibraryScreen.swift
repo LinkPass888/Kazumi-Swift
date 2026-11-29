@@ -3,9 +3,8 @@
 //  Kazumi
 //
 //  对应 lib/pages/collect/collect_page.dart + collect_library_view.dart：
-//  * 顶栏是「追番」+ 右侧「同步」按钮；
-//  * 控制条：分类菜单（全部 / 在看 / 想看 / 看过 / 搁置 / 抛弃，默认「在看」）
-//    ＋ 排序菜单 ＋ 当前部数，右侧常驻搜索条；
+//  * 使用系统「追番」大标题；
+//  * 标题下的分类、排序、部数、搜索和同步控制条随标题上移，随后吸顶；
 //  * 主体是收藏卡片列表，点开进详情，右侧菜单可改收藏状态；
 //  * 没有收藏时给出引导，而不是空白页。
 //
@@ -69,10 +68,8 @@ struct LibraryScreen: View {
     /// 量到的页面尺寸（§6.0：列数与限宽都按容器算，不按整屏）。
     @State private var libraryContainerSize: CGSize = .zero
 
-    /// B 档：宽且不矮。
-    private var isWideTier: Bool {
-        libraryContainerSize.width >= 700 && libraryContainerSize.height >= 600
-    }
+    /// 辅助功能字号下控制条可能折行，按实际高度给下方的空态和空白点击区留位。
+    @State private var controlBarHeight: CGFloat = 0
 
     /// C 档：宽但矮（§六之二）。
     private var isShortTier: Bool {
@@ -126,94 +123,69 @@ struct LibraryScreen: View {
     }
 
     var body: some View {
-        // 竖屏转回横屏后，这页被分到「整屏宽 + 两侧安全区」（实测 998 = 874 + 62×2，别的页不丢）：
-        // 内容偏出屏、列数按 874 算。每次分到的尺寸一变就取「分到的宽」和「窗口宽减两侧安全区」
-        // 里小的那个当宽度，居中摆放。
-        GeometryReader { outer in
+        let entries = filteredEntries
+        ScrollView {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    contentBody(entries)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: max(0, libraryContainerSize.height - controlBarHeight),
+                            alignment: entries.isEmpty ? .center : .top
+                        )
+                        // 只在内容背后的空白处接取消手势，不拦截输入框、卡片或菜单。
+                        .background {
+                            if isSearching {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { cancelSearch() }
+                            }
+                        }
+                } header: {
+                    controlBar(count: entries.count)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            controlBarHeight = height
+                        }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .frame(width: libraryContainerSize.width > 0 ? libraryContainerSize.width : nil)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        // 在滚动内容外量视口，不让卡片固有宽度参与列宽计算。横屏时仍避开两侧安全区。
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             let win = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }.first?.keyWindow
-            let usable = win.map { $0.bounds.width - $0.safeAreaInsets.left - $0.safeAreaInsets.right } ?? outer.size.width
-            pageBody
-                .frame(width: min(outer.size.width, usable))
-                .frame(maxWidth: .infinity)
-                // 容器尺寸每次变化都重算档位和列数（Colo 6886 第三条）。
-                // 以前在页面内部量，转屏后它停在旧值（横→竖时还是 750，按 4 列排）；改用这一层量到的。
-                .onChange(of: min(outer.size.width, usable), initial: true) { _, w in
-                    libraryContainerSize = CGSize(width: w, height: outer.size.height)
-                }
-                .onChange(of: outer.size.height) { _, h in
-                    libraryContainerSize.height = h
-                }
+            let usable = win.map { $0.bounds.width - $0.safeAreaInsets.left - $0.safeAreaInsets.right } ?? size.width
+            libraryContainerSize = CGSize(width: min(size.width, usable), height: size.height)
         }
-    }
-
-    private var pageBody: some View {
-        let entries = filteredEntries
-        return content(entries)
-            // 只量视口尺寸（宽档分档要用高度）：网格的左右内边距各 16，减掉就是可用内容宽。
-            // 这颗探针必须在 ScrollView 外面，理由见 content 里那段注释。
-            // LP 2026-10-24（后一条）：追番页整体上移到原来的高度——不用系统大标题了，
-            // 导航栏收起，标题照旧写在内容里，顶栏只剩控制条；「同步」仍留在控制条里。
-            // 顶栏改纯色底（同一条）：标题＋控制条铺页面底色并铺进状态栏，上滑不透内容。
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    header
-                    controlBar(count: entries.count)
-                }
-                .background(
-                    KazumiPalette.background(for: colorScheme),
-                    ignoresSafeAreaEdges: .top
-                )
-            }
-            .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
-            // 「同步」不在工具栏：LP 2026-10-24 要它回到搜索按钮右边、两颗一起靠右。
-            .task {
-                sort = CollectSort(rawValue: settings.librarySort) ?? .updateTime
-            }
-            .onDisappear {
-                coverPrefetchTask?.cancel()
-                coverPrefetchTask = nil
-            }
-            // 追番条目变化时补齐时刻表：新加入「在看」的番也要拿到时刻。
-            .task(id: library.watchingEntries.map(\.id)) {
-                await loadUpdateTimes()
-            }
-            // 详情页改了放送星期 / 时间表加载完成后，按新的星期重排一次。
-            .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
-                guard updateTimesLoaded else { return }
-                updateTimes = makeUpdateTimes(for: library.watchingEntries)
-            }
-            // 搜索栏是在 `if isSearching` 里才出现的，等它进布局再拿焦点。
-            .onChange(of: isSearching) { _, value in
-                searchFocused = value
-            }
-            .overlay(alignment: .bottom) { toastView }
-    }
-
-    // MARK: - 头部
-
-    /// 「同步」不在这里：LP 2026-10-24 要它贴在控制条搜索按钮右边。
-    private var header: some View {
-        HStack(alignment: .center) {
-            Text("追番")
-                // C 档大标题改 inline（§六之二）：34 半粗 → 20 半粗。
-                .font(isShortTier ? Font.title3.weight(.semibold) : Font.largeTitle.weight(.semibold))
-
-            Spacer(minLength: 0)
+        .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
+        .navigationTitle("追番")
+        .navigationBarTitleDisplayMode(isShortTier ? .inline : .large)
+        // 根页只有标题没有工具栏按钮，显式打开导航栏，避免其他标签页的隐藏状态影响它。
+        .toolbar(.visible, for: .navigationBar)
+        .task {
+            sort = CollectSort(rawValue: settings.librarySort) ?? .updateTime
         }
-        // iPad 宽档标题边距 20，跟「我的」页系统大标题取齐（Colo 7261）；手机档照旧 16。
-        .padding(.horizontal, isWideTier ? 20 : 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        // Colo 3461：搜索状态下，搜索框以上这一整块是取消的**主要落点**——
-        // 面积固定、永远在、不随结果多少变。列表那边不再挂手势。
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard isSearching else { return }
-            cancelSearch()
+        .onDisappear {
+            coverPrefetchTask?.cancel()
+            coverPrefetchTask = nil
         }
+        // 追番条目变化时补齐时刻表：新加入「在看」的番也要拿到时刻。
+        .task(id: library.watchingEntries.map(\.id)) {
+            await loadUpdateTimes()
+        }
+        // 详情页改了放送星期 / 时间表加载完成后，按新的星期重排一次。
+        .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
+            guard updateTimesLoaded else { return }
+            updateTimes = makeUpdateTimes(for: library.watchingEntries)
+        }
+        // 搜索栏是在 `if isSearching` 里才出现的，等它进布局再拿焦点。
+        .onChange(of: isSearching) { _, value in
+            searchFocused = value
+        }
+        .overlay(alignment: .bottom) { toastView }
     }
 
     // MARK: - 控制条
@@ -520,8 +492,7 @@ struct LibraryScreen: View {
         .accessibilityHint(Text(searchHint))
     }
 
-    /// 展开态：搜索条占满整行，整行仍是 44 高。
-    /// LP 2026-10-24：右边的「取消」删了，点列表空白处退出搜索（见 content 里的 onTapGesture）。
+    /// 展开态：搜索条占满剩余宽度，右侧保留「取消」。
     private var searchRow: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -673,18 +644,6 @@ struct LibraryScreen: View {
 
     // MARK: - 列表
 
-    private func content(_ entries: [LibraryEntry]) -> some View {
-        contentBody(entries)
-            // LP 3462／Colo 3463：两处并存——标题区那块是主要的，列表里的空白和
-            // 行间隙碰到也关。卡片自己的 onTapGesture 更具体，照旧进详情。
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard isSearching else { return }
-                cancelSearch()
-            }
-    }
-
     @ViewBuilder
     private func contentBody(_ entries: [LibraryEntry]) -> some View {
         if entries.isEmpty {
@@ -693,43 +652,30 @@ struct LibraryScreen: View {
             } else {
                 libraryEmptyState
             }
-        } else {
-            ScrollView {
-                // 海报网格（规格 §四）：列间距 10、行间距 14、左右 16、底部 24。
-                // 列宽必须自己算出来给 `.fixed`：`.flexible()` 会被卡片内容的
-                // 固有宽度撑开（实测卡宽 127、卡间 0.4、第三张越界 5）。
-                // 量宽度的那颗探针在 body 上、ScrollView 外面——**不能**放在这里：
-                // 放在这里量到的是内容宽，而内容宽又按这个数撑出来，自己咬自己，
-                // 大字号时被顶到 504 就再也降不回来（Colo 2026-10-24 实测）。
-                if libraryContainerSize.width > 0 {
-                    LazyVGrid(
-                        columns: gridColumns(width: libraryContentWidth),
-                        spacing: 14
-                    ) {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            LibraryPosterCard(
-                                entry: entry,
-                                isPending: pendingID == entry.id,
-                                zoomNamespace: zoomNamespace,
-                                onOpen: { router.push(.bangumiInfo(bangumiID: entry.id)) },
-                                onChangeType: { type in changeType(entry, to: type) }
-                            )
-                            // 取消追番时这张卡淡出并缩到 0.92，其余卡片靠同一次动画补位。
-                            .transition(cardRemovalTransition)
-                            .onAppear {
-                                schedulePrefetchAhead(from: index, in: entries)
-                            }
-                        }
+        } else if libraryContainerSize.width > 0 {
+            // 定宽列避免被卡片固有宽度撑开，列宽只由外层视口决定。
+            LazyVGrid(
+                columns: gridColumns(width: libraryContentWidth),
+                spacing: 14
+            ) {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                    LibraryPosterCard(
+                        entry: entry,
+                        isPending: pendingID == entry.id,
+                        zoomNamespace: zoomNamespace,
+                        onOpen: { router.push(.bangumiInfo(bangumiID: entry.id)) },
+                        onChangeType: { type in changeType(entry, to: type) }
+                    )
+                    // 取消追番时这张卡淡出并缩到 0.92，其余卡片靠同一次动画补位。
+                    .transition(cardRemovalTransition)
+                    .onAppear {
+                        schedulePrefetchAhead(from: index, in: entries)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 24)
                 }
             }
-            // 点空白处取消搜索的手势挪到 content 外层了（三个分支一起接）。
-            .scrollIndicators(.hidden)
-            // 顶部滚动边缘：内容从吸附的头部下方滚过，模糊盖住那一行。
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
         }
     }
 
