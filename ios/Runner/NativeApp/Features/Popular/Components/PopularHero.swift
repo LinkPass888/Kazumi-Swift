@@ -101,10 +101,8 @@ struct PopularHero: View {
 
     // MARK: - 卡片
 
-    @ViewBuilder
     private var cover: some View {
         // 监听分页框本身在外层纵向滚动区中的可见性，而非某一张横向滑页。
-        let surface = PopularColors.surface(for: colorScheme)
         Color.clear
             .frame(width: coverSize.width, height: coverSize.height)
             .overlay {
@@ -120,6 +118,7 @@ struct PopularHero: View {
             // 封面底部（竖排）/ 右侧（横排）渐变叠层：从透明到 surface 色，
             // 让大封面自然过渡到信息区，增加深度和电影海报感。
             .overlay(alignment: isHorizontal ? .trailing : .bottom) {
+                let surface = PopularColors.surface(for: colorScheme)
                 if isHorizontal {
                     LinearGradient(
                         colors: [surface.opacity(0), surface.opacity(0.5), surface],

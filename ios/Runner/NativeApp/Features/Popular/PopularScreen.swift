@@ -318,8 +318,11 @@ struct PopularScreen: View {
         var coverSize: CGSize {
             let viewportHeight = max(0, size.height)
             if mode == .columns {
-                // 左栏首屏只展示封面，上滑即可阅读同一张卡的简介。
-                return CGSize(width: cardWidth, height: viewportHeight + max(0, bottomInset))
+                // 左栏首屏展示完整封面卡片（封面 + 条目信息一起），不超出屏幕；
+                // 扣除底部边距 16pt 与条目信息区高度（约 138pt），适配 iPad 及 Duo 展开后各种拉伸尺寸。
+                let infoReserve: CGFloat = 138
+                let height = max(viewportHeight * 0.35, viewportHeight - infoReserve - 16)
+                return CGSize(width: cardWidth, height: floor(height))
             }
 
             // 单列首屏预留一排海报、货架标题与间距；窄窗还需容纳封面下的文字。

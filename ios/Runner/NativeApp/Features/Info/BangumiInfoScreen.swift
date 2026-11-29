@@ -489,16 +489,10 @@ extension BangumiInfoScreen {
 
     /// 三栏的栏 1：封面单独成图（Colo 8228 §3.3）。三栏下不再套 hero 的磨砂卡，
     /// 三块平铺在页面底色上。
-    /// Duo / iPad 各种拉伸尺寸下，左栏高度由右侧两栏内容决定；
-    /// 封面至少是字符宽高比，更高时用 fill 铺满卡片，不留空白。
     private func coverColumn(_ controller: InfoController) -> some View {
         let width = threeColumnWidth
-        let minH = width / Self.bigCoverAspectRatio
         return BangumiRemoteImage(url: controller.item.largeImage)
-            .frame(width: width)
-            // maxHeight .infinity 让封面跟着 HStack 里最高的列（右侧两栏）拉伸，
-            // minH 保证右侧内容超短时封面不会缩到无法辨识。
-            .frame(minHeight: minH, maxHeight: .infinity)
+            .frame(width: width, height: width / Self.bigCoverAspectRatio)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .frame(width: width, alignment: .topLeading)
             .accessibilityLabel(controller.item.displayName)
