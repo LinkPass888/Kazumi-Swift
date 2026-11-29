@@ -252,6 +252,29 @@ struct PopularHeroLayoutTests {
         #expect(try render(second, at: 720) != expanded)
     }
 
+    @Test("紧凑档单张与两张推荐的底部动作区一致，播放胶囊居中")
+    func compactActionsStayCenteredWithoutPageDots() throws {
+        let size = CGSize(width: 320, height: 300)
+        let other = PopularPoster(id: Self.poster.id + 1, name: "另一条推荐")
+        let single = try snapshot(hero(size: size, items: [Self.poster]).background(pageBackground))
+        let multiple = try snapshot(hero(size: size, items: [Self.poster, other]).background(pageBackground))
+
+        // 300pt 的紧凑档没有底部闲置，末 44pt 覆盖播放区；不比较上方海报带。
+        func bottomPixels(_ image: CGImage) throws -> Data {
+            let rect = CGRect(x: 0, y: CGFloat(image.height - 44), width: CGFloat(image.width), height: 44)
+            let crop = try #require(image.cropping(to: rect))
+            return try #require(UIImage(cgImage: crop).pngData())
+        }
+        #expect(try bottomPixels(single) == bottomPixels(multiple))
+
+        let row = single.height - 22
+        let capsule = try (0..<single.width).filter { try !pixel(single, x: $0, y: row).matches(.magenta) }
+        let left = try #require(capsule.first)
+        let right = single.width - 1 - (try #require(capsule.last))
+        #expect(left > 0 && right > 0)
+        #expect(abs(left - right) <= 1) // 容许 1px 的栅格化误差。
+    }
+
     @Test("骨架和空 URL 占位都能离线渲染，加载不改变卡片尺寸")
     func placeholders() throws {
         let size = CGSize(width: 358, height: 488)

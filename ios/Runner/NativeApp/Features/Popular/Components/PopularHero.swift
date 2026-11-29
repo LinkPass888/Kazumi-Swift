@@ -8,14 +8,14 @@ struct PopularHero: View {
 
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
     @ScaledMetric(relativeTo: .footnote) private var metadataSize: CGFloat = 13
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
     @State private var scrollID: PageID?
+    @State private var settledPage: PageID?
+    @State private var loadedImages: [String: UIImage] = [:]
     @State private var isPageVisible = false
     @State private var isCoverVisible = false
     @State private var scrollPhase: ScrollPhase = .idle
@@ -42,16 +42,16 @@ struct PopularHero: View {
                 GeometryReader { artwork in
                     cover(size: artwork.size)
                 }
-                ZStack(alignment: .leading) {
+                ZStack {
                     if let current { heading(current) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .clipped()
-                ZStack(alignment: .leading) {
+                ZStack {
                     if let current { details(current, tier: tier) }
                 }
                 .clipped()
-                ZStack(alignment: .trailing) {
+                ZStack {
                     if let current { actions(current) }
                 }
             }
@@ -63,7 +63,6 @@ struct PopularHero: View {
         .onChange(of: scrollID) { oldID, newID in
             guard let newID, items.contains(where: { $0.id == newID.posterID }) else { return }
             if oldID?.posterID != newID.posterID { lastPageChangeAt = Date() }
-            selectedID = newID.posterID
         }
         .onChange(of: isHeroActive) { _, active in
             if active { lastPageChangeAt = Date() }
@@ -81,8 +80,8 @@ struct PopularHero: View {
         }
         .task(id: cloneToSettle) {
             guard let clone = cloneToSettle else { return }
-            // 等横滑或自动动画停稳，再将克隆页无动画挪回它对应的真页。
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            // 仅在系统已落到克隆页后回跳，不在拖动或减速途中修正位置。
+            await Task.yield()
             guard !Task.isCancelled, cloneToSettle == clone else { return }
             jump(to: .original(clone.posterID))
         }
@@ -94,19 +93,38 @@ struct PopularHero: View {
         let pixelSize = KazumiImageLoader.pixelSize(for: size)
         let prefetch = PrefetchRequest(urls: upcomingURLs, pixelSize: pixelSize)
         let advance = nextAdvance(pixelSize: pixelSize)
+        let keys = items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }
+        let urls = Array(Set(keys.filter { !$0.isEmpty })).sorted()
+        // 一张图只取一次快照；尺寸计算、画面和所有循环副本都使用同一份图。
+        let artworks = keys.map { key in
+            PopularHeroArtwork(image: coverImage(for: key, pixelSize: pixelSize), size: size)
+        }
         return Color.clear
             .frame(width: size.width, height: size.height)
             .overlay {
                 if items.isEmpty {
                     PopularHeroArtwork(image: nil, size: size, isLoading: true)
                         .accessibilityHidden(true)
-                } else if items.count == 1, let current {
-                    coverButton(current, size: size)
-                } else {
-                    carousel(size: size)
+                } else if items.count == 1, let poster = items.first, let artwork = artworks.first {
+                    coverButton(poster, artwork: artwork, position: 0)
+                } else if size.width > 0, size.height > 0 {
+                    carousel(size: size, artworks: artworks)
+                }
+            }
+            .background {
+                if initialImage == nil {
+                    ForEach(urls, id: \.self) { url in
+                        Color.clear.task(id: pixelSize) { await loadCover(url, pixelSize: pixelSize) }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .clipped()
+            .onChange(of: urls) { _, urls in
+                let active = Set(urls)
+                loadedImages = loadedImages.filter { active.contains($0.key) }
+            }
             .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
             .onChange(of: prefetch, initial: true) { _, request in
                 guard !request.urls.isEmpty else { return }
@@ -117,55 +135,88 @@ struct PopularHero: View {
             }
     }
 
-    private func carousel(size: CGSize) -> some View {
-        ScrollView(.horizontal) {
-            // 全部真页与两张克隆提前布局，进入下一页时不会在动画途中建视图。
-            HStack(spacing: 0) {
-                ForEach(pages) { page in
-                    coverButton(page.poster, size: size)
-                        // 保留系统滚动容器的横扫，只让当前封面成为读屏停靠点。
-                        .accessibilityHidden(page.id != (scrollID ?? .original(items[currentIndex].id)))
-                        .accessibilityAdjustableAction { direction in
-                            switch direction {
-                            case .increment: move(by: 1)
-                            case .decrement: move(by: -1)
-                            @unknown default: break
-                            }
-                        }
-                        .id(page.id)
+    private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
+        let ids = pages.map(\.id)
+        let strip = PopularHeroStrip(viewport: size, artworkSizes: artworks.map(\.fittedSize))
+        return PopularHeroPagingTrack(size: size, ids: ids, selection: $scrollID, onPhaseChange: { oldPhase, phase, page in
+            scrollPhase = phase
+            if phase == .idle {
+                // 落页才换下方信息，拖动中不让文字重排改变封面槽位。
+                settledPage = page
+                if let page { select(page) }
+                if oldPhase != .animating { lastPageChangeAt = Date() }
+            }
+        }) { trackPage in
+            let focus = min(max(Int(trackPage.rounded()), 0), ids.count - 1)
+            ZStack {
+                stripBand(strip, artworks: artworks, trackPage: trackPage, focusedPage: focus)
+                // 提前画好克隆的回跳落点：原生位置先更新、几何回调晚一帧也不会露空白。
+                if let landing = strip.recenteredPage(near: trackPage) {
+                    stripBand(strip, artworks: artworks, trackPage: landing, focusedPage: nil)
                 }
             }
-            .scrollTargetLayout()
-        }
-        .frame(width: size.width, height: size.height)
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $scrollID)
-        .onScrollPhaseChange { oldPhase, phase in
-            scrollPhase = phase
-            // 手指按着、横滑或惯性滚动时停计时；放手重新等五秒。
-            if phase == .idle && oldPhase != .animating {
-                lastPageChangeAt = Date()
-            }
+            .frame(width: CGFloat(ids.count) * size.width, height: size.height)
         }
     }
 
-    private func coverButton(_ poster: PopularPoster, size: CGSize) -> some View {
+    private func stripBand(_ strip: PopularHeroStrip, artworks: [PopularHeroArtwork],
+                           trackPage: CGFloat, focusedPage: Int?) -> some View {
+        ForEach(strip.placements(at: trackPage)) { placement in
+            let index = placement.posterIndex
+            coverButton(items[index], artwork: artworks[index], position: index)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: move(by: 1)
+                    case .decrement: move(by: -1)
+                    @unknown default: break
+                    }
+                }
+                .accessibilityHidden(placement.trackPage != focusedPage)
+                // 等宽外框仅供过渡测量；按钮仍只占真实图像，轨道也不受外框影响。
+                .frame(width: strip.viewport.width, height: strip.viewport.height)
+                .scrollTransition(
+                    reduceMotion ? .identity : .interactive(timingCurve: .linear).threshold(.visible(1)),
+                    axis: .horizontal
+                ) { content, phase in
+                    content.opacity(phase.isIdentity ? 1 : 0.58)
+                }
+                .position(x: trackPage * strip.viewport.width + placement.frame.midX, y: placement.frame.midY)
+        }
+    }
+
+    private func coverButton(_ poster: PopularPoster, artwork: PopularHeroArtwork, position: Int) -> some View {
         Button {
             openDetail(poster)
         } label: {
-            PopularHeroImage(
-                url: poster.imageURL, size: size,
-                pixelSize: KazumiImageLoader.pixelSize(for: size),
-                initialImage: initialImage
-            )
-                .id(KazumiImageLoader.cacheKey(for: poster.imageURL))
-                .contentShape(Rectangle())
+            artwork.fittedArtwork
+                .accessibilityHidden(true)
+                .contentShape(.interaction, PopularHeroArtwork.outline)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(poster.displayName)
-        .accessibilityValue(pageDescription)
+        .accessibilityValue(pageDescription(position: position + 1))
         .accessibilityHint("打开详情")
+    }
+
+    private func coverImage(for key: String, pixelSize: Int) -> UIImage? {
+        if let initialImage { return initialImage }
+        guard !key.isEmpty else { return nil }
+        let loader = KazumiImageLoader.shared
+        return loader.cachedImage(for: key, pixelSize: pixelSize) ?? loadedImages[key]
+            ?? loader.cachedImage(for: key, pixelSize: 120)
+    }
+
+    private func loadCover(_ url: String, pixelSize: Int) async {
+        guard !Task.isCancelled else { return }
+        let loader = KazumiImageLoader.shared
+        if let cached = loader.cachedImage(for: url, pixelSize: pixelSize) {
+            loadedImages[url] = cached
+            return
+        }
+        if loadedImages[url] == nil { loadedImages[url] = loader.cachedImage(for: url, pixelSize: 120) }
+        _ = await loader.load(url, pixelSize: pixelSize)
+        guard !Task.isCancelled, let cached = loader.cachedImage(for: url, pixelSize: pixelSize) else { return }
+        loadedImages[url] = cached
     }
 
     private func openDetail(_ poster: PopularPoster) {
@@ -189,7 +240,7 @@ struct PopularHero: View {
 
     private func heading(_ poster: PopularPoster, lines: Int, metadata: PopularHeroMetadata,
                          showsMetadata: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 4) {
             Button {
                 openDetail(poster)
             } label: {
@@ -198,7 +249,8 @@ struct PopularHero: View {
                     .foregroundStyle(.primary)
                     .lineLimit(lines)
                     .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -243,39 +295,18 @@ struct PopularHero: View {
             .font(.system(size: summarySize))
             .lineLimit(lines)
             .truncationMode(.tail)
+            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
             .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
     }
 
     private func actions(_ current: PopularPoster) -> some View {
-        HStack(spacing: 8) {
-            if items.count > 1 { pageDots }
-            Spacer(minLength: 0)
-            PopularHeroPlayButton(poster: current)
-                .frame(minWidth: 44, minHeight: 44)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        PopularHeroPlayButton(poster: current)
+            .padding(.horizontal, 16)
     }
 
-    private var pageDots: some View {
-        let activeColor = PopularColors.primary(for: colorScheme)
-        let inactiveColor = PopularColors.secondary(for: colorScheme)
-            .opacity(colorSchemeContrast == .increased ? 0.75 : 0.55)
-        return HStack(spacing: 4) {
-            ForEach(items.indices, id: \.self) { index in
-                let selected = index == currentIndex
-                Capsule()
-                    .fill(selected ? activeColor : inactiveColor)
-                    .frame(width: selected ? 16 : 6, height: 6)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var pageDescription: Text {
-        let position = currentIndex + 1
+    private func pageDescription(position: Int) -> Text {
         // 新增的读屏文案在本页内提供简繁两种，沿用应用已选的语言。
         if PopularCopy.usesTraditionalChinese(locale) {
             return Text("第 \(position) 張，共 \(items.count) 張")
@@ -315,8 +346,13 @@ struct PopularHero: View {
     }
 
     private var currentIndex: Int {
-        let id = scrollID?.posterID ?? selectedID
+        let id = selectedID ?? scrollID?.posterID
         return items.firstIndex { $0.id == id } ?? 0
+    }
+
+    private func select(_ page: PageID) {
+        guard selectedID != page.posterID, items.contains(where: { $0.id == page.posterID }) else { return }
+        withTransaction(Transaction(animation: nil)) { selectedID = page.posterID }
     }
 
     private var current: PopularPoster? {
@@ -330,29 +366,39 @@ struct PopularHero: View {
             selectedID = current.id
         } else {
             scrollID = nil
+            settledPage = nil
         }
     }
 
     private var cloneToSettle: PageID? {
-        guard scrollPhase == .idle, let scrollID, scrollID.isClone, items.count > 1 else { return nil }
-        return scrollID
+        guard scrollPhase == .idle, let settledPage, settledPage == scrollID,
+              settledPage.isClone, items.count > 1 else { return nil }
+        return settledPage
     }
 
     private func jump(to page: PageID) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         transaction.scrollPositionUpdatePreservesVelocity = true
-        withTransaction(transaction) { scrollID = page }
+        withTransaction(transaction) {
+            scrollID = page
+            settledPage = page
+            select(page)
+        }
     }
 
     private func move(by offset: Int) {
         guard items.count > 1 else { return }
-        let target = (currentIndex + offset + items.count) % items.count
-        let id = PageID.original(items[target].id)
-        if reduceMotion {
-            jump(to: id)
-        } else {
-            withAnimation(.easeInOut(duration: 0.25)) { scrollID = id }
+        let origin = scrollID ?? .original(items[currentIndex].id)
+        let pages = self.pages
+        guard let index = pages.firstIndex(where: { $0.id == origin }) else { return }
+        let adjacent = index + offset
+        if !reduceMotion, pages.indices.contains(adjacent) {
+            // 读屏跨首尾也去相邻的克隆页，不反向扫过所有真页。
+            withAnimation(.easeInOut(duration: 0.25)) { scrollID = pages[adjacent].id }
+        } else if let current = items.firstIndex(where: { $0.id == origin.posterID }) {
+            let target = (current + offset + items.count) % items.count
+            jump(to: .original(items[target].id))
         }
     }
 
@@ -417,47 +463,62 @@ struct PopularHero: View {
     }
 }
 
-/// 与其它封面共用加载器与缓存，显示时保留海报原始比例。
-private struct PopularHeroImage: View {
-    let url: String
+/// 等宽轨道是唯一的滚动目标。图带在轨道内布局，系统的拖动也能从海报按钮上开始。
+private struct PopularHeroPagingTrack<ID: Hashable, Band: View>: View {
     let size: CGSize
-    let pixelSize: Int
-    let initialImage: UIImage?
+    let ids: [ID]
+    @Binding var selection: ID?
+    let onPhaseChange: (ScrollPhase, ScrollPhase, ID?) -> Void
+    let band: (CGFloat) -> Band
 
-    @State private var image: UIImage?
+    // 高频滚动更新只重建封面轨道，不重算下方文字、按钮和预取任务。
+    @State private var observedPage: CGFloat?
 
-    /// 生产路径：首帧直接用内存缓存；`initialImage` 只给不触网的布局测试用。
-    init(url: String, size: CGSize, pixelSize: Int, initialImage: UIImage? = nil) {
-        self.url = url
+    init(size: CGSize, ids: [ID], selection: Binding<ID?>,
+         onPhaseChange: @escaping (ScrollPhase, ScrollPhase, ID?) -> Void,
+         @ViewBuilder band: @escaping (CGFloat) -> Band) {
         self.size = size
-        self.pixelSize = pixelSize
-        self.initialImage = initialImage
-        if let initialImage {
-            _image = State(initialValue: initialImage)
-        } else if KazumiImageLoader.cacheKey(for: url).isEmpty {
-            _image = State(initialValue: nil)
-        } else {
-            let loader = KazumiImageLoader.shared
-            _image = State(initialValue: loader.cachedImage(for: url, pixelSize: pixelSize)
-                           ?? loader.cachedImage(for: url, pixelSize: 120))
-        }
+        self.ids = ids
+        _selection = selection
+        self.onPhaseChange = onPhaseChange
+        self.band = band
     }
 
     var body: some View {
-        PopularHeroArtwork(image: image, size: size)
-            .accessibilityHidden(true)
-            .task(id: pixelSize) {
-                if initialImage != nil { return }
-                guard !KazumiImageLoader.cacheKey(for: url).isEmpty else { return }
-                let loader = KazumiImageLoader.shared
-                if let cached = loader.cachedImage(for: url, pixelSize: pixelSize) {
-                    image = cached
-                    return
+        let initial = selection.flatMap { ids.firstIndex(of: $0) } ?? 1
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                ForEach(ids, id: \.self) { id in
+                    Color.clear.frame(width: size.width, height: size.height)
+                        .accessibilityHidden(true)
+                        .id(id)
                 }
-                _ = await loader.load(url, pixelSize: pixelSize)
-                guard !Task.isCancelled, let cached = loader.cachedImage(for: url, pixelSize: pixelSize) else { return }
-                image = cached
             }
+            .scrollTargetLayout()
+            .contentShape(.interaction, Rectangle())
+            .overlay(alignment: .topLeading) {
+                band(observedPage ?? CGFloat(initial))
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $selection, anchor: .center)
+        .onScrollGeometryChange(for: CGFloat?.self, of: { Self.page(in: $0) }) { _, page in
+            // 跟随系统报出的实时位置，不给每一帧再叠加一套插值动画。
+            withTransaction(Transaction(animation: nil)) { observedPage = page }
+        }
+        .onScrollPhaseChange { oldPhase, phase, context in
+            let index = Self.page(in: context.geometry).map { Int($0.rounded()) }
+            let id = index.flatMap { ids.indices.contains($0) ? ids[$0] : nil }
+            onPhaseChange(oldPhase, phase, id)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
+    private nonisolated static func page(in geometry: ScrollGeometry) -> CGFloat? {
+        guard geometry.containerSize.width > 0 else { return nil }
+        return (geometry.contentOffset.x + geometry.contentInsets.leading) / geometry.containerSize.width
     }
 }
 
@@ -467,23 +528,25 @@ struct PopularHeroArtwork: View {
     let size: CGSize
     var isLoading = false
 
+    static let outline = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+    var fittedSize: CGSize { PopularHeroStrip.fittedSize(imageSize: image?.size, in: size) }
+
     var body: some View {
-        let insetHeight = size.height - min(12, size.height * 0.2)
-        Group {
+        fittedArtwork.frame(width: size.width, height: size.height)
+    }
+
+    var fittedArtwork: some View {
+        let fit = fittedSize
+        return Group {
             if let image, image.size.width > 0, image.size.height > 0 {
-                let scale = min(size.width / image.size.width, insetHeight / image.size.height)
-                Image(uiImage: image)
-                    .resizable()
-                    .frame(width: image.size.width * scale, height: image.size.height * scale)
+                Image(uiImage: image).resizable()
             } else {
-                let insetWidth = size.width - min(24, size.width * 0.2)
                 PopularCoverPlaceholder(isLoading: isLoading)
-                    .frame(width: min(insetWidth, insetHeight * 2 / 3), height: insetHeight)
             }
         }
-        // 先裁可见的图像或占位矩形，再放进居中的槽位；留白不参与圆角裁切。
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .frame(width: size.width, height: size.height)
+        .frame(width: fit.width, height: fit.height)
+        .clipShape(Self.outline)
     }
 }
 

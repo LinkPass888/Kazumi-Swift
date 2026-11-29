@@ -3,29 +3,46 @@ import SwiftUI
 /// 推荐卡的独立播放入口，与封面的详情按钮分开。
 struct PopularHeroPlayButton: View {
     let poster: PopularPoster
+    var expanded = false
 
     @Environment(AppRouter.self) private var router: AppRouter?
     @Environment(LibraryStore.self) private var library: LibraryStore?
     @Environment(AppEnvironment.self) private var environment: AppEnvironment?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let title: LocalizedStringKey = library?.record(for: poster.id) == nil ? "开始观看" : "继续观看"
-        Button(action: play) {
-            ViewThatFits(in: .horizontal) {
-                Label(title, systemImage: "play.fill")
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "play.fill")
-            }
-            .font(.subheadline.weight(.semibold))
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+        Self.styledButton(title: title, expanded: expanded, colorScheme: colorScheme, action: play)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(poster.displayName.isEmpty ? Text("未知番剧") : Text(verbatim: poster.displayName))
+            // 独立布局宿主无需构造真实 AppEnvironment 或 LibraryStore。
+            .disabled(router == nil || library == nil || environment == nil || poster.id <= 0)
+    }
+
+    /// 外观可以独立渲染，不需要加载播放或用户存储依赖。
+    static func styledButton(
+        title: LocalizedStringKey,
+        expanded: Bool,
+        colorScheme: ColorScheme,
+        action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "play.fill")
+                .font(.subheadline.weight(.semibold))
+                // 深色必须为纯黑；全局 onAccent 的深色档是主题色的深色调。
+                .foregroundStyle(colorScheme == .dark ? Color.black : KazumiPalette.onAccent(for: colorScheme))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 10)
+                .frame(maxWidth: expanded ? .infinity : nil, minHeight: 40)
+                .background(Capsule().fill(KazumiPalette.accent(for: colorScheme)))
+                // 触控区比可见胶囊高，不把背景一起撑大。
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.capsule)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(poster.displayName.isEmpty ? Text("未知番剧") : Text(verbatim: poster.displayName))
-        // 独立布局宿主无需构造真实 AppEnvironment 或 LibraryStore。
-        .disabled(router == nil || library == nil || environment == nil || poster.id <= 0)
+        .buttonStyle(.plain)
     }
 
     private func play() {

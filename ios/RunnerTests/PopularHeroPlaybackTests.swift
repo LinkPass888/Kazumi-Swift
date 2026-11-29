@@ -143,18 +143,89 @@ struct PopularHeroPlaybackTests {
         #expect(router.popularPath.isEmpty)
     }
 
-    @Test("窄栏和辅助字号下可在不注入真实存储的宿主渲染")
-    func rendersWithoutLibrary() {
+    @Test("窄栏和辅助字号下可在不注入真实存储的宿主渲染",
+          arguments: [DynamicTypeSize.accessibility3, .accessibility5])
+    func rendersWithoutLibrary(type: DynamicTypeSize) {
+        let width: CGFloat = type == .accessibility5 ? 84 : 156
         let host = UIHostingController(rootView:
             PopularHeroPlayButton(poster: poster)
                 .environment(makeRouter())
-                .dynamicTypeSize(.accessibility5)
+                .dynamicTypeSize(type)
         )
         host.safeAreaRegions = []
-        let size = host.sizeThatFits(in: CGSize(width: 84, height: 400))
+        let size = host.sizeThatFits(in: CGSize(width: width, height: 400))
         #expect(size.width >= 44)
-        #expect(size.width <= 84)
+        #expect(size.width <= width)
         #expect(size.height >= 44)
+        if type == .accessibility3 {
+            #expect(size.height > 44)
+        }
+    }
+
+    @Test("日夜模式实绘：自然宽胶囊 40pt，触控占高 44pt，图标和文字均使用对应前景色",
+          arguments: [false, true], [false, true])
+    func rendersCapsule(dark: Bool, hasHistory: Bool) throws {
+        let scheme: ColorScheme = dark ? .dark : .light
+        let title: LocalizedStringKey = hasHistory ? "继续观看" : "开始观看"
+        let renderer = ImageRenderer(content:
+            PopularHeroPlayButton.styledButton(title: title, expanded: false, colorScheme: scheme, action: {})
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .environment(\.colorScheme, scheme)
+                .environment(\.layoutDirection, .leftToRight)
+                .dynamicTypeSize(.small)
+        )
+        renderer.scale = 2
+        renderer.proposedSize = ProposedViewSize(width: 300, height: nil)
+        let image = try #require(renderer.cgImage)
+        #expect(image.height == 88)
+        #expect(image.width >= 88)
+        #expect(image.width < 600)
+
+        let pixels = try rgbaPixels(in: image)
+        func offset(x: Int, y: Int) -> Int { (y * image.width + x) * 4 }
+        let center = image.width / 2
+        let capsuleRows = (0..<image.height).filter { pixels[offset(x: center, y: $0) + 3] > 240 }
+        #expect(capsuleRows.count == 80)
+        #expect(capsuleRows.first == 4)
+        #expect(capsuleRows.last == 83)
+
+        // 中心竖线靠近胶囊边缘（离开文字）的实色像素应是当前主题强调色。
+        let fill = offset(x: center, y: try #require(capsuleRows.first) + 4)
+        let theme = KazumiThemeColor.current
+        let argb = dark ? theme.darkPrimary : theme.lightPrimary
+        for (channel, shift) in [16, 8, 0].enumerated() {
+            let expected = Int((argb >> shift) & 0xff)
+            #expect(abs(Int(pixels[fill + channel]) - expected) <= 2)
+        }
+
+        func hasForeground(in columns: Range<Int>) -> Bool {
+            for y in capsuleRows {
+                for x in columns {
+                    let start = offset(x: x, y: y)
+                    guard pixels[start + 3] > 240 else { continue }
+                    if pixels[start..<(start + 3)].allSatisfy({ dark ? $0 < 12 : $0 > 243 }) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        #expect(hasForeground(in: 0..<(image.width / 3))) // 左侧 play.fill
+        #expect(hasForeground(in: center..<image.width)) // 右侧标题
+    }
+
+    private func rgbaPixels(in image: CGImage) throws -> [UInt8] {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(
+                data: buffer.baseAddress, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
+        }
+        return pixels
     }
 
     private func makeRouter() -> AppRouter {
