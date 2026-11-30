@@ -541,6 +541,12 @@ struct PopularHero: View {
 
     // MARK: - 自动轮播与图片预取（参考 main）
 
+    /// 页面前台可见、封面在屏内、App 活跃、未开简介、未开详情且未开减弱动态效果时才轮播。
+    private var isHeroActive: Bool {
+        isPageVisible && isCoverVisible && isAppActive && !reduceMotion && readerPoster == nil
+            && router.selectedDestination == .popular && router.popularPath.isEmpty
+    }
+
     private var canAutoAdvance: Bool {
         isHeroActive && !isScrolling
     }
