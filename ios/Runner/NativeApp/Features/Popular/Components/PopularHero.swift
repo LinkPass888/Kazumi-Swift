@@ -233,18 +233,6 @@ struct PopularHero: View {
         .environment(\.layoutDirection, .leftToRight)
     }
 
-    /// 版式变化后 ScrollView 保留的是旧像素偏移。停稳且当前页偏离视口中心超过容差时，
-    /// 无声落回当前页；`scrollPosition(id:)` 对相同 id 不会重滚，所以先清空下一轮再落回。
-    private func recentreIfNeeded(focus: ScrollFocus) {
-        guard let page = pageIndex, !isScrolling, readerPoster == nil else { return }
-        let error = PopularHeroCarousel.centeringErrorX(
-            pageIndex: page, visibleMidX: focus.visibleMidX, contentInsetX: focus.contentInsetX,
-            cardWidth: focus.cardWidth, step: focus.step
-        )
-        guard abs(error) > PopularHeroCarousel.recentreTolerance else { return }
-        landSilently(on: page)
-    }
-
     private struct ScrollFocus: Equatable {
         let visibleMidX: CGFloat
         let contentInsetX: CGFloat

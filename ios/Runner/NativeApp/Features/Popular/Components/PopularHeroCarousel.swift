@@ -252,7 +252,7 @@ enum PopularHeroCarousel {
     static func pages(for ids: [Int]) -> [Page] {
         guard ids.count > 1 else {
             return ids.enumerated().map {
-                Page(pageIndex: $0.offset, posterIndex: $0.offset, posterID: $0.element)
+                Page(pageIndex: $0.offset, posterIndex: $0.offset, posterID: $0.element, group: 0)
             }
         }
         let count = ids.count
