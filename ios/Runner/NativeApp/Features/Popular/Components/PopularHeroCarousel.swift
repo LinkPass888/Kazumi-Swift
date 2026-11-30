@@ -1,17 +1,33 @@
 import SwiftUI
 
-/// 所有尺寸都以真实绘制的海报边缘计算，不存在比图更宽的“卡片”。
+/// 推荐区首屏的横向 Cover Flow。
+///
+/// 这里只放纯计算和单张封面的视觉，滚动容器在 `PopularHero` 里：
+/// 连续距离同时驱动 3D 倾角、缩放、横向收拢和透明度，所以拖动过程中不会
+/// 等到 `scrollID` 变了才跳变。尺寸仍以图片本身的宽高比计算，不裁切海报。
 enum PopularHeroCarousel {
-    static let imageGap: CGFloat = 18
-    static let revealFraction: CGFloat = 0.25
-    static let coordinateSpace = "PopularHeroCarousel.viewport"
+    /// 两侧卡片向中间堆叠的负间距（iOS 26 Cover Flow 指南的经典值）。
+    static let itemSpacing: CGFloat = -24
+    /// 偏离一个完整步长时的最大倾角。
+    static let maxRotation: Double = 52
+    /// 偏离中心一个步长时缩到 0.82。
+    static let sideScale: CGFloat = 0.18
+    /// 偏离中心一个步长时向中间收拢 14pt。
+    static let sideOffset: CGFloat = 14
+    /// 归一化距离只计算到 ±1.5 个步长。
+    static let maxDistance: CGFloat = 1.5
+    /// 最远端再降低 45% 的不透明度，且随拖动连续变化。
+    static let sideOpacity: Double = 0.45
+    static let perspective: CGFloat = 0.55
+    static let reflectionGap: CGFloat = 8
+    private static let maxWidthFraction: CGFloat = 0.72
     private static let placeholderAspect: CGFloat = 2.0 / 3.0
 
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
     static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat) -> CGFloat {
         let h = heightLimit(availableHeight)
-        let maxWidth = max(0, (viewport - 2 * imageGap) / (1 + 2 * revealFraction))
+        let maxWidth = max(0, viewport * maxWidthFraction)
         let aspects = imageSizes.map { size -> CGFloat in
             guard let size, size.width > 0, size.height > 0 else { return placeholderAspect }
             return size.width / size.height
@@ -37,21 +53,55 @@ enum PopularHeroCarousel {
         return CGSize(width: min(w, h * placeholderAspect), height: h)
     }
 
-    /// 图受高度限制时只收窄中间这扇窗口；两边保持页底，不让更远的海报漏出来。
-    static func aperture(in viewport: CGFloat, cardWidth: CGFloat) -> CGFloat {
-        min(max(0, viewport), cardWidth * (1 + 2 * revealFraction) + 2 * imageGap)
+    /// 一个吸附步长。负间距让两侧封面压进中心封面下方，但仍至少前进 1pt，
+    /// 避免极小窗口里出现零步长或反向步长。
+    static func itemStep(cardWidth: CGFloat) -> CGFloat {
+        max(1, cardWidth + itemSpacing)
     }
 
-    static func settledIndex(offsetFromStart: CGFloat, cardWidth: CGFloat, count: Int) -> Int? {
-        guard count > 0, cardWidth > 0, offsetFromStart.isFinite else { return nil }
-        let page = (offsetFromStart / (cardWidth + imageGap)).rounded()
+    /// 把封面中心到滚动视口中心的距离归一化为「偏离几个步长」。
+    static func normalizedDistance(centerX: CGFloat, viewportCenter: CGFloat, step: CGFloat) -> CGFloat {
+        guard step > 0, centerX.isFinite, viewportCenter.isFinite else { return 0 }
+        let distance = (centerX - viewportCenter) / step
+        guard distance.isFinite else { return 0 }
+        return min(maxDistance, max(-maxDistance, distance))
+    }
+
+    struct CoverTransform: Equatable {
+        var angle: Double
+        var scale: CGFloat
+        var xOffset: CGFloat
+        var opacity: Double
+    }
+
+    static let identity = CoverTransform(angle: 0, scale: 1, xOffset: 0, opacity: 1)
+
+    /// 指南的连续 3D 变换。`distance` 已经按步长归一化并夹在 ±1.5；
+    /// 旋转/缩放在 ±1 个步长处封顶（倾角最多 52°），横向收拢与淡出继续到 ±1.5。
+    static func transform(distance: CGFloat, reduceMotion: Bool) -> CoverTransform {
+        guard !reduceMotion, distance.isFinite else { return identity }
+        let clamped = min(maxDistance, max(-maxDistance, distance))
+        let turning = min(1, max(-1, clamped))
+        let fade = min(1, abs(clamped) / maxDistance)
+        return CoverTransform(
+            angle: -Double(turning) * maxRotation,
+            scale: 1 - min(1, abs(clamped)) * sideScale,
+            xOffset: -clamped * sideOffset,
+            opacity: 1 - Double(fade) * sideOpacity
+        )
+    }
+
+    /// 纯浮点吸附位置换算，用于在滚动停下后认出克隆页。
+    static func settledIndex(offsetFromStart: CGFloat, step: CGFloat, count: Int) -> Int? {
+        guard count > 0, step > 0, offsetFromStart.isFinite else { return nil }
+        let page = (offsetFromStart / step).rounded()
         return Int(max(0, min(CGFloat(count - 1), page)))
     }
 
-    static func pageOpacity(distance: CGFloat, cardWidth: CGFloat, reduceMotion: Bool) -> Double {
-        guard !reduceMotion, cardWidth > 0, distance.isFinite else { return 1 }
-        let progress = min(1, abs(distance) / (cardWidth + imageGap))
-        return 1 - 0.35 * Double(progress)
+    /// 外部层级：越接近当前连续索引，zIndex 越高。`.visualEffect` 内不能调用
+    /// `.zIndex`，所以只能由卡片外层根据滚动的浮点索引来排。
+    static func zIndex(index: Int, continuousIndex: Double) -> Double {
+        -abs(Double(index) - continuousIndex)
     }
 
     enum PageID: Hashable {
@@ -78,42 +128,70 @@ enum PopularHeroCarousel {
     }
 }
 
-/// 空间渐隐只画一次，固定在视口的两端。中间整张海报始终不受这层遮罩影响。
-struct PopularHeroWindow: ViewModifier {
-    let width: CGFloat
-    let height: CGFloat
-    let cardWidth: CGFloat
-
-    func body(content: Content) -> some View {
-        let edge = width > 0 ? min(0.5, cardWidth * PopularHeroCarousel.revealFraction / width) : 0
-        content
-            .frame(width: width, height: height)
-            .clipped()
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0), .init(color: .white, location: edge),
-                    .init(color: .white, location: 1 - edge), .init(color: .clear, location: 1)
-                ], startPoint: .leading, endPoint: .trailing)
-            }
-            .coordinateSpace(.named(PopularHeroCarousel.coordinateSpace))
-    }
-}
-
+/// 一张会随滚动连续 3D 倾倒、缩放、淡出的真实海报。
+/// 镜像倒影在卡片内部完成，外层 ScrollView 用 `.scrollClipDisabled()` 放行。
 struct PopularHeroArtworkCard: View {
     let artwork: PopularHeroArtwork
     let width: CGFloat
     let height: CGFloat
-    let viewportWidth: CGFloat
+    let step: CGFloat
     let reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        artwork.renderedArtwork(width: width, height: height)
-            .visualEffect { [viewportWidth, width, reduceMotion] content, proxy in
-                let x = proxy.frame(in: .named(PopularHeroCarousel.coordinateSpace)).midX
-                return content.opacity(PopularHeroCarousel.pageOpacity(
-                    distance: x - viewportWidth / 2, cardWidth: width, reduceMotion: reduceMotion
-                ))
+        surface
+            .overlay(alignment: .bottom) {
+                if !reduceMotion {
+                    reflection
+                }
+            }
+            .frame(width: width, height: height)
+            .visualEffect { [step, reduceMotion] content, proxy in
+                let frame = proxy.frame(in: .scrollView(axis: .horizontal))
+                let bounds = proxy.bounds(of: .scrollView(axis: .horizontal)) ?? .zero
+                let distance = PopularHeroCarousel.normalizedDistance(
+                    centerX: frame.midX,
+                    viewportCenter: bounds.width / 2,
+                    step: step
+                )
+                let transform = PopularHeroCarousel.transform(distance: distance, reduceMotion: reduceMotion)
+                return content
+                    .scaleEffect(transform.scale)
+                    .rotation3DEffect(
+                        .degrees(transform.angle),
+                        axis: (x: 0, y: 1, z: 0),
+                        perspective: PopularHeroCarousel.perspective
+                    )
+                    .offset(x: transform.xOffset)
+                    .opacity(transform.opacity)
             }
             .contentShape(.interaction, PopularHeroArtwork.outline)
+    }
+
+    private var surface: some View {
+        artwork.renderedArtwork(width: width, height: height)
+            .compositingGroup()
+            .shadow(
+                color: .black.opacity(colorScheme == .dark ? 0.55 : 0.28),
+                radius: 14,
+                y: 10
+            )
+    }
+
+    /// 指南里的经典倒影：垂直翻转副本、向下让出一个间隙，再只在靠近海报的
+    /// 半张里用渐变遮罩淡出；倒影不参与点击和读屏。
+    private var reflection: some View {
+        artwork.renderedArtwork(width: width, height: height)
+            .scaleEffect(y: -1)
+            .mask {
+                LinearGradient(
+                    colors: [.black.opacity(0.35), .clear],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            }
+            .offset(y: height + PopularHeroCarousel.reflectionGap)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

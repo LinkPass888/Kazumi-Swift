@@ -7,94 +7,96 @@ import UIKit
 struct PopularHeroCarouselTests {
     private typealias C = PopularHeroCarousel
 
-    @Test("各图完整等比，18pt 间距与两个邻图的四分之一只扣一次")
+    @Test("真实海报按自身比例定卡宽，滚动步长与吸附索引一致")
     func imageGeometry() {
+        #expect(C.itemSpacing < 0)
+        #expect(C.maxRotation == 52)
+        #expect(C.maxDistance == 1.5)
+        #expect(C.perspective == 0.55)
         let sizes = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
         for viewport: CGFloat in [242, 320, 358, 390, 568, 744] {
             for height: CGFloat in [160, 240, 380] {
                 let w = C.cardWidth(in: viewport, imageSizes: sizes.map { Optional($0) }, availableHeight: height)
-                let window = C.aperture(in: viewport, cardWidth: w)
-                #expect(window <= viewport + 0.001)
-                #expect(abs(window / 2 - w / 2 - 18 - w / 4) < 0.001)
+                #expect(w >= 0)
+                #expect(w <= viewport * 0.72 + 0.001)
+                let step = C.itemStep(cardWidth: w)
+                #expect(step > 0)
+                #expect(step <= w)
                 for size in sizes {
                     let h = C.artworkHeight(imageSize: size, width: w, availableHeight: height)
                     #expect(abs(w * size.height - h * size.width) < 0.001)
                     #expect(h <= height)
                 }
                 for page in 0..<7 {
-                    let stride = w + 18
-                    #expect(C.settledIndex(offsetFromStart: CGFloat(page) * stride, cardWidth: w, count: 7) == page)
+                    let offset = CGFloat(page) * step
+                    #expect(C.settledIndex(offsetFromStart: offset, step: step, count: 7) == page)
                 }
             }
         }
-        #expect(C.cardWidth(in: 20, imageSizes: [], availableHeight: 100) == 0)
-        #expect(C.settledIndex(offsetFromStart: .infinity, cardWidth: 100, count: 5) == nil)
+        #expect(C.cardWidth(in: 0, imageSizes: [], availableHeight: 100) == 0)
+        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5) == nil)
+        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5) == nil)
     }
 
-    @Test("实拍图的亮度随拖动连续变化；减弱动态只移除滚动亮度变化")
-    func brightnessTracksProgress() {
-        let w: CGFloat = 160
-        for i in 0...100 {
-            let t = Double(i) / 100
-            for sign: CGFloat in [-1, 1] {
-                let x = sign * CGFloat(t) * (w + 18)
-                #expect(abs(C.pageOpacity(distance: x, cardWidth: w, reduceMotion: false) - (1 - 0.35 * t)) < 1e-8)
-                #expect(C.pageOpacity(distance: x, cardWidth: w, reduceMotion: true) == 1)
-            }
+    @Test("连续距离驱动倾角、缩放、收拢与透明度；减弱动态时退化为静止")
+    func coverFlowTracksContinuousDistance() {
+        let identity = C.identity
+        for i in 0...150 {
+            let distance = CGFloat(i) / 100
+            let right = C.transform(distance: distance, reduceMotion: false)
+            let left = C.transform(distance: -distance, reduceMotion: false)
+            let scale = 1 - min(1, distance) * C.sideScale
+            let opacity = 1 - Double(min(1, distance / C.maxDistance)) * C.sideOpacity
+
+            #expect(abs(right.angle + Double(min(1, distance)) * C.maxRotation) < 1e-9)
+            #expect(abs(left.angle - Double(min(1, distance)) * C.maxRotation) < 1e-9)
+            #expect(abs(right.scale - scale) < 1e-9)
+            #expect(abs(left.scale - scale) < 1e-9)
+            #expect(abs(right.xOffset + distance * C.sideOffset) < 1e-9)
+            #expect(abs(left.xOffset - distance * C.sideOffset) < 1e-9)
+            #expect(abs(right.opacity - opacity) < 1e-9)
+            #expect(abs(left.opacity - opacity) < 1e-9)
+            #expect(abs(right.angle) <= C.maxRotation)
+            #expect(right.opacity >= 0.55 - 1e-9 && right.opacity <= 1)
+
+            #expect(C.transform(distance: distance, reduceMotion: true) == identity)
+            #expect(C.transform(distance: -distance, reduceMotion: true) == identity)
         }
+
+        let center = C.transform(distance: 0, reduceMotion: false)
+        #expect(center == identity)
+        #expect(abs(C.transform(distance: 1, reduceMotion: false).angle + C.maxRotation) < 1e-9)
+        #expect(abs(C.transform(distance: 1, reduceMotion: false).scale - 0.82) < 1e-9)
+        #expect(abs(C.transform(distance: 1, reduceMotion: false).xOffset + C.sideOffset) < 1e-9)
+        // 超出 ±1.5 步长后角度、缩放和透明度都不再继续变化。
+        #expect(C.transform(distance: 9, reduceMotion: false) == C.transform(
+            distance: C.maxDistance, reduceMotion: false
+        ))
+        #expect(C.transform(distance: -9, reduceMotion: false) == C.transform(
+            distance: -C.maxDistance, reduceMotion: false
+        ))
     }
 
-    @Test("实际视口与遮罩的中线像素：只有三段海报，18pt 留空，渐隐包含在邻图 1/4 内", arguments: [false, true])
-    func compositePixels(reduceMotion: Bool) throws {
-        let original = CGSize(width: 90, height: 160)
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
-        let photo = UIGraphicsImageRenderer(size: original, format: format).image { context in
-            context.cgContext.setFillColor(UIColor.white.cgColor)
-            context.fill(CGRect(origin: .zero, size: original))
-        }
-        for size in [CGSize(width: 320, height: 240), CGSize(width: 744, height: 160)] {
-            let w = C.cardWidth(in: size.width, imageSizes: [original], availableHeight: size.height)
-            let a = C.aperture(in: size.width, cardWidth: w)
-            let h = C.artworkHeight(imageSize: original, width: w, availableHeight: size.height)
-            let art = PopularHeroArtwork(image: photo, size: size)
-            let strip = HStack(spacing: C.imageGap) {
-                ForEach(0..<9, id: \.self) { _ in
-                    PopularHeroArtworkCard(artwork: art, width: w, height: h, viewportWidth: a, reduceMotion: reduceMotion)
-                }
-            }
-            .fixedSize()
-            .modifier(PopularHeroWindow(width: a, height: size.height, cardWidth: w))
-            .frame(width: size.width, height: size.height)
-            .background(.black)
-            let renderer = ImageRenderer(content: strip); renderer.scale = 4
-            let image = try #require(renderer.cgImage)
-            let row = try #require(image.cropping(to: CGRect(x: 0, y: image.height / 2, width: image.width, height: 1)))
-            var bytes = [UInt8](repeating: 0, count: image.width * 4)
-            try bytes.withUnsafeMutableBytes { b in
-                let ctx = try #require(CGContext(data: b.baseAddress, width: row.width, height: 1, bitsPerComponent: 8, bytesPerRow: row.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
-                ctx.draw(row, in: CGRect(x: 0, y: 0, width: row.width, height: 1))
-            }
-            var runs: [Range<Int>] = []
-            var start: Int?
-            for x in 0...row.width {
-                let visible = x < row.width && bytes[4 * x] > 2
-                if visible, start == nil { start = x }
-                if !visible, let s = start { runs.append(s..<x); start = nil }
-            }
-            try #require(runs.count == 3) // 不能把更远的图或槽位底色误算为邻图。
-            let (left, center, right) = (runs[0], runs[1], runs[2])
-            let scale: CGFloat = 4
-            #expect(abs(CGFloat(center.count) / scale - w) <= 1)
-            for side in [left, right] { #expect(abs(CGFloat(side.count) / scale - w / 4) <= 1) }
-            #expect(abs(CGFloat(center.lowerBound - left.upperBound) / scale - 18) <= 1)
-            #expect(abs(CGFloat(right.lowerBound - center.upperBound) / scale - 18) <= 1)
-            #expect(bytes[(center.lowerBound + center.count / 2) * 4] >= 250)
-            func brightness(_ r: Range<Int>, _ fraction: CGFloat) -> UInt8 {
-                bytes[(r.lowerBound + Int(CGFloat(r.count - 1) * fraction)) * 4]
-            }
-            #expect(brightness(left, 0.1) < brightness(left, 0.5) && brightness(left, 0.5) < brightness(left, 0.9))
-            #expect(brightness(right, 0.1) > brightness(right, 0.5) && brightness(right, 0.5) > brightness(right, 0.9))
-        }
+    @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")
+    func depthFollowsContinuousIndex() {
+        let continuous = 2.3
+        let center = C.zIndex(index: 2, continuousIndex: continuous)
+        let right = C.zIndex(index: 3, continuousIndex: continuous)
+        let left = C.zIndex(index: 1, continuousIndex: continuous)
+        #expect(center > right && center > left)
+        #expect(right > left)
+        #expect(C.zIndex(index: 2, continuousIndex: 2) == 0)
+        #expect(C.zIndex(index: 1, continuousIndex: 2) == -1)
+    }
+
+    @Test("封面中心到视口中心的距离按步长归一化并夹在 ±1.5")
+    func normalizedDistanceUsesStepAndClamps() {
+        #expect(C.normalizedDistance(centerX: 200, viewportCenter: 100, step: 100) == 1)
+        #expect(C.normalizedDistance(centerX: 0, viewportCenter: 100, step: 100) == -1)
+        #expect(C.normalizedDistance(centerX: 999, viewportCenter: 100, step: 100) == C.maxDistance)
+        #expect(C.normalizedDistance(centerX: -999, viewportCenter: 100, step: 100) == -C.maxDistance)
+        #expect(C.normalizedDistance(centerX: 200, viewportCenter: 100, step: 0) == 0)
+        #expect(C.normalizedDistance(centerX: .nan, viewportCenter: 100, step: 100) == 0)
     }
 
     @Test("两个克隆缓冲保证首尾两侧番剧相同", arguments: [2, 3, 4, 5])

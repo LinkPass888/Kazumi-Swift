@@ -14,6 +14,8 @@ struct PopularHero: View {
     @ScaledMetric(relativeTo: .footnote) private var metadataSize: CGFloat = 13
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
     @State private var scrollID: PageID? = .original(-1)
+    /// Cover Flow 的浮点索引：只用于卡片外层 zIndex，越靠近中心的卡片越在上层。
+    @State private var continuousIndex: Double = 0
     @State private var settledPage: PageID?
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var isPageVisible = false
@@ -34,7 +36,12 @@ struct PopularHero: View {
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
-        _scrollID = State(initialValue: initial.map { .original($0.id) })
+        let initialPage = initial.map { PageID.original($0.id) }
+        let pages = PopularHeroCarousel.pages(for: items.map(\.id))
+        _scrollID = State(initialValue: initialPage)
+        _continuousIndex = State(initialValue: Double(
+            initialPage.flatMap { page in pages.firstIndex { $0.id == page } } ?? 0
+        ))
     }
 
     var body: some View {
@@ -62,6 +69,7 @@ struct PopularHero: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .clipped()
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -129,7 +137,6 @@ struct PopularHero: View {
                     .accessibilityHidden(true)
                 }
             }
-            .clipped()
             .onChange(of: urls) { _, urls in
                 let active = Set(urls)
                 loadedImages = loadedImages.filter { active.contains($0.key) }
@@ -149,58 +156,70 @@ struct PopularHero: View {
         let cardWidth = PopularHeroCarousel.cardWidth(
             in: size.width, imageSizes: artworks.map(\.image?.size), availableHeight: size.height
         )
-        let aperture = PopularHeroCarousel.aperture(in: size.width, cardWidth: cardWidth)
-        let viewport = CGSize(width: aperture, height: size.height)
-        let inset = max(0, (aperture - cardWidth) / 2)
+        let step = PopularHeroCarousel.itemStep(cardWidth: cardWidth)
+        let horizontalMargin = max(0, (size.width - cardWidth) / 2)
         return ScrollView(.horizontal) {
-            LazyHStack(spacing: PopularHeroCarousel.imageGap) {
-                ForEach(pages) { page in
-                    carouselCard(page, artworks: artworks, cardWidth: cardWidth, viewport: viewport)
+            LazyHStack(spacing: PopularHeroCarousel.itemSpacing) {
+                ForEach(pages.indices, id: \.self) { index in
+                    let page = pages[index]
+                    carouselCard(page, artworks: artworks, cardWidth: cardWidth, step: step,
+                                 availableHeight: size.height)
+                        .zIndex(PopularHeroCarousel.zIndex(index: index, continuousIndex: continuousIndex))
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, inset)
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(readerPoster != nil)
+        .scrollClipDisabled()
+        .contentMargins(.horizontal, horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $scrollID, anchor: .center)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.x + geometry.contentInsets.leading
+        } action: { _, offsetFromStart in
+            continuousIndex = Double(offsetFromStart / step)
+        }
         .onScrollPhaseChange { oldPhase, phase, context in
             scrollPhase = phase
             guard phase == .idle else { return }
             let offset = context.geometry.contentOffset.x + context.geometry.contentInsets.leading
             if let index = PopularHeroCarousel.settledIndex(
-                offsetFromStart: offset, cardWidth: cardWidth, count: pages.count
+                offsetFromStart: offset, step: step, count: pages.count
             ), pages.indices.contains(index) {
                 settledPage = pages[index].id
                 select(pages[index].id)
             }
             if oldPhase != .animating { lastPageChangeAt = Date() }
         }
-        .modifier(PopularHeroWindow(width: aperture, height: size.height, cardWidth: cardWidth))
         .frame(width: size.width, height: size.height)
         .environment(\.layoutDirection, .leftToRight)
     }
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
-                              cardWidth: CGFloat, viewport: CGSize) -> some View {
+                              cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat) -> some View {
         let index = page.posterIndex
         let artworkHeight = PopularHeroCarousel.artworkHeight(
-            imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: viewport.height
+            imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: availableHeight
         )
-        return Button {
-            openDetail(items[index])
-        } label: {
-            PopularHeroArtworkCard(
-                artwork: artworks[index], width: cardWidth, height: artworkHeight,
-                viewportWidth: viewport.width, reduceMotion: reduceMotion
-            )
-        }
-        .buttonStyle(.plain)
+        return PopularHeroArtworkCard(
+            artwork: artworks[index], width: cardWidth, height: artworkHeight,
+            step: step, reduceMotion: reduceMotion
+        )
         .id(page.id)
+        .contentShape(.interaction, PopularHeroArtwork.outline)
+        .onTapGesture {
+            focusAndOpen(page, poster: items[index])
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(items[index].displayName)
         .accessibilityValue(pageDescription(position: index + 1))
         .accessibilityHint("打开详情")
+        .accessibilityAction {
+            guard readerPoster == nil else { return }
+            openDetail(items[index])
+        }
         .accessibilityHidden(scrollID != page.id)
         .accessibilityAdjustableAction { direction in
             guard readerPoster == nil else { return }
@@ -210,7 +229,22 @@ struct PopularHero: View {
             @unknown default: break
             }
         }
-        .frame(width: cardWidth, height: viewport.height)
+        .frame(width: cardWidth, height: artworkHeight)
+    }
+
+    /// 点封面时先以 `.snappy` 把当前页交给 `scrollPosition`，再按原有入口打开详情。
+    private func focusAndOpen(_ page: PageID, poster: PopularPoster) {
+        guard readerPoster == nil else { return }
+        if reduceMotion {
+            scrollID = page
+            select(page)
+        } else {
+            withAnimation(.snappy(duration: 0.35)) {
+                scrollID = page
+                select(page)
+            }
+        }
+        openDetail(poster)
     }
 
     private func coverButton(_ poster: PopularPoster, artwork: PopularHeroArtwork, position: Int) -> some View {
@@ -263,17 +297,23 @@ struct PopularHero: View {
             // 矮窗或极大字号放不下一整行元数据时，优先保住标题按钮。
             heading(poster, lines: 1, metadata: metadata, showsMetadata: false)
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, Self.capsuleVerticalPadding)
+        .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 16)
         .padding(.top, 6)
     }
 
+    private static let capsuleVerticalPadding: CGFloat = 8
+
     /// 布局用两行标题作为标题槽的稳定预算，所以某一条只有一行时封面不会变大，
     /// 换到两行时封面和标题首行也都不动，只把下方的简介空间让出来。
+    /// 同时把玻璃胶囊的上下内边距计入预算，避免标题背景撑出槽位。
     private var headingReserveHeight: CGFloat {
         let titleLine = UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight
         let metadataLine = UIFont.systemFont(ofSize: metadataSize).lineHeight
         let titleLines = dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine
+        return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine + Self.capsuleVerticalPadding * 2
     }
 
     private func heading(_ poster: PopularPoster, lines: Int, metadata: PopularHeroMetadata,
@@ -427,6 +467,8 @@ struct PopularHero: View {
             scrollID = page
             settledPage = page
             select(page)
+            let pages = self.pages
+            continuousIndex = Double(pages.firstIndex { $0.id == page } ?? 0)
         }
     }
 
