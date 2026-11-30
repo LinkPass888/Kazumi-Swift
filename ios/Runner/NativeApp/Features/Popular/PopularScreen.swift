@@ -94,7 +94,7 @@ struct PopularScreen: View {
                 tagMenuItems
             } label: {
                 HStack(spacing: 4) {
-                    Text("热门番组")
+                    Text("推荐")
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                         .layoutPriority(1)
@@ -107,7 +107,7 @@ struct PopularScreen: View {
             .menuOrder(.fixed)
             .menuIndicator(.hidden)
             .tint(.primary)
-            .accessibilityLabel("热门番组")
+            .accessibilityLabel("推荐")
             .accessibilityHint("选标签")
         }
     }

@@ -15,17 +15,17 @@ struct PopularHero: View {
     @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
     @ScaledMetric(relativeTo: .footnote) private var metadataSize: CGFloat = 13
     @ScaledMetric(relativeTo: .subheadline) private var summarySize: CGFloat = 14
-    @State private var scrollID: PageID? = .original(-1)
+    @State private var pageIndex: Int?
+    @State private var currentID: Int?
     /// Cover Flow 的浮点索引：只用于卡片外层 zIndex，越靠近中心的卡片越在上层。
     @State private var continuousIndex: Double = 0
-    /// 系统通过 scrollPosition 确认的实际落点，不等同于「发出去的滚动命令」。
-    @State private var settledPage: PageID?
-    /// 当前卡片中心相对滚动视口中心的实测偏移；吸附、层级、变换和读屏共用它。
+    /// 当前卡片中心相对滚动视口中心的实测偏移；只用于 zIndex 与开发态观测。
     @State private var focusedDistance: CGFloat = 0
+    /// 是否正在手势/动画滚动；参考 main 的成熟分页逻辑。
+    @State private var isScrolling = false
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var isPageVisible = false
     @State private var isCoverVisible = false
-    @State private var scrollPhase: ScrollPhase = .idle
     // 保留本页原有的前台检测，避免切后台后继续轮播。
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
@@ -52,10 +52,9 @@ struct PopularHero: View {
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
-        let initialPage = initial.map { PageID.original($0.id) }
-        let pages = PopularHeroCarousel.pages(for: items.map(\.id))
-        _scrollID = State(initialValue: initialPage)
-        _settledPage = State(initialValue: initialPage)
+        // main 风格：真页从 1 开始（0 是末尾克隆）；onAppear 再正式落位。
+        _currentID = State(initialValue: initial?.id)
+        _pageIndex = State(initialValue: nil)
         _continuousIndex = State(initialValue: 0)
         _focusedDistance = State(initialValue: 0)
     }
@@ -90,22 +89,22 @@ struct PopularHero: View {
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
-        .onChange(of: settledPage) { oldID, newID in
-            guard let newID, items.contains(where: { $0.id == newID.posterID }) else { return }
-            if oldID?.posterID != newID.posterID { lastPageChangeAt = Date() }
-            confirmLanding()
+        .onChange(of: isScrolling) { _, scrolling in
+            guard !scrolling else { return }
+            settleIfOnClone()
         }
-        .onChange(of: focusedDistance) { _, _ in
-            confirmLanding()
+        .onChange(of: pageIndex) { _, newValue in
+            guard let newValue, pages.indices.contains(newValue) else { return }
+            currentID = pages[newValue].posterID
+            selectedID = currentID
+            lastPageChangeAt = Date()
+            recenterIfNeeded(landed: newValue)
         }
         .onChange(of: isHeroActive) { _, active in
             if active { lastPageChangeAt = Date() }
         }
         .onAppear { isPageVisible = true }
-        .onDisappear {
-            isPageVisible = false
-            scrollPhase = .idle
-        }
+        .onDisappear { isPageVisible = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             isAppActive = true
         }
@@ -116,13 +115,12 @@ struct PopularHero: View {
             // 关掉简介后重新开始自动轮播计时；阅读期间 isHeroActive 为 false，任务已取消。
             if old != nil, new == nil { lastPageChangeAt = Date() }
         }
-        .task(id: landing) {
-            guard let landing else { return }
-            // 只在系统已落到克隆页后回跳，不在拖动或减速途中修正位置。
-            await Task.yield()
-            guard !Task.isCancelled, let clone = cloneToSettle,
-                  landing == PopularHeroCarousel.Landing.clone(clone) else { return }
-            landOnOriginal(clone)
+        .task(id: autoAdvanceKey) {
+            await runAutoAdvance()
+        }
+        .onAppear {
+            if pageIndex == nil, !items.isEmpty { pageIndex = firstRealPage }
+            prefetchAhead()
         }
     }
 
@@ -131,8 +129,6 @@ struct PopularHero: View {
     private func cover(size: CGSize) -> some View {
         let posterSize = CGSize(width: posterViewportWidth, height: size.height)
         let pixelSize = KazumiImageLoader.pixelSize(for: posterSize)
-        let prefetch = PrefetchRequest(urls: upcomingURLs, pixelSize: pixelSize)
-        let advance = nextAdvance(pixelSize: pixelSize)
         let keys = items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }
         let urls = Array(Set(keys.filter { !$0.isEmpty })).sorted()
         // 一张图只取一次快照；尺寸计算、画面和所有循环副本都使用同一份图。
@@ -165,13 +161,6 @@ struct PopularHero: View {
                 loadedImages = loadedImages.filter { active.contains($0.key) }
             }
             .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
-            .onChange(of: prefetch, initial: true) { _, request in
-                guard !request.urls.isEmpty else { return }
-                KazumiImageLoader.shared.prefetch(request.urls, pixelSize: request.pixelSize)
-            }
-            .task(id: advance) {
-                if let advance { await autoAdvance(advance) }
-            }
     }
 
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
@@ -190,7 +179,7 @@ struct PopularHero: View {
                                  step: layout.step, availableHeight: size.height,
                                  sideOffset: side)
                         .zIndex(PopularHeroCarousel.zIndex(
-                            index: page.index(in: pages), continuousIndex: continuousIndex
+                            index: page.pageIndex, continuousIndex: continuousIndex
                         ))
                 }
             }
@@ -201,7 +190,7 @@ struct PopularHero: View {
         .scrollClipDisabled(!posterViewportOffsetX.isZero)
         .contentMargins(.horizontal, layout.horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
-        .scrollPosition(id: $scrollID, anchor: .center)
+        .scrollPosition(id: $pageIndex, anchor: .center)
         .onScrollGeometryChange(for: ScrollFocus.self) { geometry in
             ScrollFocus(
                 // 系统算出的可见区原点相对吸附起点的偏移，已含 contentInsets。
@@ -214,15 +203,9 @@ struct PopularHero: View {
             focusedDistance = measured
             continuousIndex = measured
         }
-        .onScrollPhaseChange { oldPhase, phase, context in
-            scrollPhase = phase
-            guard phase == .idle, let page = settledPage,
-                  PopularHeroCarousel.isSettled(focusedDistance: focusedDistance) else { return }
-            #if DEBUG
-            logFocusCoordinates(geometry: context.geometry, pages: pages, step: layout.step)
-            #endif
-            select(page)
-            if oldPhase != .animating { lastPageChangeAt = Date() }
+        .onScrollPhaseChange { _, phase, _ in
+            // main 风格只维护 isScrolling；Cover Flow 距离只用于视觉，不参与落点确认。
+            isScrolling = phase != .idle
         }
         .frame(width: size.width, height: size.height)
         .environment(\.layoutDirection, .leftToRight)
@@ -233,38 +216,6 @@ struct PopularHero: View {
         let step: CGFloat
     }
 
-#if DEBUG
-    /// 开发态一次性观测：只打印，不参与任何判断或状态更新。
-    /// 判断口径：中心卡居中时，`continuousIndex` 应约等于 `settledPage` 的 pages 数组下标，
-    /// 且 `topZ` 的 pageIndex/posterID 正是这张中心卡；若 `continuousIndex` 稳定差一个
-    /// clone 前缀常数（本轮为 2）或 `topZ` 不是中心页，就说明 zIndex 坐标系错位，需据实测修。
-    private func logFocusCoordinates(geometry: ScrollGeometry, pages: [PopularHeroCarousel.Page],
-                                     step: CGFloat) {
-        let settledIndex = settledPage.map { $0.index(in: pages) }
-        let commandIndex = scrollID.map { $0.index(in: pages) }
-        let zByPage = pages.map { page -> (page: PopularHeroCarousel.Page, index: Int, z: Double) in
-            let index = page.index(in: pages)
-            return (page, index, PopularHeroCarousel.zIndex(
-                index: index, continuousIndex: continuousIndex
-            ))
-        }
-        let top = zByPage.max { $0.z < $1.z }
-        let command = scrollID.map { "id=\($0) posterID=\($0.posterID)" } ?? "nil"
-        let settled = settledPage.map { "id=\($0) posterID=\($0.posterID)" } ?? "nil"
-        let topDescription = top.map { "pageIndex=\($0.index) posterID=\($0.page.id.posterID) z=\($0.z)" }
-            ?? "nil"
-        let zList = zByPage.map { "[\($0.index):\($0.z)]" }.joined(separator: " ")
-        print(
-            "🎯[HeroFocus] scrollID{\(command)} settledPage{\(settled)} " +
-            "visibleRect.minX=\(geometry.visibleRect.minX) bounds.minX=\(geometry.bounds.minX) " +
-            "contentOffset.x=\(geometry.contentOffset.x) contentInsets.leading=\(geometry.contentInsets.leading) " +
-            "step=\(step) focusedDistance=\(focusedDistance) continuousIndex=\(continuousIndex) " +
-            "settledPageIndex=\(settledIndex.map(String.init) ?? "nil") " +
-            "scrollIDIndex=\(commandIndex.map(String.init) ?? "nil") " +
-            "topZ{\(topDescription)} zByPage=\(zList)"
-        )
-    }
-#endif
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
                               cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat,
@@ -280,7 +231,7 @@ struct PopularHero: View {
         .id(page.id)
         .contentShape(.interaction, PopularHeroArtwork.outline)
         .onTapGesture {
-            focusAndOpen(page.id, poster: items[index])
+            focusAndOpen(page.pageIndex, poster: items[index])
         }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
@@ -291,7 +242,7 @@ struct PopularHero: View {
             guard readerPoster == nil else { return }
             openDetail(items[index])
         }
-        .accessibilityHidden(settledPage != page.id)
+        .accessibilityHidden(pageIndex != page.pageIndex)
         .accessibilityAdjustableAction { direction in
             guard readerPoster == nil else { return }
             switch direction {
@@ -304,16 +255,12 @@ struct PopularHero: View {
     }
 
     /// 点封面时先以 `.snappy` 把当前页交给 `scrollPosition`，再按原有入口打开详情。
-    private func focusAndOpen(_ page: PageID, poster: PopularPoster) {
+    private func focusAndOpen(_ page: Int, poster: PopularPoster) {
         guard readerPoster == nil else { return }
         if reduceMotion {
-            scrollID = page
-            select(page)
+            pageIndex = page
         } else {
-            withAnimation(.snappy(duration: 0.35)) {
-                scrollID = page
-                select(page)
-            }
+            withAnimation(.snappy(duration: 0.35)) { pageIndex = page }
         }
         openDetail(poster)
     }
@@ -485,82 +432,94 @@ struct PopularHero: View {
         return Text("第 \(position) 张，共 \(items.count) 张")
     }
 
-    // MARK: - 循环分页
-
-    private typealias PageID = PopularHeroCarousel.PageID
+    // MARK: - 循环分页（参考 main 的 Int 分页状态机）
 
     private var pages: [PopularHeroCarousel.Page] {
         PopularHeroCarousel.pages(for: items.map(\.id))
     }
 
-    private var currentIndex: Int {
-        let id = selectedID ?? scrollID?.posterID
-        return items.firstIndex { $0.id == id } ?? 0
-    }
-
-    private func select(_ page: PageID) {
-        guard selectedID != page.posterID, items.contains(where: { $0.id == page.posterID }) else { return }
-        withTransaction(Transaction(animation: nil)) { selectedID = page.posterID }
-    }
+    private var firstRealPage: Int { items.count > 1 ? 1 : 0 }
 
     private var current: PopularPoster? {
-        items.isEmpty ? nil : items[currentIndex]
+        items.first { $0.id == (currentID ?? items.first?.id) }
     }
 
     private func restoreSelection() {
         if let current {
-            let target = PageID.original(current.id)
-            if scrollID != target { jump(to: target) }
+            currentID = current.id
             selectedID = current.id
+            if pageIndex == nil || !pages.indices.contains(pageIndex ?? -1) {
+                pageIndex = firstRealPage
+            }
         } else {
-            scrollID = nil
-            settledPage = nil
+            // 数据刷新后旧 currentID 已失效：回第一张真页，和 main 的 onChange(items.first?.id) 对齐。
+            currentID = items.first?.id
+            selectedID = currentID
+            pageIndex = items.isEmpty ? nil : firstRealPage
         }
     }
 
-
-    /// 回跳状态机：记录「系统确认落到克隆 → 无声换回同一原页 → 下一次自动前进」。
-    /// scrollID 只是命令，必须等 settledPage 回写确认后才能推进。
-    @State private var landing: PopularHeroCarousel.Landing?
-
-    private var cloneToSettle: PageID? {
-        guard scrollPhase == .idle, items.count > 1,
-              let settledPage, settledPage == scrollID, settledPage.isClone,
-              PopularHeroCarousel.isSettled(focusedDistance: focusedDistance) else { return nil }
-        return settledPage
-    }
-
-    /// 自动轮播只从系统确认且已经吸附的原页出发。
-    private var confirmedOriginalPage: PageID? {
-        guard settledPage == scrollID, let settledPage, !settledPage.isClone,
-              PopularHeroCarousel.isSettled(focusedDistance: focusedDistance) else { return nil }
-        return settledPage
-    }
-
-    private func landOnOriginal(_ clone: PageID) {
-        landing = PopularHeroCarousel.Landing.originalPending(.original(clone.posterID))
-        jump(to: .original(clone.posterID))
-    }
-
-    private func confirmLanding() {
-        let next = PopularHeroCarousel.landingTransition(
-            current: landing, settled: settledPage, command: scrollID,
-            focusedDistance: focusedDistance
-        )
-        if next != landing {
-            landing = next
-            lastPageChangeAt = Date()
-        }
-    }
-
-    private func jump(to page: PageID) {
+    private var silentScrollTransaction: Transaction {
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        transaction.scrollPositionUpdatePreservesVelocity = true
-        withTransaction(transaction) {
-            scrollID = page
-            settledPage = page
-            select(page)
+        if #available(iOS 18.0, *) {
+            transaction.scrollPositionUpdatePreservesVelocity = true
+        }
+        return transaction
+    }
+
+    private func realPageIndex(for index: Int) -> Int? {
+        guard items.count > 1 else { return nil }
+        if index == 0 { return items.count }
+        if index == pages.count - 1 { return 1 }
+        return nil
+    }
+
+    private func settleIfOnClone() {
+        guard let index = pageIndex, let real = realPageIndex(for: index) else { return }
+        withTransaction(silentScrollTransaction) { pageIndex = real }
+    }
+
+    private func recenterIfNeeded(landed: Int) {
+        guard items.count > 1 else { return }
+        let target: Int?
+        if landed == 0 {
+            target = items.count
+        } else if landed == pages.count - 1 {
+            target = 1
+        } else {
+            target = nil
+        }
+        guard let target else { return }
+        Task {
+            for _ in 0..<40 {
+                if pageIndex != landed { return }
+                if !isScrolling { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard pageIndex == landed, !isScrolling else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard pageIndex == landed, !isScrolling else { return }
+            withTransaction(silentScrollTransaction) { pageIndex = target }
+        }
+    }
+
+    private func advanceCover() {
+        guard items.count > 1 else { return }
+        let from = pageIndex ?? firstRealPage
+        if let real = realPageIndex(for: from) {
+            withTransaction(silentScrollTransaction) { pageIndex = real }
+            return
+        }
+        let next = from + 1
+        guard pages.indices.contains(next) else { return }
+        withAnimation(.easeInOut(duration: 0.55)) { pageIndex = next }
+    }
+
+    private func jump(to page: Int) {
+        guard pages.indices.contains(page) else { return }
+        withTransaction(silentScrollTransaction) {
+            pageIndex = page
             focusedDistance = 0
             continuousIndex = 0
         }
@@ -568,79 +527,82 @@ struct PopularHero: View {
 
     private func move(by offset: Int) {
         guard items.count > 1, readerPoster == nil else { return }
-        let basePosition = pages.firstIndex(where: { $0.id == settledPage })
-            ?? pages.firstIndex(where: { $0.id == scrollID }) ?? 0
-        let origin = pages[basePosition].id
-        let adjacent = basePosition + offset
+        let base = pageIndex ?? firstRealPage
+        let adjacent = base + offset
         if !reduceMotion, pages.indices.contains(adjacent) {
             // 读屏跨首尾也去相邻的克隆页，不反向扫过所有真页。
-            withAnimation(.easeInOut(duration: 0.25)) { scrollID = pages[adjacent].id }
-        } else if let current = items.firstIndex(where: { $0.id == origin.posterID }) {
-            let target = (current + offset + items.count) % items.count
-            jump(to: .original(items[target].id))
+            withAnimation(.easeInOut(duration: 0.25)) { pageIndex = pages[adjacent].pageIndex }
+        } else {
+            let count = items.count
+            let target = ((base - firstRealPage) + offset + count) % count + firstRealPage
+            jump(to: target)
         }
     }
 
-    // MARK: - 轮播时机与图片预取
+    // MARK: - 自动轮播与图片预取（参考 main）
 
-    private struct AdvanceRequest: Equatable {
-        let page: PageID
-        let url: String
-        let pixelSize: Int
-        let startedAt: Date
+    private var canAutoAdvance: Bool {
+        isHeroActive && !isScrolling
     }
 
-    private var isHeroActive: Bool {
-        isPageVisible && isCoverVisible && isAppActive && !reduceMotion && readerPoster == nil
-            && router.selectedDestination == .popular && router.popularPath.isEmpty
+    private var autoAdvanceKey: String {
+        // isHeroActive 是 dev 对 main 的 isOnScreen/isAppActive 等暂停条件的合并：
+        // 简介阅读、路由、Reduce Motion 变化时也要重启任务，关闭弹窗后才能续播。
+        "\(pageIndex ?? -1)|\(isHeroActive)|\(isScrolling)"
     }
 
-    private struct PrefetchRequest: Equatable {
-        let urls: [String]
-        let pixelSize: Int
+    private var nextPoster: PopularPoster? {
+        let from = pageIndex ?? firstRealPage
+        let next = from + 1
+        guard pages.indices.contains(next) else { return nil }
+        return items[pages[next].posterIndex]
     }
 
-    private func nextAdvance(pixelSize: Int) -> AdvanceRequest? {
-        guard isHeroActive, scrollPhase == .idle, items.count > 1, landing == nil,
-              let confirmedOriginalPage else { return nil }
-        let pages = self.pages
-        guard let position = pages.firstIndex(where: { $0.id == confirmedOriginalPage }),
-              pages.indices.contains(position + 1) else { return nil }
-        let next = pages[position + 1]
-        let url = items[next.posterIndex].imageURL
-        guard !KazumiImageLoader.cacheKey(for: url).isEmpty else { return nil }
-        return AdvanceRequest(page: next.id, url: url, pixelSize: pixelSize, startedAt: lastPageChangeAt)
+    private var isNextCoverReady: Bool {
+        guard let next = nextPoster else { return false }
+        return KazumiImageLoader.shared.cachedImage(
+            for: next.imageURL, pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+        ) != nil
     }
 
-    private var upcomingURLs: [String] {
-        guard items.count > 1, let settledPage else { return [] }
-        let pages = self.pages
-        guard let position = pages.firstIndex(where: { $0.id == settledPage }) else { return [] }
-        return pages.dropFirst(position + 1).prefix(2).map { items[$0.posterIndex].imageURL }
+    private func prefetchNextCover() {
+        guard let next = nextPoster else { return }
+        KazumiImageLoader.shared.prefetch(
+            [next.imageURL],
+            pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+        )
     }
 
-    private func autoAdvance(_ request: AdvanceRequest) async {
-        let remaining = max(0.3, 5 - Date().timeIntervalSince(request.startedAt))
-        do {
-            try await Task.sleep(for: .seconds(remaining))
-            while !Task.isCancelled, nextAdvance(pixelSize: request.pixelSize) == request {
-                // 图没准备好时停在当前帧，绝不自动切出占位图。
-                if KazumiImageLoader.shared.cachedImage(for: request.url, pixelSize: request.pixelSize) != nil {
-                    withAnimation(.easeInOut(duration: 0.55)) { scrollID = request.page }
-                    return
-                }
-                let prefetch = KazumiImageLoader.shared.prefetch([request.url], pixelSize: request.pixelSize)
-                await withTaskCancellationHandler {
-                    await prefetch.value
-                } onCancel: {
-                    prefetch.cancel()
-                }
-                try await Task.sleep(for: .seconds(5))
+    private func prefetchAhead() {
+        guard items.count > 1 else { return }
+        let from = pageIndex ?? firstRealPage
+        var urls: [String] = []
+        for step in 1...2 {
+            let index = from + step
+            guard pages.indices.contains(index) else { continue }
+            urls.append(items[pages[index].posterIndex].imageURL)
+        }
+        guard !urls.isEmpty else { return }
+        KazumiImageLoader.shared.prefetch(
+            urls,
+            pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+        )
+    }
+
+    private func runAutoAdvance() async {
+        while canAutoAdvance, !Task.isCancelled {
+            let remaining = max(0.3, 5 - Date().timeIntervalSince(lastPageChangeAt))
+            try? await Task.sleep(for: .seconds(remaining))
+            if Task.isCancelled || !canAutoAdvance { return }
+            if isNextCoverReady {
+                advanceCover()
+                return
             }
-        } catch {
-            // 不可见、交互或切页会取消这次等待。
+            prefetchNextCover()
+            try? await Task.sleep(for: .seconds(5))
         }
     }
+
 }
 
 /// 简介阅读器：iPhone 紧凑宽度也保持 anchored popover，不降级成底部 sheet。

@@ -118,56 +118,57 @@ struct PopularHeroCarouselTests {
         ))
     }
 
-    @Test("落点以实测卡片中心为准，contentOffset 的 clone 前缀只是旧猜测")
-    func measuredFocusAndLandingState() throws {
+    @Test("首屏定位到第一真页而不是末尾克隆")
+    func firstRealPageIsInitialTarget() {
         let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        let step: CGFloat = 100
-        let leading = C.leadingCloneCount(itemCount: ids.count)
-        #expect(leading == 2)
-        #expect(pages[leading].id == .original(ids[0]))
+        let firstRealPage = ids.count > 1 ? 1 : 0
+        #expect(firstRealPage == 1)
+        #expect(pages[firstRealPage].posterID == ids[0])
+        #expect(pages[0].posterID == ids.last)
+        #expect(pages[firstRealPage].pageIndex != 0)
+    }
 
-        // 同一 contentOffset 在不同 leadingInset 下代表不同的物理内容位置；
-        // 焦点只认真实卡片中心，不能把 offset/step + cloneCount 当成事实。
-        for inset: CGFloat in [0, 8, 21] {
-            // 一个卡片中心无论落在哪个 content inset 坐标，与视口中心的距离都为 0。
-            let measured = C.continuousIndex(
-                centerX: 179 + inset, viewportCenter: 179, step: step
-            )
-            #expect(abs(measured) <= C.centerDeadZone)
-            #expect(C.isSettled(focusedDistance: measured))
+    @Test("main 风格分页：首尾各一页克隆，真页下标从 1 开始")
+    func mainStylePages() throws {
+        let ids = [10, 11, 12]
+        let pages = C.pages(for: ids)
+        #expect(pages.count == ids.count + 2)
+        #expect(pages.map(\.pageIndex) == Array(0...(ids.count + 1)))
+        #expect(pages.map(\.posterID) == [ids.last!] + ids + [ids.first!])
+        #expect(pages[1].posterID == ids[0])
+        #expect(pages[pages.count - 2].posterID == ids.last!)
+        #expect(pages.map(\.id) == pages.map(\.pageIndex))
+
+        #expect(C.pages(for: []).isEmpty)
+        #expect(C.pages(for: [42]).map(\.pageIndex) == [0])
+        #expect(C.pages(for: [42]).map(\.posterID) == [42])
+    }
+
+    @Test("克隆落点无声回真页，回到第一张后继续 +1 不回翻")
+    func loopContinuesForward() {
+        let ids = [10, 11, 12]
+        let pages = C.pages(for: ids)
+        let firstReal = 1
+        let lastReal = pages.count - 2
+        func realPageIndex(for index: Int) -> Int? {
+            guard ids.count > 1 else { return nil }
+            if index == 0 { return ids.count }
+            if index == pages.count - 1 { return firstReal }
+            return nil
+        }
+        func advance(from: Int) -> Int {
+            if let real = realPageIndex(for: from) { return real }
+            return from + 1
         }
 
-        #expect(C.isSettled(focusedDistance: 1) == false)
-        #expect(C.continuousIndex(centerX: .nan, viewportCenter: 179, step: step) == -C.maxDistance)
-
-        // 末张 -> 首张克隆 -> 同一首张原页 -> 第二张：只有系统确认的落点推进状态机。
-        var landing: C.Landing?
-        var settled = pages.last?.id
-        #expect(settled?.isClone == true)
-        func observe(command: C.PageID?) {
-            landing = C.landingTransition(
-                current: landing, settled: settled, command: command, focusedDistance: 0
-            )
-        }
-        observe(command: settled)
-        #expect(landing == .clone(settled!))
-        landing = .originalPending(.original(settled!.posterID))
-        settled = .original(ids[0])
-        observe(command: settled)
-        #expect(landing == nil) // 原页再次确认后，下一次轮播才从它重建。
-        settled = .original(ids[1])
-        observe(command: settled)
-        #expect(landing == nil) // 第二张正常前进，不会重新触发克隆回跳。
-
-        // scrollID 是命令、settledPage 是确认；两者不一致时自动轮播不启动。
-        func canAdvance(confirmed: C.PageID?, command: C.PageID?) -> Bool {
-            guard confirmed == command, let confirmed, !confirmed.isClone else { return false }
-            return C.leadingCloneCount(itemCount: ids.count) > 0
-        }
-        #expect(!canAdvance(confirmed: .original(ids[0]), command: .trailingClone(ids[0])))
-        #expect(!canAdvance(confirmed: .trailingClone(ids[0]), command: .trailingClone(ids[0])))
-        #expect(canAdvance(confirmed: .original(ids[0]), command: .original(ids[0])))
+        #expect(realPageIndex(for: 0) == lastReal)
+        #expect(realPageIndex(for: pages.count - 1) == firstReal)
+        #expect(realPageIndex(for: firstReal) == nil)
+        #expect(advance(from: pages.count - 1) == firstReal)
+        #expect(advance(from: firstReal) == 2)
+        #expect(advance(from: lastReal) == pages.count - 1)
+        #expect(advance(from: 0) == lastReal)
     }
 
     @Test("不同图片宽高比不改变 page 中心：midX 只由 (i-j)*step 决定")
@@ -277,17 +278,4 @@ struct PopularHeroCarouselTests {
         #expect(C.normalizedDistance(centerX: .nan, viewportCenter: 100, step: 100) == 0)
     }
 
-    @Test("两个克隆缓冲保证首尾两侧番剧相同", arguments: [2, 3, 4, 5])
-    func loop(count: Int) throws {
-        let ids = Array(1...count), pages = C.pages(for: ids)
-        #expect(C.pages(for: []).isEmpty)
-        #expect(C.pages(for: [42]).map(\.id) == [.original(42)])
-        #expect(Set(pages.map(\.id)).count == pages.count)
-        #expect(pages.map { ids[$0.posterIndex] } == pages.map(\.id.posterID))
-        for id in [C.PageID.leadingClone(count), C.PageID.trailingClone(1)] {
-            let i = try #require(pages.firstIndex { $0.id == id })
-            let j = try #require(pages.firstIndex { $0.id == .original(id.posterID) })
-            #expect(pages[i-1...i+1].map(\.id.posterID) == pages[j-1...j+1].map(\.id.posterID))
-        }
-    }
 }

@@ -5,7 +5,7 @@ import Foundation
 ///
 /// 这里只放纯计算和单张封面的视觉，滚动容器在 `PopularHero` 里：
 /// 连续距离同时驱动 3D 倾角、缩放、横向收拢和透明度，所以拖动过程中不会
-/// 等到 `scrollID` 变了才跳变。尺寸仍以图片本身的宽高比计算，不裁切海报。
+/// 等到 `pageIndex` 变了才跳变。尺寸仍以图片本身的宽高比计算，不裁切海报。
 enum PopularHeroCarousel {
     /// 两侧邻卡向中心堆叠的负间距。窄屏保留 Cover Flow 观感；宽屏为了让两侧
     /// 邻卡整张可见，使用正间距把卡片完整排在视口里。
@@ -37,13 +37,6 @@ enum PopularHeroCarousel {
     private static let narrowCardFraction: CGFloat = 0.60
     private static let wideCardFraction: CGFloat = 0.72
     private static let placeholderAspect: CGFloat = 2.0 / 3.0
-    /// pages(for:) 的首尾克隆缓冲数量，只有一个原始条目时不加缓冲。
-    static let maximumCloneBuffer = 2
-
-    static func leadingCloneCount(itemCount: Int) -> Int {
-        itemCount > 1 ? maximumCloneBuffer : 0
-    }
-
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
     /// 横屏排版由外层真实布局决定；未指定时才按视口宽度回退，避免拿窄列宽度误判。
@@ -228,60 +221,48 @@ enum PopularHeroCarousel {
         focusedDistance.isFinite && abs(focusedDistance) <= centerDeadZone
     }
 
-    /// 系统确认落点后的状态转换。命令页和确认页一致才算落定；克隆页需要无声回跳，
-    /// 原页回跳确认后清空 pending，下一次自动前进才围绕新原页重建。
-    enum Landing: Equatable {
-        case clone(PageID)
-        case originalPending(PageID)
-    }
-
-    static func landingTransition(current: Landing?, settled: PageID?, command: PageID?,
-                                  focusedDistance: CGFloat) -> Landing? {
-        guard let settled, settled == command,
-              isSettled(focusedDistance: focusedDistance) else { return current }
-        if settled.isClone { return .clone(settled) }
-        if case .originalPending(let original)? = current, settled == original { return nil }
-        return current
-    }
-
     /// 外部层级：越接近当前连续索引，zIndex 越高。`.visualEffect` 内不能调用
     /// `.zIndex`，所以只能由卡片外层根据滚动的浮点索引来排。
     static func zIndex(index: Int, continuousIndex: Double) -> Double {
         -abs(Double(index) - continuousIndex)
     }
 
-    enum PageID: Hashable {
-        case leadingClone(Int), original(Int), trailingClone(Int)
-        var posterID: Int {
-            switch self {
-            case .leadingClone(let id), .original(let id), .trailingClone(let id): id
+    /// main 风格分页：首尾各一页克隆，真页下标从 1 开始。
+    ///
+    /// - `posterID`：实际海报 id。首尾克隆使用 `[ids.last] + ids + [ids.first]`，
+    ///   和真页 `items[pages[i].posterIndex]` 完全对应。
+    /// - `pageIndex`：`pages` 数组下标，也就是 `scrollPosition(id:)` 的稳定 identity。
+    /// - `posterIndex`：相对 `items`（真数据数组）的下标，用 `items[posterIndex]` 取海报。
+    ///
+    /// 空数组返回空，单个元素返回单页；两个真页以上才首尾克隆。
+    static func pages(for ids: [Int]) -> [Page] {
+        guard ids.count > 1 else {
+            return ids.enumerated().map {
+                Page(pageIndex: $0.offset, posterIndex: $0.offset, posterID: $0.element)
             }
         }
-        var isClone: Bool { self != .original(posterID) }
+        var result: [Page] = [
+            Page(pageIndex: 0, posterIndex: ids.count - 1, posterID: ids.last!)
+        ]
+        for (offset, id) in ids.enumerated() {
+            result.append(Page(pageIndex: offset + 1, posterIndex: offset, posterID: id))
+        }
+        result.append(
+            Page(pageIndex: ids.count + 1, posterIndex: 0, posterID: ids.first!)
+        )
+        return result
     }
 
     struct Page: Identifiable, Equatable {
-        let id: PageID
+        /// main 风格：identity 与 scrollPosition 都使用 pages 数组下标。
+        let pageIndex: Int
+        /// `items` 中的下标，克隆首尾用 `items.last` / `items.first`。
         let posterIndex: Int
-
-        /// 同一 `pages` 数组里的真实下标；scrollTarget 的 identity 始终是 `id`。
-        func index(in pages: [Page]) -> Int {
-            pages.firstIndex { $0.id == id } ?? 0
-        }
+        /// 实际海报 id，克隆首尾用 `ids.last` / `ids.first`。
+        let posterID: Int
+        var id: Int { pageIndex }
     }
 
-    static func pages(for ids: [Int]) -> [Page] {
-        let originals = ids.enumerated().map { Page(id: .original($0.element), posterIndex: $0.offset) }
-        guard originals.count > 1 else { return originals }
-        let cloneCount = min(maximumCloneBuffer, originals.count)
-        let leading = originals.suffix(cloneCount).map {
-            Page(id: .leadingClone($0.id.posterID), posterIndex: $0.posterIndex)
-        }
-        let trailing = originals.prefix(cloneCount).map {
-            Page(id: .trailingClone($0.id.posterID), posterIndex: $0.posterIndex)
-        }
-        return leading + originals + trailing
-    }
 }
 
 /// 一张会随滚动连续 3D 倾倒、缩放、淡出的真实海报。

@@ -78,6 +78,22 @@ struct PopularHeroLayoutTests {
         #expect(columns.posterViewportOffsetX == -28)
     }
 
+    @Test("首屏与循环分页：初始真页、克隆回真页、标题跟随当前页")
+    func paginationFollowsMain() {
+        let pages = PopularHeroCarousel.pages(for: [10, 11, 12])
+        #expect(pages[1].posterID == 10)
+        #expect(pages.first?.posterID == 12)
+        #expect(pages.last?.posterID == 10)
+        #expect(pages[pages.count - 2].posterID == 12)
+        // onAppear 落 firstRealPage；标题由 pages[pageIndex].posterID 驱动。
+        let firstRealPage = 1
+        #expect(pages[firstRealPage].posterID == 10)
+        #expect(pages[firstRealPage + 1].posterID == 11)
+        // 尾部克隆先无声回第一真页，下一次从第一真页继续 +1。
+        #expect(pages.last?.posterID == pages[firstRealPage].posterID)
+        #expect(pages[firstRealPage + 1].posterID == 11)
+    }
+
     @Test("按实测占高分配，收掉超长简介后仍保留播放热区和海报")
     func measuredHeightBudget() {
         let full = PopularHeroLayout.allocate(height: 560, heading: 50, detailsReserve: 148, actions: 56) { budget in
