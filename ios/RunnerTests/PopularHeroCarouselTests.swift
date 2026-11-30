@@ -171,6 +171,112 @@ struct PopularHeroCarouselTests {
         #expect(advance(from: 0) == lastReal)
     }
 
+    @Test("停稳后每页中心与视口中心重合：竖屏 358/390、横屏分栏 229",
+          arguments: [CGFloat(358), 390, 229, 744])
+    func settledPagesCentered(viewport: CGFloat) {
+        let sizes: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
+        let mode: C.LayoutMode = viewport == 229 ? .wide : .automatic
+        let layout = C.layout(in: viewport, imageSizes: sizes, availableHeight: 300, mode: mode)
+        // 系统按 viewAligned(center) 停稳：可见区中心落在第 i 页槽中心。
+        // 这里用 ScrollGeometry 的口径反推：可见区中心 = inset + i*step + step/2（槽中心）。
+        for page in 0..<12 {
+            let settledMidX = layout.horizontalMargin + CGFloat(page) * layout.step + layout.step / 2
+            let error = C.centeringErrorX(
+                pageIndex: page, visibleMidX: settledMidX, contentInsetX: layout.horizontalMargin,
+                cardWidth: layout.cardWidth, step: layout.step
+            )
+            #expect(abs(error) < 0.5)
+            // 版式变化后保留旧像素偏移：偏差必须能被测出来，且与偏移量一一对应。
+            for drift: CGFloat in [-37, -0.75, 0.75, 12, 140] {
+                let stale = C.centeringErrorX(
+                    pageIndex: page, visibleMidX: settledMidX + drift, contentInsetX: layout.horizontalMargin,
+                    cardWidth: layout.cardWidth, step: layout.step
+                )
+                #expect(abs(stale + drift) < 1e-9)
+                #expect(abs(stale) > C.recentreTolerance)
+            }
+        }
+    }
+
+    @Test("浮点索引跟随可见区中心：层级用真实几何，不再是常数")
+    func continuousIndexTracksVisibleCenter() {
+        let cardWidth: CGFloat = 214, step: CGFloat = 190, inset: CGFloat = 88
+        for page in 0..<8 {
+            let mid = inset + CGFloat(page) * step + step / 2
+            let index = C.continuousIndex(
+                visibleMidX: mid, contentInsetX: inset, cardWidth: cardWidth, step: step
+            )
+            #expect(abs(index - Double(page)) < 1e-9)
+        }
+        // 半页途中落在两页之间；层级随之连续变化，中心卡始终最上层。
+        let half = C.continuousIndex(
+            visibleMidX: inset + 2.5 * step + step / 2, contentInsetX: inset,
+            cardWidth: cardWidth, step: step
+        )
+        #expect(abs(half - 2.5) < 1e-9)
+        #expect(C.zIndex(index: 2, continuousIndex: half) == C.zIndex(index: 3, continuousIndex: half))
+        #expect(C.zIndex(index: 2, continuousIndex: half) > C.zIndex(index: 1, continuousIndex: half))
+        // 负步长或非有限值不产生 NaN。
+        for bad: CGFloat in [0, -1, .nan, .infinity] {
+            let index = C.continuousIndex(
+                visibleMidX: 500, contentInsetX: inset, cardWidth: cardWidth, step: bad
+            )
+            #expect(index.isFinite)
+        }
+    }
+
+    @Test("转屏后按 currentID 反查的页下标仍指向同一张海报")
+    func realPageSurvivesLayoutChange() {
+        let ids = [10, 11, 12, 13]
+        let pages = C.pages(for: ids)
+        // 竖屏停在第 3 张（真页下标 3）。横屏分栏版式不参与 pages，下标与海报的对应不变。
+        let portrait = C.realPage(of: 12, in: ids)
+        #expect(portrait == 3)
+        #expect(pages[portrait!].posterID == 12)
+        let landscape = C.layout(in: 229, imageSizes: [CGSize(width: 90, height: 160)],
+                                 availableHeight: 300, mode: .wide)
+        let narrow = C.layout(in: 390, imageSizes: [CGSize(width: 90, height: 160)], availableHeight: 300)
+        #expect(landscape.step != narrow.step) // 步长确实变了，旧偏移不再居中。
+        #expect(pages[C.realPage(of: 12, in: ids)!].posterID == 12)
+        // 克隆页上的海报回到它的真页，不会落到另一张同海报的克隆上。
+        #expect(C.realPage(of: pages.last!.posterID, in: ids) == 1)
+        #expect(C.realPage(of: pages[0].posterID, in: ids) == 4)
+        #expect(C.realPage(of: 99, in: ids) == nil)
+        #expect(pages[2].realPage(in: ids) == 2)
+        #expect(C.pages(for: [42]).first?.realPage(in: [42]) == 0)
+
+        // 转屏会重建 PopularHero，只有外层持有的 selectedID 留下来：首帧必须落回
+        // 转屏前那张的真页，不能先显示末尾克隆（封面最后一张、标题第一张）。
+        for watched in ids {
+            let page = C.initialPage(selectedID: watched, in: ids)
+            #expect(page == C.realPage(of: watched, in: ids))
+            #expect(pages[page ?? -1].posterID == watched)
+            // 版式不参与 pages，横屏分栏 229 宽时下标与海报的对应完全不变。
+            #expect(pages[page ?? -1].pageIndex == page)
+        }
+        #expect(C.initialPage(selectedID: 10, in: ids) == 1) // 冷启动/第一张
+        #expect(C.initialPage(selectedID: nil, in: ids) == 1)
+        #expect(C.initialPage(selectedID: 99, in: ids) == 1) // 已下线的选中项回第一张
+        #expect(C.initialPage(selectedID: 42, in: [42]) == 0)
+        #expect(C.initialPage(selectedID: 42, in: []) == nil)
+    }
+
+    @Test("倒影空间刚好接住可见底边：竖屏与横屏分栏都不留截断边", arguments: [CGFloat(300), 234])
+    func reflectionSpaceCoversVisibleBottom(slotHeight: CGFloat) {
+        for artwork: CGFloat in [0, 40, 86, 120, slotHeight - 12] {
+            let space = C.reflectionSpace(artworkHeight: artwork, slotHeight: slotHeight)
+            // 卡片在槽内垂直居中；倒影可见底边相对槽顶 = 上余量 + h + gap + h/2。
+            let cardTop = (slotHeight - artwork) / 2
+            let visibleBottom = cardTop + artwork + C.reflectionGap + artwork * C.reflectionFraction
+            #expect(space >= visibleBottom - slotHeight - 1e-9) // 底边在裁剪范围内。
+            #expect(space <= max(0, visibleBottom - slotHeight) + 1e-9) // 也不多留。
+        }
+        // Reduce Motion 不画倒影，不留空间；非有限高度同样为 0。
+        #expect(C.reflectionSpace(artworkHeight: 288, slotHeight: 300, showsReflection: false) == 0)
+        #expect(C.reflectionSpace(artworkHeight: 288, slotHeight: 300) == 146) // 8 + 144 - 6
+        #expect(C.reflectionSpace(artworkHeight: 40, slotHeight: 300) == 0) // 矮卡整段在槽内
+        #expect(C.reflectionSpace(artworkHeight: .nan, slotHeight: 300) == 0)
+    }
     @Test("不同图片宽高比不改变 page 中心：midX 只由 (i-j)*step 决定")
     func pageCentersIgnoreArtworkAspect() {
         let aspectSets: [[CGSize?]] = [

@@ -99,6 +99,10 @@ enum PopularHeroCarousel {
         let horizontalMargin: CGFloat
         let isWide: Bool
 
+        /// 每页吸附槽的宽度：等于一个步长，海报在槽内居中。
+        /// `scrollTargetLayout` 对槽对齐而不是对海报本身，吸附中心就与海报宽高比无关。
+        var slotWidth: CGFloat { step }
+
         /// 邻卡中心与视口中心的距离。
         var neighborCenterDistance: CGFloat { step }
 
@@ -130,11 +134,13 @@ enum PopularHeroCarousel {
         let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes,
                                        availableHeight: availableHeight, mode: mode)
         let spacing = Self.spacing(in: viewport, mode: mode)
+        let step = itemStep(cardWidth: cardWidth, spacing: spacing)
         return Layout(
             cardWidth: cardWidth,
             spacing: spacing,
-            step: itemStep(cardWidth: cardWidth, spacing: spacing),
-            horizontalMargin: max(0, (viewport - cardWidth) / 2),
+            step: step,
+            // 槽宽 = step；首尾页的槽中心也要能落在视口中心，所以边距按槽算。
+            horizontalMargin: max(0, (viewport - step) / 2),
             isWide: wide
         )
     }
@@ -209,11 +215,14 @@ enum PopularHeroCarousel {
         )
     }
 
-    /// 滚动过程中，视觉变换和层级只需要「当前可见卡片中心距离视口中心几个步长」。
-    /// 该距离来自每张卡自己的 geometry（与 visualEffect 完全一致），不是从
-    /// contentOffset 加 clone 前缀猜出来的 pages 下标。
-    static func continuousIndex(centerX: CGFloat, viewportCenter: CGFloat, step: CGFloat) -> Double {
-        normalizedDistance(centerX: centerX, viewportCenter: viewportCenter, step: step)
+    /// 滚动过程中的浮点索引：可见区中心正对着第几页的吸附槽。
+    /// 只驱动卡片层级，与 visualEffect 一样都按各自的真实几何算，不从 pages 下标猜。
+    static func continuousIndex(visibleMidX: CGFloat, contentInsetX: CGFloat,
+                                cardWidth: CGFloat, step: CGFloat) -> Double {
+        guard step.isFinite, step > 0, visibleMidX.isFinite else { return 0 }
+        // 吸附槽宽 = step，槽中心在 inset + i*step + step/2；海报在槽内居中。
+        let index = (visibleMidX - contentInsetX - step / 2) / step
+        return index.isFinite ? index : 0
     }
 
     /// 落定判断不靠步长反推索引：只有 visibleRect 与当前吸附卡片中心重合才算到位。
@@ -261,6 +270,57 @@ enum PopularHeroCarousel {
         /// 实际海报 id，克隆首尾用 `ids.last` / `ids.first`。
         let posterID: Int
         var id: Int { pageIndex }
+
+        /// 这张海报在 `ids` 里的真页下标（与版式无关）；不在列表中返回 nil。
+        func realPage(in ids: [Int]) -> Int? {
+            PopularHeroCarousel.realPage(of: posterID, in: ids)
+        }
+    }
+
+    /// 真页下标只由海报顺序决定，转屏或换版式后仍然指向同一张。
+    static func realPage(of posterID: Int, in ids: [Int]) -> Int? {
+        guard let offset = ids.firstIndex(of: posterID) else { return nil }
+        return ids.count > 1 ? offset + 1 : offset
+    }
+
+    /// 视图首次出现时落在哪一页：外层选中的海报（转屏前正在看的那张）的真页；
+    /// 没有选中项（冷启动）就是第一张真页。两个分支都不会落在末尾克隆上。
+    static func initialPage(selectedID: Int?, in ids: [Int]) -> Int? {
+        guard !ids.isEmpty else { return nil }
+        // 选中的海报已不在列表里时，回到第一张。
+        let posterID = selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? ids[0]
+        return realPage(of: posterID, in: ids)
+    }
+
+    /// 停稳后当前页中心相对滚动视口中心的偏差（pt）。
+    ///
+    /// `visibleMidX` 是 `ScrollGeometry.visibleRect.midX`，与 `contentInsetX`
+    /// （`contentInsets.leading`）同在内容坐标系。吸附槽宽 = step，海报在槽内居中，
+    /// 所以第 `pageIndex` 页被系统对齐后，可见区中心应对准
+    /// `inset + pageIndex * step + step / 2`（槽中心，不是海报中心）。
+    /// 版式或安全区变化后 ScrollView 保留旧像素偏移，这个差值就是错位量。
+    static func centeringErrorX(pageIndex: Int, visibleMidX: CGFloat, contentInsetX: CGFloat,
+                               cardWidth: CGFloat, step: CGFloat) -> CGFloat {
+        guard step.isFinite, step > 0 else { return 0 }
+        let error = contentInsetX + CGFloat(pageIndex) * step + step / 2 - visibleMidX
+        return error.isFinite ? error : 0
+    }
+
+    /// 偏差超过它才重新落位；亚像素误差交给系统吸附，不反复纠正。
+    static let recentreTolerance: CGFloat = 0.5
+
+    /// 倒影只保留翻转副本靠海报的一半，其余完全透明。
+    static let reflectionFraction: CGFloat = 0.5
+
+    /// 海报槽下方要留给倒影的高度：倒影从卡片底部让出间隙后向下淡出，
+    /// 卡片在槽内垂直居中，所以先用掉槽内余量，超出的部分才需要额外空间。
+    /// 返回 0 表示倒影整段都在槽内。
+    static func reflectionSpace(artworkHeight: CGFloat, slotHeight: CGFloat,
+                                 showsReflection: Bool = true) -> CGFloat {
+        guard showsReflection, artworkHeight.isFinite, artworkHeight >= 0 else { return 0 }
+        let belowCard = PopularHeroCarousel.reflectionGap + artworkHeight * reflectionFraction
+        let slack = max(0, slotHeight - artworkHeight) / 2
+        return max(0, belowCard - slack)
     }
 
 }
@@ -280,7 +340,7 @@ struct PopularHeroArtworkCard: View {
         surface
             .overlay(alignment: .bottom) {
                 if !reduceMotion {
-                    reflection
+                    PopularHeroReflection(artwork: artwork, width: width, height: height)
                 }
             }
             .frame(width: width, height: height)
@@ -311,10 +371,21 @@ struct PopularHeroArtworkCard: View {
     private var surface: some View {
         artwork.renderedArtwork(width: width, height: height)
     }
+}
 
-    /// 指南里的经典倒影：垂直翻转副本、向下让出一个间隙，再只在靠近海报的
-    /// 半张里用渐变遮罩淡出；倒影不参与点击和读屏。
-    private var reflection: some View {
+/// 指南里的经典倒影：垂直翻转副本、向下让出一个间隙，再只在靠近海报的
+/// 半张里用渐变遮罩淡出；倒影不参与点击和读屏。
+/// 占高是 `height + reflectionGap + height * reflectionFraction`，之后完全透明，
+/// 布局按这个高度留空间，不会出现被裁出的截断边。
+struct PopularHeroReflection: View {
+    let artwork: PopularHeroArtwork
+    let width: CGFloat
+    let height: CGFloat
+
+    /// 相对卡片顶部的可见底边。
+    var bottom: CGFloat { height + PopularHeroCarousel.reflectionGap + height * PopularHeroCarousel.reflectionFraction }
+
+    var body: some View {
         artwork.renderedArtwork(width: width, height: height)
             .scaleEffect(y: -1)
             .mask {

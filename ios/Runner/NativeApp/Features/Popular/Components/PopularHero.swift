@@ -19,8 +19,6 @@ struct PopularHero: View {
     @State private var currentID: Int?
     /// Cover Flow 的浮点索引：只用于卡片外层 zIndex，越靠近中心的卡片越在上层。
     @State private var continuousIndex: Double = 0
-    /// 当前卡片中心相对滚动视口中心的实测偏移；只用于 zIndex 与开发态观测。
-    @State private var focusedDistance: CGFloat = 0
     /// 是否正在手势/动画滚动；参考 main 的成熟分页逻辑。
     @State private var isScrolling = false
     @State private var loadedImages: [String: UIImage] = [:]
@@ -52,11 +50,14 @@ struct PopularHero: View {
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
-        // main 风格：真页从 1 开始（0 是末尾克隆）；onAppear 再正式落位。
+        // main 风格：真页从 1 开始（0 是末尾克隆）。
+        // 竖屏与横屏分栏在不同分支里，转屏会重建这个视图；`selectedID` 由外层持有，
+        // 首帧就落回同一张海报，不会先显示末尾克隆再滚走。
         _currentID = State(initialValue: initial?.id)
-        _pageIndex = State(initialValue: nil)
+        _pageIndex = State(initialValue: PopularHeroCarousel.initialPage(
+            selectedID: initial?.id, in: items.map(\.id)
+        ))
         _continuousIndex = State(initialValue: 0)
-        _focusedDistance = State(initialValue: 0)
     }
 
     var body: some View {
@@ -70,12 +71,12 @@ struct PopularHero: View {
                     cover(size: artwork.size)
                         .offset(x: posterViewportOffsetX)
                 }
-                // 只裁标题/简介，海报 ScrollView 自己用 scrollClipDisabled 放到真实边缘。
+                // 标题不能裁：横屏紧凑档海报低，倒影会画进标题槽上半部，
+                // 裁掉就会出现一条硬切边。倒影在海报层、标题在其上，不会遮住文字。
                 ZStack {
                     if let current { heading(current) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .clipped()
                 ZStack {
                     if let current { details(current, tier: tier) }
                 }
@@ -89,6 +90,11 @@ struct PopularHero: View {
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
+        // 转屏/分屏切换时版式变了（吸附单元、间距、海报宽都变），items 没变，
+        // 上面的 onChange 不会触发；这里按 currentID 把封面重新落到同一张，
+        // 保证封面与标题/简介/播放始终是同一番。
+        .onChange(of: coverFlowMode) { _, _ in restoreSelection() }
+        .onChange(of: size) { _, _ in restoreSelection() }
         .onChange(of: isScrolling) { _, scrolling in
             guard !scrolling else { return }
             settleIfOnClone()
@@ -172,12 +178,23 @@ struct PopularHero: View {
         )
         // 横屏分栏里向中心收拢会让相邻封面互相压住正文；竖屏仍保留贴边观感。
         let side = layout.isWide ? PopularHeroCarousel.wideSideOffset : 0
+        // 倒影画在卡片下方，要进裁剪范围；左右仍按视口裁，横屏分栏不会压到货架。
+        let reflectionSpace = artworks.map {
+            PopularHeroCarousel.reflectionSpace(
+                artworkHeight: PopularHeroCarousel.artworkHeight(
+                    imageSize: $0.image?.size, width: layout.cardWidth, availableHeight: size.height
+                ),
+                slotHeight: size.height, showsReflection: !reduceMotion
+            )
+        }.max() ?? 0
         return ScrollView(.horizontal) {
-            LazyHStack(spacing: layout.spacing) {
+            // 每页一个固定宽度的槽（= 一个步长），海报在槽内居中。
+            // scrollTargetLayout 对槽对齐，吸附中心与海报宽高比、负间距都无关，每页都精确居中。
+            LazyHStack(spacing: 0) {
                 ForEach(pages) { page in
                     carouselCard(page, artworks: artworks, cardWidth: layout.cardWidth,
                                  step: layout.step, availableHeight: size.height,
-                                 sideOffset: side)
+                                 sideOffset: side, slotWidth: layout.slotWidth)
                         .zIndex(PopularHeroCarousel.zIndex(
                             index: page.pageIndex, continuousIndex: continuousIndex
                         ))
@@ -187,39 +204,64 @@ struct PopularHero: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(readerPoster != nil)
-        .scrollClipDisabled(!posterViewportOffsetX.isZero)
+        // 倒影画在卡片下方，要进裁剪范围；左右仍按视口裁，横屏分栏不会压到货架。
+        .scrollClipDisabled()
         .contentMargins(.horizontal, layout.horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $pageIndex, anchor: .center)
+        // 吸附和点击区域只有海报槽那么高；下面再接一段只用来显示倒影。
+        .frame(
+            width: size.width,
+            height: size.height + (reflectionSpace.isFinite ? max(0, reflectionSpace) : 0),
+            alignment: .top
+        )
+        .clipped()
         .onScrollGeometryChange(for: ScrollFocus.self) { geometry in
             ScrollFocus(
-                // 系统算出的可见区原点相对吸附起点的偏移，已含 contentInsets。
-                visibleOffsetX: geometry.visibleRect.minX - geometry.bounds.minX,
+                visibleMidX: geometry.visibleRect.midX,
+                contentInsetX: geometry.contentInsets.leading,
+                cardWidth: layout.cardWidth,
                 step: layout.step
             )
         } action: { _, focus in
-            // 卡片序列以 bounds.minX 为起点，visibleRect.minX 是系统真正看见的位置。
-            let measured = focus.visibleOffsetX / focus.step
-            focusedDistance = measured
-            continuousIndex = measured
+            // 可见区中心正对第几页，只驱动卡片层级；标题仍只跟 pageIndex 走。
+            continuousIndex = PopularHeroCarousel.continuousIndex(
+                visibleMidX: focus.visibleMidX, contentInsetX: focus.contentInsetX,
+                cardWidth: focus.cardWidth, step: focus.step
+            )
+            // 转屏/安全区变化后 ScrollView 留下的旧像素偏移在这里无声纠正。
+            recentreIfNeeded(focus: focus)
         }
         .onScrollPhaseChange { _, phase, _ in
             // main 风格只维护 isScrolling；Cover Flow 距离只用于视觉，不参与落点确认。
             isScrolling = phase != .idle
         }
-        .frame(width: size.width, height: size.height)
         .environment(\.layoutDirection, .leftToRight)
     }
 
+    /// 版式变化后 ScrollView 保留的是旧像素偏移。停稳且当前页偏离视口中心超过容差时，
+    /// 无声落回当前页；`scrollPosition(id:)` 对相同 id 不会重滚，所以先清空下一轮再落回。
+    private func recentreIfNeeded(focus: ScrollFocus) {
+        guard let page = pageIndex, !isScrolling, readerPoster == nil else { return }
+        let error = PopularHeroCarousel.centeringErrorX(
+            pageIndex: page, visibleMidX: focus.visibleMidX, contentInsetX: focus.contentInsetX,
+            cardWidth: focus.cardWidth, step: focus.step
+        )
+        guard abs(error) > PopularHeroCarousel.recentreTolerance else { return }
+        landSilently(on: page)
+    }
+
     private struct ScrollFocus: Equatable {
-        let visibleOffsetX: CGFloat
+        let visibleMidX: CGFloat
+        let contentInsetX: CGFloat
+        let cardWidth: CGFloat
         let step: CGFloat
     }
 
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
                               cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat,
-                              sideOffset: CGFloat) -> some View {
+                              sideOffset: CGFloat, slotWidth: CGFloat) -> some View {
         let index = page.posterIndex
         let artworkHeight = PopularHeroCarousel.artworkHeight(
             imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: availableHeight
@@ -251,7 +293,9 @@ struct PopularHero: View {
             @unknown default: break
             }
         }
-        .frame(width: cardWidth, height: artworkHeight)
+        // 吸附槽：固定宽度 = step，高度 = 海报槽，海报在槽内居中。
+        // 点击区只在海报本身（contentShape 已限定），槽的空白处不响应。
+        .frame(width: slotWidth, height: artworkHeight)
     }
 
     /// 点封面时先以 `.snappy` 把当前页交给 `scrollPosition`，再按原有入口打开详情。
@@ -448,14 +492,29 @@ struct PopularHero: View {
         if let current {
             currentID = current.id
             selectedID = current.id
-            if pageIndex == nil || !pages.indices.contains(pageIndex ?? -1) {
-                pageIndex = firstRealPage
+            // 封面与标题/简介/播放始终是同一张：版式或数据变化后按 currentID 反查页下标。
+            let page = PopularHeroCarousel.realPage(of: current.id, in: items.map(\.id))
+            if page != pageIndex || !pages.indices.contains(pageIndex ?? -1) {
+                landSilently(on: page)
             }
         } else {
             // 数据刷新后旧 currentID 已失效：回第一张真页，和 main 的 onChange(items.first?.id) 对齐。
             currentID = items.first?.id
             selectedID = currentID
             pageIndex = items.isEmpty ? nil : firstRealPage
+        }
+    }
+
+    /// 无声落到指定页。`scrollPosition(id:)` 对相同的 id 不会重新滚动，
+    /// 所以已在该页的 id 上时先清空、下一轮再落回；期间偏移不变，不会看到跳动。
+    private func landSilently(on page: Int?) {
+        guard let page, pages.indices.contains(page) else {
+            withTransaction(silentScrollTransaction) { pageIndex = nil }
+            return
+        }
+        withTransaction(silentScrollTransaction) { pageIndex = nil }
+        Task { @MainActor in
+            withTransaction(silentScrollTransaction) { pageIndex = page }
         }
     }
 
@@ -520,8 +579,7 @@ struct PopularHero: View {
         guard pages.indices.contains(page) else { return }
         withTransaction(silentScrollTransaction) {
             pageIndex = page
-            focusedDistance = 0
-            continuousIndex = 0
+            continuousIndex = Double(page)
         }
     }
 
