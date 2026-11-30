@@ -178,15 +178,6 @@ struct PopularHero: View {
         )
         // 横屏分栏里向中心收拢会让相邻封面互相压住正文；竖屏仍保留贴边观感。
         let side = layout.isWide ? PopularHeroCarousel.wideSideOffset : 0
-        // 倒影画在卡片下方，要进裁剪范围；左右仍按视口裁，横屏分栏不会压到货架。
-        let reflectionSpace = artworks.map {
-            PopularHeroCarousel.reflectionSpace(
-                artworkHeight: PopularHeroCarousel.artworkHeight(
-                    imageSize: $0.image?.size, width: layout.cardWidth, availableHeight: size.height
-                ),
-                slotHeight: size.height, showsReflection: !reduceMotion
-            )
-        }.max() ?? 0
         return ScrollView(.horizontal) {
             // 每页一个固定宽度的槽（= 一个步长），海报在槽内居中。
             // scrollTargetLayout 对槽对齐，吸附中心与海报宽高比、负间距都无关，每页都精确居中。
@@ -209,13 +200,9 @@ struct PopularHero: View {
         .contentMargins(.horizontal, layout.horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $pageIndex, anchor: .center)
-        // 吸附和点击区域只有海报槽那么高；下面再接一段只用来显示倒影。
-        .frame(
-            width: size.width,
-            height: size.height + (reflectionSpace.isFinite ? max(0, reflectionSpace) : 0),
-            alignment: .top
-        )
-        .clipped()
+        // 不裁切：倒影要能自由溢出海报槽，竖屏一直画到开始观看按钮上方，
+        // 横屏也不会在标题处被截断。左右由 scrollClipDisabled 交给屏幕边缘。
+        .frame(width: size.width, height: size.height)
         .onScrollGeometryChange(for: ScrollFocus.self) { geometry in
             ScrollFocus(
                 visibleMidX: geometry.visibleRect.midX,
