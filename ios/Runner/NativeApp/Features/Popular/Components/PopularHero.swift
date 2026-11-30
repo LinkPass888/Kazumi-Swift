@@ -120,8 +120,9 @@ struct PopularHero: View {
             guard let landing else { return }
             // 只在系统已落到克隆页后回跳，不在拖动或减速途中修正位置。
             await Task.yield()
-            guard !Task.isCancelled, landing == cloneToSettle.map(PopularHeroCarousel.Landing.clone) else { return }
-            landOnOriginal(landing)
+            guard !Task.isCancelled, let clone = cloneToSettle,
+                  landing == PopularHeroCarousel.Landing.clone(clone) else { return }
+            landOnOriginal(clone)
         }
     }
 
@@ -569,6 +570,7 @@ struct PopularHero: View {
         guard items.count > 1, readerPoster == nil else { return }
         let basePosition = pages.firstIndex(where: { $0.id == settledPage })
             ?? pages.firstIndex(where: { $0.id == scrollID }) ?? 0
+        let origin = pages[basePosition].id
         let adjacent = basePosition + offset
         if !reduceMotion, pages.indices.contains(adjacent) {
             // 读屏跨首尾也去相邻的克隆页，不反向扫过所有真页。
