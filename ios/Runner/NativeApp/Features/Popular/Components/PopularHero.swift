@@ -200,7 +200,7 @@ struct PopularHero: View {
         Button {
             openDetail(poster)
         } label: {
-            artwork.fittedArtwork
+            artwork.fittedArtwork()
                 .accessibilityHidden(true)
                 .contentShape(.interaction, PopularHeroArtwork.outline)
         }
