@@ -108,7 +108,7 @@ struct PopularScreen: View {
 
     @ViewBuilder private var tagMenuItems: some View {
         // 规格中的 hot 即既有的 trending 完整榜单；与首排「更多」用同一路由。
-        Button("推荐") { router.push(.popularList(.trending)) }
+        Button("热门番组") { router.push(.popularList(.trending)) }
         let isTraditional = PopularCopy.usesTraditionalChinese(locale)
         ForEach(Self.tags.indices, id: \.self) { index in
             let tag = Self.tags[index]
