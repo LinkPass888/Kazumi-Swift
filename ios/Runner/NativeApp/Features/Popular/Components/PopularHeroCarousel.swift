@@ -18,6 +18,10 @@ enum PopularHeroCarousel {
     static let maxDistance: CGFloat = 1.5
     /// 最远端再降低 45% 的不透明度，且随拖动连续变化。
     static let sideOpacity: Double = 0.45
+    /// 吸附后的中心卡即使有亚像素/步长误差也必须完全平放。
+    static let centerDeadZone: CGFloat = 0.08
+    /// 离开死区后在这段距离内平滑拉到原来的连续曲线。
+    static let centerBlendWidth: CGFloat = 0.25
     static let perspective: CGFloat = 0.55
     static let reflectionGap: CGFloat = 8
     private static let maxWidthFraction: CGFloat = 0.72
@@ -78,16 +82,29 @@ enum PopularHeroCarousel {
 
     /// 指南的连续 3D 变换。`distance` 已经按步长归一化并夹在 ±1.5；
     /// 旋转/缩放在 ±1 个步长处封顶（倾角最多 52°），横向收拢与淡出继续到 ±1.5。
+    ///
+    /// 居中死区内四项全部是 identity：吸附后中心卡不会因为负间距、contentMargins
+    /// 或不同图片宽度造成的小数残差而倾斜。超过死区后在 blend 宽度内用 smoothstep
+    /// 连续接入原曲线，边界值和斜率都连续，不会硬切。
     static func transform(distance: CGFloat, reduceMotion: Bool) -> CoverTransform {
         guard !reduceMotion, distance.isFinite else { return identity }
         let clamped = min(maxDistance, max(-maxDistance, distance))
+        let amount = min(1, max(0, (abs(clamped) - centerDeadZone) / centerBlendWidth))
+        guard amount > 0 else { return identity }
+        let weight = amount * amount * (3 - 2 * amount)
         let turning = min(1, max(-1, clamped))
         let fade = min(1, abs(clamped) / maxDistance)
-        return CoverTransform(
+        let raw = CoverTransform(
             angle: -Double(turning) * maxRotation,
             scale: 1 - min(1, abs(clamped)) * sideScale,
             xOffset: -clamped * sideOffset,
             opacity: 1 - Double(fade) * sideOpacity
+        )
+        return CoverTransform(
+            angle: raw.angle * weight,
+            scale: 1 - (1 - raw.scale) * weight,
+            xOffset: raw.xOffset * weight,
+            opacity: 1 - (1 - raw.opacity) * weight
         )
     }
 
@@ -136,7 +153,6 @@ struct PopularHeroArtworkCard: View {
     let height: CGFloat
     let step: CGFloat
     let reduceMotion: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         surface
@@ -170,12 +186,6 @@ struct PopularHeroArtworkCard: View {
 
     private var surface: some View {
         artwork.renderedArtwork(width: width, height: height)
-            .compositingGroup()
-            .shadow(
-                color: .black.opacity(colorScheme == .dark ? 0.55 : 0.28),
-                radius: 14,
-                y: 10
-            )
     }
 
     /// 指南里的经典倒影：垂直翻转副本、向下让出一个间隙，再只在靠近海报的

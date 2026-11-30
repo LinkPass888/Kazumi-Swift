@@ -297,23 +297,17 @@ struct PopularHero: View {
             // 矮窗或极大字号放不下一整行元数据时，优先保住标题按钮。
             heading(poster, lines: 1, metadata: metadata, showsMetadata: false)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, Self.capsuleVerticalPadding)
-        .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 16)
         .padding(.top, 6)
     }
 
-    private static let capsuleVerticalPadding: CGFloat = 8
-
     /// 布局用两行标题作为标题槽的稳定预算，所以某一条只有一行时封面不会变大，
     /// 换到两行时封面和标题首行也都不动，只把下方的简介空间让出来。
-    /// 同时把玻璃胶囊的上下内边距计入预算，避免标题背景撑出槽位。
     private var headingReserveHeight: CGFloat {
         let titleLine = UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight
         let metadataLine = UIFont.systemFont(ofSize: metadataSize).lineHeight
         let titleLines = dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine + Self.capsuleVerticalPadding * 2
+        return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine
     }
 
     private func heading(_ poster: PopularPoster, lines: Int, metadata: PopularHeroMetadata,
@@ -403,7 +397,7 @@ struct PopularHero: View {
             .truncationMode(.tail)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
     }
 

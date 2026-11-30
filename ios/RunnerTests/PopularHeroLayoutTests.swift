@@ -45,8 +45,10 @@ struct PopularHeroLayoutTests {
         }
         #expect(full.details == 148)
         #expect(full.artwork == 306)
+        #expect(full.details == 560 - full.artwork - full.heading - full.actions)
         let smaller = PopularHeroLayout.allocate(height: 560, heading: 50, detailsReserve: 60, actions: 56) { _ in 60 }
         #expect(smaller.artwork == 380) // 394pt 的余量受全档统一的海报上限约束。
+        #expect(smaller.details == 74)
         let accessible = PopularHeroLayout.allocate(height: 222, heading: 140, actions: 56) { budget in
             #expect(budget == 0)
             return 0
@@ -82,8 +84,12 @@ struct PopularHeroLayoutTests {
         }
         #expect(one.artwork + one.heading == 383)
         #expect(two.artwork + two.heading == 405)
+        // 多行简介时详情吃满封面/标题之后到播放区之前的整条可用带。
         #expect(one.details == 73 && two.details == 51)
-        #expect(layout(50, 0).details == 0)
+        #expect(one.artwork + one.heading + one.details + one.actions == 500)
+        #expect(two.artwork + two.heading + two.details + two.actions == 500)
+        // 空简介由详情视图自己不画内容，布局仍给它可用槽，但屏幕上不会留灰块。
+        #expect(layout(50, 0).details == 73)
         for h: CGFloat in [399, 559] {
             func art(_ h: CGFloat) -> CGFloat {
                 PopularHeroLayout.allocate(height: h, heading: 72, headingReserve: 72,
@@ -94,13 +100,13 @@ struct PopularHeroLayoutTests {
         }
     }
 
-    @Test("封面和标题从顶边锚定，播放区贴底，简介只占中间剩余高度")
+    @Test("封面和标题从顶边锚定，播放区贴底，简介填满到播放区且无空隙")
     func anchorsCoverTitleAndPlayback() throws {
         let size = CGSize(width: 320, height: 488)
         let layout = PopularHeroLayout(size: size, headingReserve: 80, detailsReserve: 100) {
             Color(red: 1, green: 0, blue: 0)
             Color(red: 0, green: 0, blue: 1).frame(height: 80)
-            Color(red: 0, green: 1, blue: 0).frame(height: 100)
+            Color(red: 0, green: 1, blue: 0)
             Color(red: 1, green: 1, blue: 0).frame(height: 44)
         }
         let render = try snapshot(layout.frame(width: size.width, height: size.height))
@@ -112,8 +118,9 @@ struct PopularHeroLayoutTests {
         #expect(art.first == 0)
         #expect(heading.first == (art.last ?? 0) + 1)
         #expect(details.first == (heading.last ?? 0) + 1)
+        #expect(details.count == 100)
+        #expect(actions.first == (details.last ?? 0) + 1)
         #expect(actions.last == render.height - 1)
-        #expect(details.count <= 100)
     }
 
     @Test("大字号与短高度降级后仍保留标题和播放区，不给核心操作留下裁切")

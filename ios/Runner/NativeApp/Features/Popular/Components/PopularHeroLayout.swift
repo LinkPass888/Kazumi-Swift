@@ -42,7 +42,8 @@ struct PopularHeroLayout: Layout {
     }
 
     static func allocate(height: CGFloat, heading: CGFloat, headingReserve: CGFloat? = nil,
-                         detailsReserve: CGFloat = 0, actions: CGFloat, details: (CGFloat) -> CGFloat) -> Heights {
+                         detailsReserve: CGFloat = 0, actions: CGFloat,
+                         details: (CGFloat) -> CGFloat = { $0 }) -> Heights {
         let usableHeight = max(0, height)
         let minimumArtwork = min(44, usableHeight * 0.2, max(min(1, usableHeight), usableHeight - actions))
         let actionHeight = min(max(0, actions), usableHeight - minimumArtwork)
@@ -59,7 +60,9 @@ struct PopularHeroLayout: Layout {
         // 实际标题可以占用标题预算内的空间；必须超出时先压标题槽，播放区不动。
         let headingHeight = min(max(0, heading), max(0, remaining - artwork))
         let detailsAvailable = max(0, remaining - artwork - headingHeight)
-        let detailsHeight = min(detailsAvailable, details(detailsAvailable))
+        // 让出整个可用带：ViewThatFits 会按更宽的槽选更多行，简介自然填满到播放区，
+        // 空简介时详情视图本身为零高，不会在这里造出灰色占位块。
+        let detailsHeight = detailsAvailable
         return Heights(artwork: artwork, heading: headingHeight, details: detailsHeight,
                        actions: actionHeight)
     }

@@ -12,6 +12,8 @@ struct PopularHeroCarouselTests {
         #expect(C.itemSpacing < 0)
         #expect(C.maxRotation == 52)
         #expect(C.maxDistance == 1.5)
+        #expect(C.centerDeadZone == 0.08)
+        #expect(C.centerBlendWidth == 0.25)
         #expect(C.perspective == 0.55)
         let sizes = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
         for viewport: CGFloat in [242, 320, 358, 390, 568, 744] {
@@ -38,33 +40,67 @@ struct PopularHeroCarouselTests {
         #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5) == nil)
     }
 
-    @Test("连续距离驱动倾角、缩放、收拢与透明度；减弱动态时退化为静止")
+    @Test("居中死区内完全平放，越过阈值连续平滑接入 Cover Flow")
     func coverFlowTracksContinuousDistance() {
         let identity = C.identity
+        for distance in [CGFloat(0), 0.001, -0.001, C.centerDeadZone / 2, -C.centerDeadZone / 2,
+                         C.centerDeadZone, -C.centerDeadZone] {
+            #expect(C.transform(distance: distance, reduceMotion: false) == identity)
+        }
+
+        func rawTransform(_ distance: CGFloat) -> C.CoverTransform {
+            let clamped = min(C.maxDistance, max(-C.maxDistance, distance))
+            let turning = min(1, max(-1, clamped))
+            let fade = min(1, abs(clamped) / C.maxDistance)
+            return C.CoverTransform(
+                angle: -Double(turning) * C.maxRotation,
+                scale: 1 - min(1, abs(clamped)) * C.sideScale,
+                xOffset: -clamped * C.sideOffset,
+                opacity: 1 - Double(fade) * C.sideOpacity
+            )
+        }
+
+        func assertMatches(_ distance: CGFloat) {
+            let actual = C.transform(distance: distance, reduceMotion: false)
+            let raw = rawTransform(distance)
+            let amount = min(1, max(0, (abs(distance) - C.centerDeadZone) / C.centerBlendWidth))
+            let weight = amount * amount * (3 - 2 * amount)
+            #expect(abs(actual.angle - raw.angle * weight) < 1e-9)
+            #expect(abs(actual.scale - (1 - (1 - raw.scale) * weight)) < 1e-9)
+            #expect(abs(actual.xOffset - raw.xOffset * weight) < 1e-9)
+            #expect(abs(actual.opacity - (1 - (1 - raw.opacity) * weight)) < 1e-9)
+        }
+
         for i in 0...150 {
             let distance = CGFloat(i) / 100
-            let right = C.transform(distance: distance, reduceMotion: false)
-            let left = C.transform(distance: -distance, reduceMotion: false)
-            let scale = 1 - min(1, distance) * C.sideScale
-            let opacity = 1 - Double(min(1, distance / C.maxDistance)) * C.sideOpacity
+            assertMatches(distance)
+            assertMatches(-distance)
 
-            #expect(abs(right.angle + Double(min(1, distance)) * C.maxRotation) < 1e-9)
-            #expect(abs(left.angle - Double(min(1, distance)) * C.maxRotation) < 1e-9)
-            #expect(abs(right.scale - scale) < 1e-9)
-            #expect(abs(left.scale - scale) < 1e-9)
-            #expect(abs(right.xOffset + distance * C.sideOffset) < 1e-9)
-            #expect(abs(left.xOffset - distance * C.sideOffset) < 1e-9)
-            #expect(abs(right.opacity - opacity) < 1e-9)
-            #expect(abs(left.opacity - opacity) < 1e-9)
-            #expect(abs(right.angle) <= C.maxRotation)
-            #expect(right.opacity >= 0.55 - 1e-9 && right.opacity <= 1)
-
+            #expect(abs(C.transform(distance: distance, reduceMotion: false).angle) <= C.maxRotation)
+            #expect(C.transform(distance: distance, reduceMotion: false).opacity >= 0.55 - 1e-9)
+            #expect(C.transform(distance: distance, reduceMotion: false).opacity <= 1)
             #expect(C.transform(distance: distance, reduceMotion: true) == identity)
             #expect(C.transform(distance: -distance, reduceMotion: true) == identity)
         }
 
-        let center = C.transform(distance: 0, reduceMotion: false)
-        #expect(center == identity)
+        // smoothstep 在阈值和 blend 终点都是零斜率接入，边界没有跳变。
+        for side: CGFloat in [-1, 1] {
+            for boundary in [C.centerDeadZone, C.centerDeadZone + C.centerBlendWidth] {
+                let before = C.transform(distance: side * (boundary - 0.0001), reduceMotion: false)
+                let at = C.transform(distance: side * boundary, reduceMotion: false)
+                let after = C.transform(distance: side * (boundary + 0.0001), reduceMotion: false)
+                #expect(abs(at.angle - before.angle) < 0.006)
+                #expect(abs(after.angle - at.angle) < 0.006)
+                #expect(abs(at.scale - before.scale) < 1e-5)
+                #expect(abs(after.scale - at.scale) < 1e-5)
+                #expect(abs(at.xOffset - before.xOffset) < 0.002)
+                #expect(abs(after.xOffset - at.xOffset) < 0.002)
+                #expect(abs(at.opacity - before.opacity) < 1e-5)
+                #expect(abs(after.opacity - at.opacity) < 1e-5)
+            }
+        }
+
+        // 完全离开 blend 区后回到指南原来的连续曲线。
         #expect(abs(C.transform(distance: 1, reduceMotion: false).angle + C.maxRotation) < 1e-9)
         #expect(abs(C.transform(distance: 1, reduceMotion: false).scale - 0.82) < 1e-9)
         #expect(abs(C.transform(distance: 1, reduceMotion: false).xOffset + C.sideOffset) < 1e-9)
