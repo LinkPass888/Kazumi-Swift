@@ -40,12 +40,12 @@ struct PopularHeroLayoutTests {
 
     @Test("按实测占高分配，收掉超长简介后仍保留播放热区和海报")
     func measuredHeightBudget() {
-        let full = PopularHeroLayout.allocate(height: 560, heading: 50, actions: 56) { budget in
+        let full = PopularHeroLayout.allocate(height: 560, heading: 50, detailsReserve: 148, actions: 56) { budget in
             min(148, budget)
         }
         #expect(full.details == 148)
         #expect(full.artwork == 306)
-        let smaller = PopularHeroLayout.allocate(height: 560, heading: 50, actions: 56) { _ in 60 }
+        let smaller = PopularHeroLayout.allocate(height: 560, heading: 50, detailsReserve: 60, actions: 56) { _ in 60 }
         #expect(smaller.artwork == 380) // 394pt 的余量受全档统一的海报上限约束。
         let accessible = PopularHeroLayout.allocate(height: 222, heading: 140, actions: 56) { budget in
             #expect(budget == 0)
@@ -69,9 +69,56 @@ struct PopularHeroLayoutTests {
         #expect(artworkHeight(at: 560) == 380)
     }
 
-    @Test("实际动态字体排版给播放留位；字号增大时海报用剩余高度")
-    func dynamicTypeAndPlaybackFootprint() throws {
-        let size = CGSize(width: 300, height: 240)
+    @Test("单行变双行题名时封面不缩，增加的一行只吃掉简介预算")
+    func titleGrowthOnlyConsumesSummary() {
+        func layout(_ heading: CGFloat, _ fullSummary: CGFloat) -> PopularHeroLayout.Heights {
+            PopularHeroLayout.allocate(height: 500, heading: heading, headingReserve: 72,
+                                       detailsReserve: 51, actions: 44) { min(fullSummary, $0) }
+        }
+        let one = layout(50, 400), two = layout(72, 400)
+        for test in [one, two, layout(50, 0), layout(50, 17), layout(72, 51)] {
+            #expect(test.artwork == 333)
+            #expect(test.actions == 44)
+        }
+        #expect(one.artwork + one.heading == 383)
+        #expect(two.artwork + two.heading == 405)
+        #expect(one.details == 73 && two.details == 51)
+        #expect(layout(50, 0).details == 0)
+        for h: CGFloat in [399, 559] {
+            func art(_ h: CGFloat) -> CGFloat {
+                PopularHeroLayout.allocate(height: h, heading: 72, headingReserve: 72,
+                    detailsReserve: PopularHeroLayout.summaryReserve(height: h, lineHeight: 18),
+                    actions: 44) { $0 }.artwork
+            }
+            #expect(art(h + 1) >= art(h))
+        }
+    }
+
+    @Test("封面和标题从顶边锚定，播放区贴底，简介只占中间剩余高度")
+    func anchorsCoverTitleAndPlayback() throws {
+        let size = CGSize(width: 320, height: 488)
+        let layout = PopularHeroLayout(size: size, headingReserve: 80, detailsReserve: 100) {
+            Color(red: 1, green: 0, blue: 0)
+            Color(red: 0, green: 0, blue: 1).frame(height: 80)
+            Color(red: 0, green: 1, blue: 0).frame(height: 100)
+            Color(red: 1, green: 1, blue: 0).frame(height: 44)
+        }
+        let render = try snapshot(layout.frame(width: size.width, height: size.height))
+        let art = try rows(in: render, x: 2, matching: .red)
+        let heading = try rows(in: render, x: 2, matching: .blue)
+        let details = try rows(in: render, x: 2, matching: .green)
+        let actions = try rows(in: render, x: 2, matching: .yellow)
+
+        #expect(art.first == 0)
+        #expect(heading.first == (art.last ?? 0) + 1)
+        #expect(details.first == (heading.last ?? 0) + 1)
+        #expect(actions.last == render.height - 1)
+        #expect(details.count <= 100)
+    }
+
+    @Test("大字号与短高度降级后仍保留标题和播放区，不给核心操作留下裁切")
+    func dynamicTypeAndShortHeightKeepCoreActions() throws {
+        let size = CGSize(width: 320, height: 240)
         func layout(_ type: DynamicTypeSize) -> some View {
             PopularHeroLayout(size: size) {
                 Color(red: 1, green: 0, blue: 0)
@@ -92,7 +139,6 @@ struct PopularHeroLayoutTests {
         let accessibleArt = try rows(in: accessible, x: 2, matching: .red)
         #expect(accessibleArt.count > 0)
         #expect(accessibleArt.count < normalArt.count)
-        // 在按钮自身内容外采样它的占用行，检查它位于海报下方且没有被推出卡片。
         for image in [normal, accessible] {
             let art = try rows(in: image, x: 2, matching: .red)
             let actions = try rows(in: image, x: 2, matching: .blue)
@@ -142,7 +188,7 @@ struct PopularHeroLayoutTests {
         }
     }
 
-    @Test("真实轮播的超宽海报在卡片两侧保留原图边缘像素")
+    @Test("真实轮播的超宽海报在卡片两侧保留原图边缘像素，槽位内没有灰底")
     func wideArtworkReachesBothCardEdges() throws {
         let size = CGSize(width: 320, height: 488)
         let original = CGSize(width: 640, height: 80)
@@ -170,7 +216,7 @@ struct PopularHeroLayoutTests {
             #expect(try pixel(render, x: 1, y: y).matches(.magenta))
             #expect(try pixel(render, x: render.width - 2, y: y).matches(.magenta))
         }
-        // 不止照片的圆角，整张 Hero 本来也没有盖住页底。
+        // 图外的轮播卡片区域保持透明，不再有灰色整卡。
         #expect(try pixel(render, x: 48, y: 2).matches(.magenta))
     }
 
@@ -291,6 +337,19 @@ struct PopularHeroLayoutTests {
             let centerOfArtwork = try pixel(render, x: 179, y: 160)
             #expect(centerOfArtwork.matches(.red) == (artwork != nil))
         }
+    }
+
+    @Test("简介阅读使用完整去空白文本，空简介不提供入口")
+    func summaryReaderUsesCompleteText() {
+        var poster = Self.poster
+        let full = "第一段完整简介，包含标点。\n第二段继续，不能只给界面上的截断行。\n第三段仍然可读。"
+        poster.summary = " \n\(full)\n\t "
+        #expect(PopularHeroSummaryCopy.readableText(for: poster) == full)
+        #expect(PopularHeroSummaryCopy.readableText(for: poster)?.contains("第二段") == true)
+        poster.summary = " \n\t "
+        #expect(PopularHeroSummaryCopy.readableText(for: poster) == nil)
+        poster.summary = ""
+        #expect(PopularHeroSummaryCopy.readableText(for: poster) == nil)
     }
 
     private static let poster = PopularPoster(

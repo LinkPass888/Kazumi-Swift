@@ -22,6 +22,8 @@ struct PopularHero: View {
     // 保留本页原有的前台检测，避免切后台后继续轮播。
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
+    /// 阅读简介时冻结当前条目；关闭后从新的时间点恢复轮播。
+    @State private var readerPoster: PopularPoster?
 
     /// 测试注入同步图片用；生产视图不传，仍走 KazumiImageLoader。
     private let initialImage: UIImage?
@@ -38,7 +40,10 @@ struct PopularHero: View {
     var body: some View {
         GeometryReader { card in
             let tier = PopularHeroTier(height: card.size.height)
-            PopularHeroLayout(size: card.size) {
+            PopularHeroLayout(size: card.size, headingReserve: headingReserveHeight,
+                              detailsReserve: PopularHeroLayout.summaryReserve(
+                                height: card.size.height, lineHeight: UIFont.systemFont(ofSize: summarySize).lineHeight
+                              )) {
                 GeometryReader { artwork in
                     cover(size: artwork.size)
                 }
@@ -77,6 +82,10 @@ struct PopularHero: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             isAppActive = false
+        }
+        .onChange(of: readerPoster) { old, new in
+            // 关掉简介后重新开始自动轮播计时；阅读期间 isHeroActive 为 false，任务已取消。
+            if old != nil, new == nil { lastPageChangeAt = Date() }
         }
         .task(id: cloneToSettle) {
             guard let clone = cloneToSettle else { return }
@@ -137,19 +146,23 @@ struct PopularHero: View {
 
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
         let pages = self.pages
-        let cardWidth = PopularHeroCarousel.cardWidth(in: size.width)
-        let cardSize = CGSize(width: cardWidth, height: size.height)
+        let cardWidth = PopularHeroCarousel.cardWidth(
+            in: size.width, imageSizes: artworks.map(\.image?.size), availableHeight: size.height
+        )
+        let aperture = PopularHeroCarousel.aperture(in: size.width, cardWidth: cardWidth)
+        let viewport = CGSize(width: aperture, height: size.height)
+        let inset = max(0, (aperture - cardWidth) / 2)
         return ScrollView(.horizontal) {
-            LazyHStack(spacing: PopularHeroCarousel.spacing) {
+            LazyHStack(spacing: PopularHeroCarousel.imageGap) {
                 ForEach(pages) { page in
-                    carouselCard(page, artworks: artworks, cardSize: cardSize)
+                    carouselCard(page, artworks: artworks, cardWidth: cardWidth, viewport: viewport)
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, PopularHeroCarousel.inset)
+            .padding(.horizontal, inset)
         }
-        .frame(width: size.width, height: size.height)
         .scrollIndicators(.hidden)
+        .scrollDisabled(readerPoster != nil)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $scrollID, anchor: .center)
         .onScrollPhaseChange { oldPhase, phase, context in
@@ -157,28 +170,31 @@ struct PopularHero: View {
             guard phase == .idle else { return }
             let offset = context.geometry.contentOffset.x + context.geometry.contentInsets.leading
             if let index = PopularHeroCarousel.settledIndex(
-                offsetFromStart: offset, viewportWidth: size.width, count: pages.count
+                offsetFromStart: offset, cardWidth: cardWidth, count: pages.count
             ), pages.indices.contains(index) {
                 settledPage = pages[index].id
                 select(pages[index].id)
             }
             if oldPhase != .animating { lastPageChangeAt = Date() }
         }
+        .modifier(PopularHeroWindow(width: aperture, height: size.height, cardWidth: cardWidth))
+        .frame(width: size.width, height: size.height)
         .environment(\.layoutDirection, .leftToRight)
     }
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
-                              cardSize: CGSize) -> some View {
+                              cardWidth: CGFloat, viewport: CGSize) -> some View {
         let index = page.posterIndex
+        let artworkHeight = PopularHeroCarousel.artworkHeight(
+            imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: viewport.height
+        )
         return Button {
             openDetail(items[index])
         } label: {
             PopularHeroArtworkCard(
-                artwork: artworks[index], cardWidth: cardSize.width, reduceMotion: reduceMotion
+                artwork: artworks[index], width: cardWidth, height: artworkHeight,
+                viewportWidth: viewport.width, reduceMotion: reduceMotion
             )
-            .opacity(PopularHeroCarousel.cardOpacity(
-                isCentered: scrollID == page.id, reduceMotion: reduceMotion
-            ))
         }
         .buttonStyle(.plain)
         .id(page.id)
@@ -187,13 +203,14 @@ struct PopularHero: View {
         .accessibilityHint("打开详情")
         .accessibilityHidden(scrollID != page.id)
         .accessibilityAdjustableAction { direction in
+            guard readerPoster == nil else { return }
             switch direction {
             case .increment: move(by: 1)
             case .decrement: move(by: -1)
             @unknown default: break
             }
         }
-        .frame(width: cardSize.width, height: cardSize.height)
+        .frame(width: cardWidth, height: viewport.height)
     }
 
     private func coverButton(_ poster: PopularPoster, artwork: PopularHeroArtwork, position: Int) -> some View {
@@ -250,6 +267,15 @@ struct PopularHero: View {
         .padding(.top, 6)
     }
 
+    /// 布局用两行标题作为标题槽的稳定预算，所以某一条只有一行时封面不会变大，
+    /// 换到两行时封面和标题首行也都不动，只把下方的简介空间让出来。
+    private var headingReserveHeight: CGFloat {
+        let titleLine = UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight
+        let metadataLine = UIFont.systemFont(ofSize: metadataSize).lineHeight
+        let titleLines = dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine
+    }
+
     private func heading(_ poster: PopularPoster, lines: Int, metadata: PopularHeroMetadata,
                          showsMetadata: Bool = true) -> some View {
         VStack(spacing: 4) {
@@ -282,24 +308,52 @@ struct PopularHero: View {
 
     @ViewBuilder
     private func details(_ poster: PopularPoster, tier: PopularHeroTier) -> some View {
-        let summary = poster.heroSummary
-        if tier != .compact, !summary.isEmpty {
-            ViewThatFits(in: .vertical) {
-                switch tier {
-                case .compact:
-                    EmptyView()
-                case .regular:
-                    detailText(summary, lines: 3)
-                    detailText(summary, lines: 1)
-                case .expanded:
-                    detailText(summary, lines: nil)
-                    detailText(summary, lines: 6)
-                    detailText(summary, lines: 2)
+        if tier != .compact, let summary = PopularHeroSummaryCopy.readableText(for: poster) {
+            Button {
+                beginReading(poster)
+            } label: {
+                ViewThatFits(in: .vertical) {
+                    switch tier {
+                    case .compact:
+                        EmptyView()
+                    case .regular:
+                        detailText(summary, lines: 3)
+                        detailText(summary, lines: 1)
+                    case .expanded:
+                        detailText(summary, lines: nil)
+                        detailText(summary, lines: 6)
+                        detailText(summary, lines: 2)
+                    }
+                    Color.clear.frame(height: 0)
                 }
-                Color.clear.frame(height: 0)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(summary))
+            .accessibilityHint("阅读简介")
+            .popover(
+                isPresented: summaryReaderPresented,
+                attachmentAnchor: .rect(.bounds),
+                arrowEdge: .top
+            ) {
+                if let readerPoster {
+                    PopularHeroSummaryReader(poster: readerPoster, width: min(300, max(1, size.width - 32)))
+                }
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    private func beginReading(_ poster: PopularPoster) {
+        guard PopularHeroSummaryCopy.readableText(for: poster) != nil else { return }
+        lastPageChangeAt = Date()
+        readerPoster = poster
+    }
+
+    private var summaryReaderPresented: Binding<Bool> {
+        Binding(
+            get: { readerPoster != nil },
+            set: { if !$0 { readerPoster = nil } }
+        )
     }
 
     private func detailText(_ summary: String, lines: Int?) -> some View {
@@ -377,7 +431,7 @@ struct PopularHero: View {
     }
 
     private func move(by offset: Int) {
-        guard items.count > 1 else { return }
+        guard items.count > 1, readerPoster == nil else { return }
         let origin = scrollID ?? .original(items[currentIndex].id)
         let pages = self.pages
         guard let index = pages.firstIndex(where: { $0.id == origin }) else { return }
@@ -401,7 +455,7 @@ struct PopularHero: View {
     }
 
     private var isHeroActive: Bool {
-        isPageVisible && isCoverVisible && isAppActive && !reduceMotion
+        isPageVisible && isCoverVisible && isAppActive && !reduceMotion && readerPoster == nil
             && router.selectedDestination == .popular && router.popularPath.isEmpty
     }
 
@@ -453,6 +507,54 @@ struct PopularHero: View {
     }
 }
 
+/// 简介阅读器：iPhone 紧凑宽度也保持 anchored popover，不降级成底部 sheet。
+/// 内容来自焦点区已经补全的详情简介，长文在 popover 内滚动，不展示截断副本。
+private struct PopularHeroSummaryReader: View {
+    let poster: PopularPoster
+    let width: CGFloat
+    @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .callout) private var textSize: CGFloat = 16
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(poster.displayName)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text("简介")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
+
+            ScrollView {
+                Text(PopularHeroSummaryCopy.readableText(for: poster) ?? "")
+                    .font(.system(size: textSize))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .scrollIndicators(.visible)
+            .frame(maxHeight: 340)
+        }
+        .padding(18)
+        .frame(width: width)
+        .presentationCompactAdaptation(.popover)
+    }
+}
+
 /// 同一原始宽高比适用于缓存图、网络图和离线渲染测试。
 struct PopularHeroArtwork: View {
     let image: UIImage?
@@ -472,20 +574,36 @@ struct PopularHeroArtwork: View {
             imageSize: image?.size,
             in: CGSize(width: cardWidth ?? size.width, height: size.height)
         )
-        return Group {
+        return renderedArtwork(width: fit.width, height: fit.height)
+    }
+
+    /// 轮播用的固定显示框：同一屏里所有图共用宽高，图片按自身比例缩放后正好铺满，
+    /// 缺图时占位也只占这张海报的框，不会画出一整张灰色卡片。
+    func renderedArtwork(width: CGFloat, height: CGFloat) -> some View {
+        Group {
             if let image, image.size.width > 0, image.size.height > 0 {
                 Image(uiImage: image).resizable()
             } else {
                 PopularCoverPlaceholder(isLoading: isLoading)
             }
         }
-        .frame(width: fit.width, height: fit.height)
+        .frame(width: width, height: height)
         .clipShape(Self.outline)
     }
 }
 
-private extension PopularPoster {
+extension PopularPoster {
     var heroSummary: String { summary.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+/// 简介入口与阅读器共用的文本判定：只有真正有内容的完整简介才可读。
+/// 趋势行原本没有简介，`PopularController.enrichHero` 已用详情接口补全；
+/// 这里不再自行截断，也不在空文本时弹阅读器。
+enum PopularHeroSummaryCopy {
+    static func readableText(for poster: PopularPoster) -> String? {
+        let text = poster.heroSummary
+        return text.isEmpty ? nil : text
+    }
 }
 
 /// 仅焦点区用评分优先的顺序；货架和榜单继续使用 PopularPoster.metaLine。
