@@ -153,11 +153,12 @@ struct PopularHero: View {
 
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
         let pages = self.pages
-        let cardWidth = PopularHeroCarousel.cardWidth(
+        let layout = PopularHeroCarousel.layout(
             in: size.width, imageSizes: artworks.map(\.image?.size), availableHeight: size.height
         )
-        let step = PopularHeroCarousel.itemStep(cardWidth: cardWidth)
-        let horizontalMargin = max(0, (size.width - cardWidth) / 2)
+        let cardWidth = layout.cardWidth
+        let step = layout.step
+        let horizontalMargin = layout.horizontalMargin
         return ScrollView(.horizontal) {
             LazyHStack(spacing: PopularHeroCarousel.itemSpacing) {
                 ForEach(pages.indices, id: \.self) { index in
@@ -176,14 +177,14 @@ struct PopularHero: View {
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $scrollID, anchor: .center)
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentOffset.x + geometry.contentInsets.leading
-        } action: { _, offsetFromStart in
-            continuousIndex = Double(offsetFromStart / step)
+            geometry.contentOffset.x
+        } action: { _, contentOffsetX in
+            continuousIndex = PopularHeroCarousel.continuousIndex(contentOffsetX: contentOffsetX, step: step)
         }
         .onScrollPhaseChange { oldPhase, phase, context in
             scrollPhase = phase
             guard phase == .idle else { return }
-            let offset = context.geometry.contentOffset.x + context.geometry.contentInsets.leading
+            let offset = context.geometry.contentOffset.x
             if let index = PopularHeroCarousel.settledIndex(
                 offsetFromStart: offset, step: step, count: pages.count
             ), pages.indices.contains(index) {

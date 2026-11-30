@@ -18,12 +18,14 @@ struct PopularHeroCarouselTests {
         let sizes = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
         for viewport: CGFloat in [242, 320, 358, 390, 568, 744] {
             for height: CGFloat in [160, 240, 380] {
-                let w = C.cardWidth(in: viewport, imageSizes: sizes.map { Optional($0) }, availableHeight: height)
+                let layout = C.layout(in: viewport, imageSizes: sizes.map { Optional($0) }, availableHeight: height)
+                let w = layout.cardWidth
                 #expect(w >= 0)
                 #expect(w <= viewport * 0.72 + 0.001)
-                let step = C.itemStep(cardWidth: w)
+                let step = layout.step
                 #expect(step > 0)
                 #expect(step <= w)
+                #expect(abs(layout.horizontalMargin - (viewport - w) / 2) < 0.001)
                 for size in sizes {
                     let h = C.artworkHeight(imageSize: size, width: w, availableHeight: height)
                     #expect(abs(w * size.height - h * size.width) < 0.001)
@@ -111,6 +113,52 @@ struct PopularHeroCarouselTests {
         #expect(C.transform(distance: -9, reduceMotion: false) == C.transform(
             distance: -C.maxDistance, reduceMotion: false
         ))
+    }
+
+    @Test("contentOffset 不带 contentInsets，居中页索引与吸附认页都不被 margin 偏移")
+    func centeredIndexIgnoresContentInsets() {
+        for viewport: CGFloat in [358, 390, 744, 1024] {
+            let layout = C.layout(in: viewport, imageSizes: [], availableHeight: 488)
+            let step = layout.step
+            #expect(layout.horizontalMargin > 0)
+            #expect(abs(layout.horizontalMargin / step) > 0.2)
+            for index in 0..<7 {
+                let offset = CGFloat(index) * step
+                #expect(C.continuousIndex(contentOffsetX: offset, step: step) == Double(index))
+                #expect(C.settledIndex(offsetFromStart: offset, step: step, count: 7) == index)
+                // 旧算法把 contentInsets.leading 加进来后，这里的索引会整体偏掉。
+                let wrong = C.continuousIndex(
+                    contentOffsetX: offset + layout.horizontalMargin, step: step
+                )
+                #expect(abs(wrong - Double(index)) > 0.2)
+            }
+        }
+        #expect(C.continuousIndex(contentOffsetX: .nan, step: 100) == 0)
+        #expect(C.continuousIndex(contentOffsetX: 250, step: 0) == 0)
+    }
+
+    @Test("竖屏邻卡延伸越屏，宽屏两侧邻卡完整可见且左右对称")
+    func neighborFramingByViewport() {
+        let imageSizes: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
+        for viewport: CGFloat in [358, 390] {
+            let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
+            let scaled = layout.neighborOuterEdgeDistance(scale: C.transform(
+                distance: 1, reduceMotion: false
+            ).scale)
+            #expect(scaled > viewport / 2)
+            #expect(scaled >= viewport / 2 + 20)
+        }
+        for viewport: CGFloat in [744, 1024] {
+            let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
+            let scaled = layout.neighborOuterEdgeDistance(scale: C.transform(
+                distance: 1, reduceMotion: false
+            ).scale)
+            #expect(scaled <= viewport / 2 - C.wideEdgeInset + 0.001)
+            let leftEdge = viewport / 2 - scaled
+            let rightEdge = viewport / 2 + scaled
+            #expect(abs(leftEdge - (viewport - rightEdge)) < 0.001)
+            #expect(leftEdge >= C.wideEdgeInset - 0.001)
+        }
     }
 
     @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")

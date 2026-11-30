@@ -24,19 +24,57 @@ enum PopularHeroCarousel {
     static let centerBlendWidth: CGFloat = 0.25
     static let perspective: CGFloat = 0.55
     static let reflectionGap: CGFloat = 8
-    private static let maxWidthFraction: CGFloat = 0.72
+    /// 与 PopularScreen.FeedLayout.wideThreshold 一致：超过它按宽屏完整展示两侧。
+    static let wideViewportThreshold: CGFloat = 700
+    /// 宽屏上两侧邻卡完整显示时，和视口边缘保留的最小内边距。
+    static let wideEdgeInset: CGFloat = 12
+    private static let narrowCardFraction: CGFloat = 0.60
+    private static let wideCardFraction: CGFloat = 0.72
     private static let placeholderAspect: CGFloat = 2.0 / 3.0
 
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
     static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat) -> CGFloat {
         let h = heightLimit(availableHeight)
-        let maxWidth = max(0, viewport * maxWidthFraction)
         let aspects = imageSizes.map { size -> CGFloat in
             guard let size, size.width > 0, size.height > 0 else { return placeholderAspect }
             return size.width / size.height
         }
-        return min(maxWidth, h * (aspects.min() ?? placeholderAspect))
+        let naturalWidth = h * (aspects.min() ?? placeholderAspect)
+        if viewport < wideViewportThreshold {
+            // 竖屏/窄视口：中心卡只占 60%，邻卡必然越过物理边，被屏幕自然裁切；
+            // 同时 margin 足够大，邻卡不会突然停在屏幕中间形成切割边。
+            return min(max(0, viewport * narrowCardFraction), naturalWidth)
+        }
+        // 宽屏：邻卡中心相隔一个 step，右邻卡右缘 = viewport/2 + step + cardWidth/2。
+        // 反推卡宽上限，让两侧邻卡整张落在视口内且左右对称。
+        let spacing = -itemSpacing
+        let fullNeighborWidth = (viewport - 2 * wideEdgeInset - spacing) / 3
+        let fractionWidth = viewport * wideCardFraction
+        return min(max(0, fullNeighborWidth), fractionWidth, naturalWidth)
+    }
+
+    struct Layout {
+        let cardWidth: CGFloat
+        let step: CGFloat
+        let horizontalMargin: CGFloat
+
+        /// 邻卡中心与视口中心的距离。
+        var neighborCenterDistance: CGFloat { step }
+
+        /// 邻卡朝外的边缘相对视口中心的坐标；大于 viewport/2 就是自然越屏。
+        func neighborOuterEdgeDistance(scale: CGFloat = 1) -> CGFloat {
+            step + cardWidth * scale / 2
+        }
+    }
+
+    static func layout(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat) -> Layout {
+        let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes, availableHeight: availableHeight)
+        return Layout(
+            cardWidth: cardWidth,
+            step: itemStep(cardWidth: cardWidth),
+            horizontalMargin: max(0, (viewport - cardWidth) / 2)
+        )
     }
 
     static func artworkHeight(imageSize: CGSize?, width: CGFloat, availableHeight: CGFloat) -> CGFloat {
@@ -106,6 +144,13 @@ enum PopularHeroCarousel {
             xOffset: raw.xOffset * weight,
             opacity: 1 - (1 - raw.opacity) * weight
         )
+    }
+
+    /// 第 i 张卡居中时 contentOffset.x = i*step；contentInsets.leading 只是为了
+    /// 让首尾卡也能居中，不能再加进滚动进度，否则每一页都会被 margin/step 偏移。
+    static func continuousIndex(contentOffsetX: CGFloat, step: CGFloat) -> Double {
+        guard step > 0, contentOffsetX.isFinite else { return 0 }
+        return Double(contentOffsetX / step)
     }
 
     /// 纯浮点吸附位置换算，用于在滚动停下后认出克隆页。
