@@ -209,7 +209,7 @@ struct PopularHero: View {
         .id(page.id)
         .contentShape(.interaction, PopularHeroArtwork.outline)
         .onTapGesture {
-            focusAndOpen(page, poster: items[index])
+            focusAndOpen(page.id, poster: items[index])
         }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
