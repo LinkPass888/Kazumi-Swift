@@ -24,7 +24,12 @@ struct PopularHeroCarouselTests {
                 #expect(w <= viewport * 0.72 + 0.001)
                 let step = layout.step
                 #expect(step > 0)
-                #expect(step <= w)
+                // 宽屏使用正间距，步长可以大于卡宽；窄屏负间距则相反。
+                if layout.isWide {
+                    #expect(step == w + C.wideItemSpacing)
+                } else {
+                    #expect(step <= w)
+                }
                 #expect(abs(layout.spacing - C.spacing(in: viewport)) < 0.001)
                 #expect(abs(layout.horizontalMargin - (viewport - w) / 2) < 0.001)
                 for size in sizes {
@@ -35,8 +40,8 @@ struct PopularHeroCarouselTests {
             }
         }
         #expect(C.cardWidth(in: 0, imageSizes: [], availableHeight: 100) == 0)
-        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5, leadingCloneCount: 2) == nil)
-        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5, leadingCloneCount: 2) == nil)
+        #expect(C.isSettled(focusedDistance: .infinity) == false)
+        #expect(C.isSettled(focusedDistance: 0) == true)
     }
 
     @Test("居中死区内完全平放，越过阈值连续平滑接入 Cover Flow")
@@ -113,52 +118,56 @@ struct PopularHeroCarouselTests {
         ))
     }
 
-    @Test("scrollOffset 换成 pages 下标：clone 与 initial 都是同一坐标系")
-    func pageIndexCoordinatesAcrossViewports() throws {
-        let ids = [10, 11, 12, 13, 14]
+    @Test("落点以实测卡片中心为准，contentOffset 的 clone 前缀只是旧猜测")
+    func measuredFocusAndLandingState() throws {
+        let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        let clones = C.leadingCloneCount(itemCount: ids.count)
-        #expect(clones == C.maximumCloneBuffer)
-        #expect(pages.count == ids.count + 2 * clones)
-        #expect(pages[0].id.isClone)
-        #expect(pages[clones].id == .original(ids[0]))
-        #expect(pages[pages.count - 1].id.isClone)
+        let step: CGFloat = 100
+        let leading = C.leadingCloneCount(itemCount: ids.count)
+        #expect(leading == 2)
+        #expect(pages[leading].id == .original(ids[0]))
 
-        for viewport: CGFloat in [358, 390, 744, 1024] {
-            let layout = C.layout(in: viewport, imageSizes: [], availableHeight: 488)
-            let step = layout.step
-            #expect(layout.horizontalMargin > 0)
-            #expect(layout.horizontalMargin / step > 0.2)
-            for index in pages.indices {
-                // contentOffset=0 对应第 clones 项；第 i 项居中时 offset=(i-clones)*step。
-                let offset = CGFloat(index - clones) * step
-                #expect(abs(C.continuousIndex(
-                    contentOffsetX: offset, step: step, leadingCloneCount: clones
-                ) - Double(index)) < 1e-12)
-                #expect(C.settledIndex(
-                    offsetFromStart: offset, step: step, count: pages.count, leadingCloneCount: clones
-                ) == index)
-                // 每个卡片都拿到和 ForEach index 同坐标系的 zIndex；中心最高。
-                let centerZ = C.zIndex(index: index, continuousIndex: Double(index))
-                #expect(centerZ == 0)
-                for neighbor in [index - 1, index + 1] where pages.indices.contains(neighbor) {
-                    #expect(C.zIndex(index: neighbor, continuousIndex: Double(index)) == -1)
-                }
-            }
-            // 首尾 clone 可识别，cloneToSettle 能回跳，不会滑到头停住。
-            for index in [0, pages.count - 1] {
-                let offset = CGFloat(index - clones) * step
-                let settled = try #require(C.settledIndex(
-                    offsetFromStart: offset, step: step, count: pages.count, leadingCloneCount: clones
-                ))
-                #expect(pages[settled].id == pages[index].id)
-                #expect(pages[settled].id.isClone)
-            }
+        // 同一 contentOffset 在不同 leadingInset 下代表不同的物理内容位置；
+        // 焦点只认真实卡片中心，不能把 offset/step + cloneCount 当成事实。
+        for inset: CGFloat in [0, 8, 21] {
+            // 一个卡片中心无论落在哪个 content inset 坐标，与视口中心的距离都为 0。
+            let measured = C.continuousIndex(
+                centerX: 179 + inset, viewportCenter: 179, step: step
+            )
+            #expect(abs(measured) <= C.centerDeadZone)
+            #expect(C.isSettled(focusedDistance: measured))
         }
-        #expect(C.continuousIndex(contentOffsetX: .nan, step: 100, leadingCloneCount: 2) == 2)
-        #expect(C.continuousIndex(contentOffsetX: 250, step: 0, leadingCloneCount: 2) == 2)
-        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5, leadingCloneCount: 2) == nil)
-        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5, leadingCloneCount: 2) == nil)
+
+        #expect(C.isSettled(focusedDistance: 1) == false)
+        #expect(C.continuousIndex(centerX: .nan, viewportCenter: 179, step: step) == -C.maxDistance)
+
+        // 末张 -> 首张克隆 -> 同一首张原页 -> 第二张：只有系统确认的落点推进状态机。
+        var landing: C.Landing?
+        var settled = pages.last?.id
+        #expect(settled?.isClone == true)
+        func observe(command: C.PageID?) {
+            landing = C.landingTransition(
+                current: landing, settled: settled, command: command, focusedDistance: 0
+            )
+        }
+        observe(command: settled)
+        #expect(landing == .clone(settled!))
+        landing = .originalPending(.original(settled!.posterID))
+        settled = .original(ids[0])
+        observe(command: settled)
+        #expect(landing == nil) // 原页再次确认后，下一次轮播才从它重建。
+        settled = .original(ids[1])
+        observe(command: settled)
+        #expect(landing == nil) // 第二张正常前进，不会重新触发克隆回跳。
+
+        // scrollID 是命令、settledPage 是确认；两者不一致时自动轮播不启动。
+        func canAdvance(confirmed: C.PageID?, command: C.PageID?) -> Bool {
+            guard confirmed == command, let confirmed, !confirmed.isClone else { return false }
+            return C.leadingCloneCount(itemCount: ids.count) > 0
+        }
+        #expect(!canAdvance(confirmed: .original(ids[0]), command: .trailingClone(ids[0])))
+        #expect(!canAdvance(confirmed: .trailingClone(ids[0]), command: .trailingClone(ids[0])))
+        #expect(canAdvance(confirmed: .original(ids[0]), command: .original(ids[0])))
     }
 
     @Test("不同图片宽高比不改变 page 中心：midX 只由 (i-j)*step 决定")
@@ -188,17 +197,18 @@ struct PopularHeroCarouselTests {
     @Test("竖屏邻卡延伸越屏，宽屏两侧邻卡完整可见且左右对称")
     func neighborFramingByViewport() {
         let imageSizes: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
-        for viewport: CGFloat in [358, 390] {
+        for viewport: CGFloat in [358, 390, 390 + 59] {
             let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
             let sideOffset: CGFloat = 0
             let transform = C.transform(distance: 1, reduceMotion: false, sideOffset: sideOffset)
             let outer = layout.neighborOuterEdgeDistance(scale: transform.scale, xOffset: transform.xOffset)
             #expect(transform.xOffset == 0)
-            #expect(outer >= viewport / 2 + 20)
+            #expect(outer >= viewport / 2 + 20) // 真实视口放大后邻卡仍自然越屏
         }
         for viewport: CGFloat in [744, 1024] {
             let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
-            let transform = C.transform(distance: 1, reduceMotion: false)
+            let transform = C.transform(distance: 1, reduceMotion: false,
+                                       sideOffset: C.wideSideOffset)
             let outer = layout.neighborOuterEdgeDistance(
                 stepCount: 2, scale: transform.scale, xOffset: transform.xOffset
             )
@@ -208,6 +218,41 @@ struct PopularHeroCarouselTests {
             #expect(abs(leftEdge - (viewport - rightEdge)) < 0.001)
             #expect(leftEdge >= C.wideEdgeInset - 0.001)
         }
+    }
+
+    @Test("外层横屏分栏按真实布局选宽档，半页拖动时中间封面不互相遮挡")
+    func landscapeColumnsKeepAdjacentCoversClear() {
+        let images: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
+        // 600x234 单栏的 568pt 海报视口仍按竖屏规则，窄列本身从不参与宽档判断。
+        let portrait = C.layout(in: 568, imageSizes: images, availableHeight: 222, mode: .automatic)
+        #expect(portrait.isWide == false)
+        #expect(portrait.spacing == C.itemSpacing)
+
+        // 744pt 页面分栏后 Hero 只有约 229pt；必须按外层 .columns 选宽档。
+        let viewport: CGFloat = 229
+        let automatic = C.layout(in: viewport, imageSizes: images, availableHeight: 300)
+        #expect(automatic.isWide == false)
+        let layout = C.layout(in: viewport, imageSizes: images, availableHeight: 300, mode: .wide)
+        #expect(layout.isWide)
+        #expect(layout.spacing == C.wideItemSpacing)
+        let transform = C.transform(distance: 1, reduceMotion: false, sideOffset: C.wideSideOffset)
+        #expect(transform.angle == -C.maxRotation)
+        #expect(transform.scale < 1)
+        // 计入角度、透视投影的压缩和横移后，两张封面之间仍有真实净间隙。
+        let gap = layout.neighborGap(transform: transform, sideOffset: C.wideSideOffset)
+        #expect(gap >= C.wideNeighborGap)
+        let outer = layout.adjacentOuterEdgeDistance(
+            transform: transform, sideOffset: C.wideSideOffset
+        )
+        #expect(outer <= viewport / 2 + 0.001)
+        // 左右紧邻共用同一个步长，不做不对称缩放。
+        let leftCenter = viewport / 2 - layout.neighborCenterDistance
+        let rightCenter = viewport / 2 + layout.neighborCenterDistance
+        #expect(abs((viewport / 2 - leftCenter) - (rightCenter - viewport / 2)) < 0.001)
+        // 半页途中连续变化，死区依旧 identity；Reduce Motion 仍不做 3D 变换。
+        #expect(C.transform(distance: 0.5, reduceMotion: false).scale < 1)
+        #expect(C.transform(distance: 0.5, reduceMotion: false).angle != 0)
+        #expect(C.transform(distance: 0.5, reduceMotion: true) == C.identity)
     }
 
     @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")

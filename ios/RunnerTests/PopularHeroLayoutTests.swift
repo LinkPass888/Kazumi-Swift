@@ -30,12 +30,52 @@ struct PopularHeroLayoutTests {
 
         let columns = PopularScreen.FeedLayout(size: CGSize(width: 1024, height: 700))
         #expect(columns.mode == .columns)
-        #expect(columns.heroSize == CGSize(width: 322, height: 684))
+        #expect(columns.heroSize == CGSize(width: 322, height: 700))
         #expect(columns.shelfWidth == 646)
         let wide = PopularScreen.FeedLayout(size: CGSize(width: 768, height: 900))
         #expect(wide.mode == .wideStack)
         #expect(wide.heroSize.width == 736)
         #expect(wide.shelfWidth == 768)
+    }
+
+    @Test("横屏分栏把按钮下的 16pt 底垫还给卡片，单栏与短窗仍保留原有留白")
+    func landscapeColumnsReclaimBottomPadding() throws {
+        for size in [CGSize(width: 744, height: 300), CGSize(width: 1024, height: 700)] {
+            let layout = PopularScreen.FeedLayout(size: size)
+            #expect(layout.mode == .columns)
+            // 观察值 = 卡片高度 + 外层底垫；底垫去掉后按钮下缘就是可用区底边。
+            #expect(layout.heroSize.height == size.height)
+            #expect(layout.heroSize.height + 16 > size.height)
+            let heights = PopularHeroLayout.allocate(
+                height: layout.heroSize.height, heading: 60, actions: 44
+            ) { $0 }
+            #expect(heights.artwork + heights.heading + heights.details + heights.actions == size.height)
+        }
+        let narrow = PopularScreen.FeedLayout(size: CGSize(width: 600, height: 234))
+        #expect(narrow.mode == .narrow)
+        #expect(narrow.heroSize == CGSize(width: 568, height: 222)) // 单栏仍只扣 12pt。
+    }
+
+    @Test("竖屏窄单栏海报视口铺到真实边缘，正文信息区仍在原 Hero 尺寸内")
+    func narrowPosterViewportUsesDrawableWidth() {
+        let safe = PopularScreen.FeedLayout(
+            size: CGSize(width: 390, height: 488),
+            posterViewportWidth: 390,
+            posterViewportOffsetX: -16
+        )
+        #expect(safe.mode == .narrow)
+        #expect(safe.heroSize == CGSize(width: 358, height: 182))
+        #expect(safe.posterViewportWidth == 390)
+        #expect(safe.posterViewportOffsetX == -16)
+        let columns = PopularScreen.FeedLayout(
+            size: CGSize(width: 744, height: 240),
+            posterViewportWidth: 752,
+            posterViewportOffsetX: -28
+        )
+        #expect(columns.mode == .columns)
+        #expect(columns.heroSize == CGSize(width: 220, height: 240))
+        #expect(columns.posterViewportWidth == 752)
+        #expect(columns.posterViewportOffsetX == -28)
     }
 
     @Test("按实测占高分配，收掉超长简介后仍保留播放热区和海报")

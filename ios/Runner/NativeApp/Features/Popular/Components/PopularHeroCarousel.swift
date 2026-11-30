@@ -17,6 +17,7 @@ enum PopularHeroCarousel {
     static let sideScale: CGFloat = 0.18
     /// 偏离中心一个步长时向中间收拢 14pt。
     static let sideOffset: CGFloat = 14
+    static let wideSideOffset: CGFloat = 2
     /// 归一化距离只计算到 ±1.5 个步长。
     static let maxDistance: CGFloat = 1.5
     /// 最远端再降低 45% 的不透明度，且随拖动连续变化。
@@ -31,6 +32,8 @@ enum PopularHeroCarousel {
     static let wideViewportThreshold: CGFloat = 700
     /// 宽屏上两侧邻卡完整显示时，和视口边缘保留的最小内边距。
     static let wideEdgeInset: CGFloat = 12
+    /// 横屏/宽视口里两侧邻卡完整可见时的最小净间隙；不能借 zIndex 掩盖压字。
+    static let wideNeighborGap: CGFloat = 2
     private static let narrowCardFraction: CGFloat = 0.60
     private static let wideCardFraction: CGFloat = 0.72
     private static let placeholderAspect: CGFloat = 2.0 / 3.0
@@ -43,35 +46,57 @@ enum PopularHeroCarousel {
 
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
+    /// 横屏排版由外层真实布局决定；未指定时才按视口宽度回退，避免拿窄列宽度误判。
+    enum LayoutMode {
+        case automatic, narrow, wide
+
+        func isWide(viewport: CGFloat) -> Bool {
+            switch self {
+            case .automatic: PopularHeroCarousel.isWideViewport(viewport)
+            case .narrow: false
+            case .wide: true
+            }
+        }
+    }
+
     static func isWideViewport(_ viewport: CGFloat) -> Bool {
         viewport >= wideViewportThreshold
     }
 
-    static func spacing(in viewport: CGFloat) -> CGFloat {
-        isWideViewport(viewport) ? wideItemSpacing : itemSpacing
+    static func spacing(in viewport: CGFloat, mode: LayoutMode = .automatic) -> CGFloat {
+        mode.isWide(viewport: viewport) ? wideItemSpacing : itemSpacing
     }
 
-    static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat) -> CGFloat {
+    static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
+                          mode: LayoutMode = .automatic) -> CGFloat {
         let h = heightLimit(availableHeight)
         let aspects = imageSizes.map { size -> CGFloat in
             guard let size, size.width > 0, size.height > 0 else { return placeholderAspect }
             return size.width / size.height
         }
         let naturalWidth = h * (aspects.min() ?? placeholderAspect)
-        if !isWideViewport(viewport) {
+        guard mode.isWide(viewport: viewport) else {
             // 竖屏/窄视口：中心卡只占 60% 且邻卡紧挨中心。缩放后的邻卡外缘
             // = step + 0.82*w/2，只需 >= W/2 就能一路铺到屏幕边缘被自然裁切。
             return min(max(0, viewport * narrowCardFraction), naturalWidth)
         }
         // 宽屏：两侧邻卡用正间距排开。最外侧（第二层）邻卡外缘到中心 =
-        // 2 * step + scaledCardWidth/2 = 2*(cardWidth + wideItemSpacing) + 0.82*cardWidth/2
-        // = 2.41*cardWidth + 2*wideItemSpacing。
+        // 2 * step + wideSideOffset + scaledCardWidth/2。
         // 要 <= viewport/2 - wideEdgeInset，因此 cardWidth 上限直接除以系数 2.41。
         let spacing = wideItemSpacing
         let projectedWidthCoefficient: CGFloat = 2 + (1 - sideScale) / 2
-        let fullNeighborWidth = (viewport / 2 - wideEdgeInset - 2 * spacing) / projectedWidthCoefficient
-        let fractionWidth = viewport * wideCardFraction
-        return min(max(0, fullNeighborWidth), fractionWidth, naturalWidth)
+        let naturalCap = min(viewport * wideCardFraction, naturalWidth)
+        // 正间距本身已提供净间隙，不需要为间隙额外缩小海报。
+        guard viewport >= wideViewportThreshold else {
+            // 横屏分栏的视口只有约 230pt：第二层邻卡已被渐隐，没必要再为它留出
+            // 24pt 边距把主卡压成一条。只要求紧邻的一张整幅可见，正间距已经
+            // 给中间的正文留出净间隙；常规宽屏仍检查第二层，不缩小所有海报。
+            let maxForCoverage = (viewport / 2 - wideSideOffset - spacing) / (1 + (1 - sideScale) / 2)
+            return max(0, min(naturalCap, maxForCoverage))
+        }
+        let fullNeighborWidth = (viewport / 2 - wideEdgeInset - wideSideOffset - 2 * spacing)
+            / projectedWidthCoefficient
+        return min(max(0, fullNeighborWidth), naturalCap)
     }
 
     struct Layout {
@@ -79,6 +104,7 @@ enum PopularHeroCarousel {
         let spacing: CGFloat
         let step: CGFloat
         let horizontalMargin: CGFloat
+        let isWide: Bool
 
         /// 邻卡中心与视口中心的距离。
         var neighborCenterDistance: CGFloat { step }
@@ -88,16 +114,35 @@ enum PopularHeroCarousel {
                                        xOffset: CGFloat = 0) -> CGFloat {
             CGFloat(stepCount) * step + xOffset + cardWidth * scale / 2
         }
+
+        /// 旋转会把真实投影压窄，因此把三个相邻步长按同一变换算成实际可见边缘。
+        /// 中心卡和左右邻卡各占一段，返回任意两张之间的最小净间距。
+        func neighborGap(transform: CoverTransform, sideOffset: CGFloat = 0) -> CGFloat {
+            let scaled = cardWidth * transform.scale
+            let projectedWidth = scaled * abs(cos(transform.angle * .pi / 180))
+            let stepShift = abs(transform.xOffset - sideOffset)
+            // 一次只允许一张卡做 3D 变换；半页拖动时它和两张直立的邻卡之间共享空隙。
+            return max(0, step - stepShift - (scaled + projectedWidth) / 2)
+        }
+
+        func adjacentOuterEdgeDistance(transform: CoverTransform,
+                                       sideOffset: CGFloat = wideSideOffset) -> CGFloat {
+            neighborOuterEdgeDistance(scale: transform.scale, xOffset: sideOffset)
+        }
     }
 
-    static func layout(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat) -> Layout {
-        let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes, availableHeight: availableHeight)
-        let spacing = Self.spacing(in: viewport)
+    static func layout(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
+                       mode: LayoutMode = .automatic) -> Layout {
+        let wide = mode.isWide(viewport: viewport)
+        let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes,
+                                       availableHeight: availableHeight, mode: mode)
+        let spacing = Self.spacing(in: viewport, mode: mode)
         return Layout(
             cardWidth: cardWidth,
             spacing: spacing,
             step: itemStep(cardWidth: cardWidth, spacing: spacing),
-            horizontalMargin: max(0, (viewport - cardWidth) / 2)
+            horizontalMargin: max(0, (viewport - cardWidth) / 2),
+            isWide: wide
         )
     }
 
@@ -171,24 +216,32 @@ enum PopularHeroCarousel {
         )
     }
 
-    /// 卡片在 page 数组中的下标。contentOffset=0 是第一张 original 居中，
-    /// 在它前面还有 leadingCloneCount 张 clone，所以要加回这段前缀。
-    /// 这样 continuousIndex 才能和 ForEach 的 index、zIndex 同坐标系。
-    static func pageIndex(contentOffsetX: CGFloat, step: CGFloat, leadingCloneCount: Int) -> Double {
-        guard step > 0, contentOffsetX.isFinite else { return Double(leadingCloneCount) }
-        return Double(contentOffsetX / step) + Double(leadingCloneCount)
+    /// 滚动过程中，视觉变换和层级只需要「当前可见卡片中心距离视口中心几个步长」。
+    /// 该距离来自每张卡自己的 geometry（与 visualEffect 完全一致），不是从
+    /// contentOffset 加 clone 前缀猜出来的 pages 下标。
+    static func continuousIndex(centerX: CGFloat, viewportCenter: CGFloat, step: CGFloat) -> Double {
+        normalizedDistance(centerX: centerX, viewportCenter: viewportCenter, step: step)
     }
 
-    static func continuousIndex(contentOffsetX: CGFloat, step: CGFloat, leadingCloneCount: Int) -> Double {
-        pageIndex(contentOffsetX: contentOffsetX, step: step, leadingCloneCount: leadingCloneCount)
+    /// 落定判断不靠步长反推索引：只有 visibleRect 与当前吸附卡片中心重合才算到位。
+    static func isSettled(focusedDistance: CGFloat) -> Bool {
+        focusedDistance.isFinite && abs(focusedDistance) <= centerDeadZone
     }
 
-    /// 返回的是 pages 数组下标；首尾 clone 也能被认出并触发回跳。
-    static func settledIndex(offsetFromStart: CGFloat, step: CGFloat, count: Int,
-                             leadingCloneCount: Int) -> Int? {
-        guard count > 0, step > 0, offsetFromStart.isFinite else { return nil }
-        let page = (offsetFromStart / step).rounded() + CGFloat(leadingCloneCount)
-        return Int(max(0, min(CGFloat(count - 1), page)))
+    /// 系统确认落点后的状态转换。命令页和确认页一致才算落定；克隆页需要无声回跳，
+    /// 原页回跳确认后清空 pending，下一次自动前进才围绕新原页重建。
+    enum Landing: Equatable {
+        case clone(PageID)
+        case originalPending(PageID)
+    }
+
+    static func landingTransition(current: Landing?, settled: PageID?, command: PageID?,
+                                  focusedDistance: CGFloat) -> Landing? {
+        guard let settled, settled == command,
+              isSettled(focusedDistance: focusedDistance) else { return current }
+        if settled.isClone { return .clone(settled) }
+        if case .originalPending(let original)? = current, settled == original { return nil }
+        return current
     }
 
     /// 外部层级：越接近当前连续索引，zIndex 越高。`.visualEffect` 内不能调用
@@ -207,9 +260,14 @@ enum PopularHeroCarousel {
         var isClone: Bool { self != .original(posterID) }
     }
 
-    struct Page: Identifiable {
+    struct Page: Identifiable, Equatable {
         let id: PageID
         let posterIndex: Int
+
+        /// 同一 `pages` 数组里的真实下标；scrollTarget 的 identity 始终是 `id`。
+        func index(in pages: [Page]) -> Int {
+            pages.firstIndex { $0.id == id } ?? 0
+        }
     }
 
     static func pages(for ids: [Int]) -> [Page] {

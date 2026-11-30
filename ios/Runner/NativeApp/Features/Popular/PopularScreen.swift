@@ -31,7 +31,13 @@ struct PopularScreen: View {
                 && horizontalSizeClass == .regular && !usesVerticalToolbar
 
             GeometryReader { feedViewport in
-                feed(FeedLayout(size: feedViewport.size))
+                let insets = feedViewport.safeAreaInsets
+                feed(FeedLayout(
+                    size: feedViewport.size,
+                    // 窄单栏海报可以铺到真实可绘制边缘；正文仍只用安全区内的 size。
+                    posterViewportWidth: feedViewport.size.width + insets.leading + insets.trailing,
+                    posterViewportOffsetX: -(Self.sidePadding + insets.leading)
+                ))
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if showsTextTabs { narrowTabs }
@@ -88,7 +94,7 @@ struct PopularScreen: View {
                 tagMenuItems
             } label: {
                 HStack(spacing: 4) {
-                    Text("推荐")
+                    Text("热门番组")
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                         .layoutPriority(1)
@@ -101,7 +107,7 @@ struct PopularScreen: View {
             .menuOrder(.fixed)
             .menuIndicator(.hidden)
             .tint(.primary)
-            .accessibilityLabel("推荐")
+            .accessibilityLabel("热门番组")
             .accessibilityHint("选标签")
         }
     }
@@ -130,7 +136,6 @@ struct PopularScreen: View {
             HStack(alignment: .top, spacing: Self.columnSpacing) {
                 heroScroll {
                     hero(layout)
-                        .padding(.bottom, 16)
                 }
                 .frame(width: layout.cardWidth)
 
@@ -173,6 +178,9 @@ struct PopularScreen: View {
             PopularHero(
                 items: controller.heroItems,
                 size: layout.heroSize,
+                posterViewportWidth: layout.mode == .narrow ? layout.posterViewportWidth : nil,
+                posterViewportOffsetX: layout.mode == .narrow ? layout.posterViewportOffsetX : 0,
+                coverFlowMode: layout.mode == .columns ? .wide : .automatic,
                 selectedID: $selectedHeroID
             )
         }
@@ -293,6 +301,16 @@ struct PopularScreen: View {
         static let wideThreshold: CGFloat = 700
         // 前景不忽略安全区；使用容器提议的尺寸，不再加减系统栏的 inset。
         let size: CGSize
+        /// 海报滚动层的真实宽度；默认与正文宽度相同，只有窄单栏由外层放大。
+        let posterViewportWidth: CGFloat
+        /// 海报视口相对正文 Hero 卡左边缘的位移，用来对齐不对称安全区。
+        let posterViewportOffsetX: CGFloat
+
+        init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0) {
+            self.size = size
+            self.posterViewportWidth = posterViewportWidth ?? size.width
+            self.posterViewportOffsetX = posterViewportOffsetX
+        }
 
         var mode: Mode {
             if size.width < Self.wideThreshold { return .narrow }
@@ -308,8 +326,8 @@ struct PopularScreen: View {
 
         var heroSize: CGSize {
             // 纵向滚动容器不会为子视图提议高度：用首页安全区内的高度给整卡定预算。
-            // 分栏留底边；单栏尽量留一排货架，但短窗优先让海报和信息同屏。
-            let available = max(1, size.height - (mode == .columns ? 16 : 12))
+            // 分栏的按钮已贴卡底、外层不再另加底垫，因此整段高度都还给上面内容。
+            let available = max(1, size.height - (mode == .columns ? 0 : 12))
             if mode == .columns { return CGSize(width: cardWidth, height: available) }
             let shelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
             let height = max(min(240, available), available - shelfPreview)
