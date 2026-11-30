@@ -88,7 +88,7 @@ struct PopularScreen: View {
                 tagMenuItems
             } label: {
                 HStack(spacing: 4) {
-                    Text("热门番组")
+                    Text("推荐")
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                         .layoutPriority(1)
@@ -101,14 +101,14 @@ struct PopularScreen: View {
             .menuOrder(.fixed)
             .menuIndicator(.hidden)
             .tint(.primary)
-            .accessibilityLabel("热门番组")
+            .accessibilityLabel("推荐")
             .accessibilityHint("选标签")
         }
     }
 
     @ViewBuilder private var tagMenuItems: some View {
         // 规格中的 hot 即既有的 trending 完整榜单；与首排「更多」用同一路由。
-        Button("热门番组") { router.push(.popularList(.trending)) }
+        Button("推荐") { router.push(.popularList(.trending)) }
         let isTraditional = PopularCopy.usesTraditionalChinese(locale)
         ForEach(Self.tags.indices, id: \.self) { index in
             let tag = Self.tags[index]
