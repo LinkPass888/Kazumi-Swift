@@ -25,21 +25,18 @@ struct PopularHeroCarouselTests {
                 let step = layout.step
                 #expect(step > 0)
                 #expect(step <= w)
+                #expect(abs(layout.spacing - C.spacing(in: viewport)) < 0.001)
                 #expect(abs(layout.horizontalMargin - (viewport - w) / 2) < 0.001)
                 for size in sizes {
                     let h = C.artworkHeight(imageSize: size, width: w, availableHeight: height)
                     #expect(abs(w * size.height - h * size.width) < 0.001)
                     #expect(h <= height)
                 }
-                for page in 0..<7 {
-                    let offset = CGFloat(page) * step
-                    #expect(C.settledIndex(offsetFromStart: offset, step: step, count: 7) == page)
-                }
             }
         }
         #expect(C.cardWidth(in: 0, imageSizes: [], availableHeight: 100) == 0)
-        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5) == nil)
-        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5) == nil)
+        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5, leadingCloneCount: 2) == nil)
+        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5, leadingCloneCount: 2) == nil)
     }
 
     @Test("居中死区内完全平放，越过阈值连续平滑接入 Cover Flow")
@@ -81,6 +78,7 @@ struct PopularHeroCarouselTests {
             #expect(abs(C.transform(distance: distance, reduceMotion: false).angle) <= C.maxRotation)
             #expect(C.transform(distance: distance, reduceMotion: false).opacity >= 0.55 - 1e-9)
             #expect(C.transform(distance: distance, reduceMotion: false).opacity <= 1)
+            #expect(abs(C.transform(distance: distance, reduceMotion: false, sideOffset: 0).xOffset) < 1e-9)
             #expect(C.transform(distance: distance, reduceMotion: true) == identity)
             #expect(C.transform(distance: -distance, reduceMotion: true) == identity)
         }
@@ -115,26 +113,76 @@ struct PopularHeroCarouselTests {
         ))
     }
 
-    @Test("contentOffset 不带 contentInsets，居中页索引与吸附认页都不被 margin 偏移")
-    func centeredIndexIgnoresContentInsets() {
+    @Test("scrollOffset 换成 pages 下标：clone 与 initial 都是同一坐标系")
+    func pageIndexCoordinatesAcrossViewports() throws {
+        let ids = [10, 11, 12, 13, 14]
+        let pages = C.pages(for: ids)
+        let clones = C.leadingCloneCount(itemCount: ids.count)
+        #expect(clones == C.maximumCloneBuffer)
+        #expect(pages.count == ids.count + 2 * clones)
+        #expect(pages[0].id.isClone)
+        #expect(pages[clones].id == .original(ids[0]))
+        #expect(pages[pages.count - 1].id.isClone)
+
         for viewport: CGFloat in [358, 390, 744, 1024] {
             let layout = C.layout(in: viewport, imageSizes: [], availableHeight: 488)
             let step = layout.step
             #expect(layout.horizontalMargin > 0)
-            #expect(abs(layout.horizontalMargin / step) > 0.2)
-            for index in 0..<7 {
-                let offset = CGFloat(index) * step
-                #expect(C.continuousIndex(contentOffsetX: offset, step: step) == Double(index))
-                #expect(C.settledIndex(offsetFromStart: offset, step: step, count: 7) == index)
-                // 旧算法把 contentInsets.leading 加进来后，这里的索引会整体偏掉。
-                let wrong = C.continuousIndex(
-                    contentOffsetX: offset + layout.horizontalMargin, step: step
-                )
-                #expect(abs(wrong - Double(index)) > 0.2)
+            #expect(layout.horizontalMargin / step > 0.2)
+            for index in pages.indices {
+                // contentOffset=0 对应第 clones 项；第 i 项居中时 offset=(i-clones)*step。
+                let offset = CGFloat(index - clones) * step
+                #expect(abs(C.continuousIndex(
+                    contentOffsetX: offset, step: step, leadingCloneCount: clones
+                ) - Double(index)) < 1e-12)
+                #expect(C.settledIndex(
+                    offsetFromStart: offset, step: step, count: pages.count, leadingCloneCount: clones
+                ) == index)
+                // 每个卡片都拿到和 ForEach index 同坐标系的 zIndex；中心最高。
+                let centerZ = C.zIndex(index: index, continuousIndex: Double(index))
+                #expect(centerZ == 0)
+                for neighbor in [index - 1, index + 1] where pages.indices.contains(neighbor) {
+                    #expect(C.zIndex(index: neighbor, continuousIndex: Double(index)) == -1)
+                }
+            }
+            // 首尾 clone 可识别，cloneToSettle 能回跳，不会滑到头停住。
+            for index in [0, pages.count - 1] {
+                let offset = CGFloat(index - clones) * step
+                let settled = try #require(C.settledIndex(
+                    offsetFromStart: offset, step: step, count: pages.count, leadingCloneCount: clones
+                ))
+                #expect(pages[settled].id == pages[index].id)
+                #expect(pages[settled].id.isClone)
             }
         }
-        #expect(C.continuousIndex(contentOffsetX: .nan, step: 100) == 0)
-        #expect(C.continuousIndex(contentOffsetX: 250, step: 0) == 0)
+        #expect(C.continuousIndex(contentOffsetX: .nan, step: 100, leadingCloneCount: 2) == 2)
+        #expect(C.continuousIndex(contentOffsetX: 250, step: 0, leadingCloneCount: 2) == 2)
+        #expect(C.settledIndex(offsetFromStart: .infinity, step: 100, count: 5, leadingCloneCount: 2) == nil)
+        #expect(C.settledIndex(offsetFromStart: 0, step: 0, count: 5, leadingCloneCount: 2) == nil)
+    }
+
+    @Test("不同图片宽高比不改变 page 中心：midX 只由 (i-j)*step 决定")
+    func pageCentersIgnoreArtworkAspect() {
+        let aspectSets: [[CGSize?]] = [
+            [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)],
+            [CGSize(width: 160, height: 90), CGSize(width: 90, height: 160)],
+            [nil, CGSize(width: 640, height: 80)]
+        ]
+        for viewport: CGFloat in [358, 744] {
+            var steps: [CGFloat] = []
+            for sizes in aspectSets {
+                let layout = C.layout(in: viewport, imageSizes: sizes, availableHeight: 488)
+                steps.append(layout.step)
+                // 所有卡共用 cardWidth 外框；artworkHeight 只改变框内图片高度，
+                // HStack 仍按同一个 step 排卡，中心不会被图片比例拖偏。
+                #expect(layout.cardWidth > 0)
+                for size in sizes.compactMap({ $0 }) {
+                    let h = C.artworkHeight(imageSize: size, width: layout.cardWidth, availableHeight: 488)
+                    #expect(abs(layout.cardWidth * size.height - h * size.width) < 0.001)
+                }
+            }
+            #expect(steps.allSatisfy { abs($0 - steps[0]) < 0.001 })
+        }
     }
 
     @Test("竖屏邻卡延伸越屏，宽屏两侧邻卡完整可见且左右对称")
@@ -142,20 +190,21 @@ struct PopularHeroCarouselTests {
         let imageSizes: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
         for viewport: CGFloat in [358, 390] {
             let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
-            let scaled = layout.neighborOuterEdgeDistance(scale: C.transform(
-                distance: 1, reduceMotion: false
-            ).scale)
-            #expect(scaled > viewport / 2)
-            #expect(scaled >= viewport / 2 + 20)
+            let sideOffset: CGFloat = 0
+            let transform = C.transform(distance: 1, reduceMotion: false, sideOffset: sideOffset)
+            let outer = layout.neighborOuterEdgeDistance(scale: transform.scale, xOffset: transform.xOffset)
+            #expect(transform.xOffset == 0)
+            #expect(outer >= viewport / 2 + 20)
         }
         for viewport: CGFloat in [744, 1024] {
             let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
-            let scaled = layout.neighborOuterEdgeDistance(scale: C.transform(
-                distance: 1, reduceMotion: false
-            ).scale)
-            #expect(scaled <= viewport / 2 - C.wideEdgeInset + 0.001)
-            let leftEdge = viewport / 2 - scaled
-            let rightEdge = viewport / 2 + scaled
+            let transform = C.transform(distance: 1, reduceMotion: false)
+            let outer = layout.neighborOuterEdgeDistance(
+                stepCount: 2, scale: transform.scale, xOffset: transform.xOffset
+            )
+            #expect(outer <= viewport / 2 - C.wideEdgeInset + 0.001)
+            let leftEdge = viewport / 2 - outer
+            let rightEdge = viewport / 2 + outer
             #expect(abs(leftEdge - (viewport - rightEdge)) < 0.001)
             #expect(leftEdge >= C.wideEdgeInset - 0.001)
         }

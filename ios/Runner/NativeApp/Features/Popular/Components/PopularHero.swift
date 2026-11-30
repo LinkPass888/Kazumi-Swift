@@ -159,12 +159,14 @@ struct PopularHero: View {
         let cardWidth = layout.cardWidth
         let step = layout.step
         let horizontalMargin = layout.horizontalMargin
+        let leadingCloneCount = PopularHeroCarousel.leadingCloneCount(itemCount: items.count)
         return ScrollView(.horizontal) {
-            LazyHStack(spacing: PopularHeroCarousel.itemSpacing) {
+            LazyHStack(spacing: layout.spacing) {
                 ForEach(pages.indices, id: \.self) { index in
                     let page = pages[index]
                     carouselCard(page, artworks: artworks, cardWidth: cardWidth, step: step,
-                                 availableHeight: size.height)
+                                 availableHeight: size.height, sideOffset: PopularHeroCarousel.isWideViewport(size.width)
+                                 ? PopularHeroCarousel.sideOffset : 0)
                         .zIndex(PopularHeroCarousel.zIndex(index: index, continuousIndex: continuousIndex))
                 }
             }
@@ -179,14 +181,17 @@ struct PopularHero: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.x
         } action: { _, contentOffsetX in
-            continuousIndex = PopularHeroCarousel.continuousIndex(contentOffsetX: contentOffsetX, step: step)
+            continuousIndex = PopularHeroCarousel.continuousIndex(
+                contentOffsetX: contentOffsetX, step: step, leadingCloneCount: leadingCloneCount
+            )
         }
         .onScrollPhaseChange { oldPhase, phase, context in
             scrollPhase = phase
             guard phase == .idle else { return }
             let offset = context.geometry.contentOffset.x
             if let index = PopularHeroCarousel.settledIndex(
-                offsetFromStart: offset, step: step, count: pages.count
+                offsetFromStart: offset, step: step, count: pages.count,
+                leadingCloneCount: leadingCloneCount
             ), pages.indices.contains(index) {
                 settledPage = pages[index].id
                 select(pages[index].id)
@@ -198,14 +203,15 @@ struct PopularHero: View {
     }
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
-                              cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat) -> some View {
+                              cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat,
+                              sideOffset: CGFloat) -> some View {
         let index = page.posterIndex
         let artworkHeight = PopularHeroCarousel.artworkHeight(
             imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: availableHeight
         )
         return PopularHeroArtworkCard(
             artwork: artworks[index], width: cardWidth, height: artworkHeight,
-            step: step, reduceMotion: reduceMotion
+            step: step, sideOffset: sideOffset, reduceMotion: reduceMotion
         )
         .id(page.id)
         .contentShape(.interaction, PopularHeroArtwork.outline)
