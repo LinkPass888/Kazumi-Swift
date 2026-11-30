@@ -78,20 +78,35 @@ struct PopularHeroLayoutTests {
         #expect(columns.posterViewportOffsetX == -28)
     }
 
-    @Test("首屏与循环分页：初始真页、克隆回真页、标题跟随当前页")
+    @Test("首屏与循环分页：初始真页在中间组、缓冲首尾、标题跟随当前页")
     func paginationFollowsMain() {
-        let pages = PopularHeroCarousel.pages(for: [10, 11, 12])
-        #expect(pages[1].posterID == 10)
-        #expect(pages.first?.posterID == 12)
-        #expect(pages.last?.posterID == 10)
-        #expect(pages[pages.count - 2].posterID == 12)
-        // onAppear 落 firstRealPage；标题由 pages[pageIndex].posterID 驱动。
-        let firstRealPage = 1
-        #expect(pages[firstRealPage].posterID == 10)
-        #expect(pages[firstRealPage + 1].posterID == 11)
-        // 尾部克隆先无声回第一真页，下一次从第一真页继续 +1。
-        #expect(pages.last?.posterID == pages[firstRealPage].posterID)
-        #expect(pages[firstRealPage + 1].posterID == 11)
+        let ids = [10, 11, 12]
+        let pages = PopularHeroCarousel.pages(for: ids)
+        let firstReal = PopularHeroCarousel.firstRealPage(in: ids)
+        #expect(pages[firstReal].posterID == 10)
+        #expect(pages[firstReal + 1].posterID == 11)
+        // 首尾是完整缓冲组，不是单张克隆；任一端都还能继续翻页。
+        #expect(pages.first?.posterID == 10)
+        #expect(pages.last?.posterID == 12)
+        #expect(pages.count > ids.count * 4)
+        // 标题由 pages[pageIndex].posterID 驱动；归位到中间组同海报后仍一致。
+        #expect(PopularHeroCarousel.centeredPage(for: firstReal - 1, in: ids) == firstReal + 2)
+        #expect(pages[firstReal + 2].posterID == 12)
+    }
+
+    @Test("倒影的可见底边只由卡高与保留比例决定，布局按它留空间")
+    func reflectionBottomMatchesLayoutReserve() {
+        for height: CGFloat in [40, 120, 288] {
+            let reflection = PopularHeroReflection(
+                artwork: PopularHeroArtwork(image: nil, size: CGSize(width: 60, height: 80)),
+                width: 120, height: height
+            )
+            let expected = height + PopularHeroCarousel.reflectionGap + height * PopularHeroCarousel.reflectionFraction
+            #expect(reflection.bottom == expected)
+            // 槽高正好等于卡高（最紧的横屏分栏）时，布局留出的空间就是整段倒影。
+            let space = PopularHeroCarousel.reflectionSpace(artworkHeight: height, slotHeight: height)
+            #expect(height + space == reflection.bottom)
+        }
     }
 
     @Test("按实测占高分配，收掉超长简介后仍保留播放热区和海报")

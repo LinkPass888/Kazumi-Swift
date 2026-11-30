@@ -118,57 +118,74 @@ struct PopularHeroCarouselTests {
         ))
     }
 
-    @Test("首屏定位到第一真页而不是末尾克隆")
+    @Test("首屏落在中间组第一张真页，不是缓冲区第一张")
     func firstRealPageIsInitialTarget() {
         let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        let firstRealPage = ids.count > 1 ? 1 : 0
-        #expect(firstRealPage == 1)
+        let firstRealPage = C.firstRealPage(in: ids)
+        #expect(firstRealPage == ids.count * C.bufferCount)
         #expect(pages[firstRealPage].posterID == ids[0])
-        #expect(pages[0].posterID == ids.last)
+        #expect(pages[firstRealPage].group == 0)
+        #expect(pages[0].group == -C.bufferCount)
         #expect(pages[firstRealPage].pageIndex != 0)
+        #expect(C.initialPage(selectedID: nil, in: ids) == firstRealPage)
     }
 
-    @Test("main 风格分页：首尾各一页克隆，真页下标从 1 开始")
+    @Test("大缓冲分页：首尾各 bufferCount 组完整海报，posterID 取模")
     func mainStylePages() throws {
         let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        #expect(pages.count == ids.count + 2)
-        #expect(pages.map(\.pageIndex) == Array(0...(ids.count + 1)))
-        #expect(pages.map(\.posterID) == [ids.last!] + ids + [ids.first!])
-        #expect(pages[1].posterID == ids[0])
-        #expect(pages[pages.count - 2].posterID == ids.last!)
+        #expect(C.bufferCount >= 12)
+        #expect(pages.count == ids.count * (2 * C.bufferCount + 1))
+        #expect(pages.map(\.pageIndex) == Array(0..<pages.count))
+        #expect(pages.map(\.posterID) == Array(repeating: ids, count: 2 * C.bufferCount + 1).flatMap { $0 })
+        #expect(pages.map(\.posterIndex) == Array(repeating: Array(0..<ids.count), count: 2 * C.bufferCount + 1).flatMap { $0 })
         #expect(pages.map(\.id) == pages.map(\.pageIndex))
+        let firstReal = C.firstRealPage(in: ids)
+        #expect(pages[firstReal].posterID == ids[0])
+        #expect(pages[firstReal + ids.count - 1].posterID == ids.last!)
+        #expect(pages[firstReal - 1].posterID == ids.last!) // 左侧缓冲接上最后一张
+        #expect(pages[firstReal + ids.count].posterID == ids[0]) // 右侧缓冲接上第一张
+        #expect(pages.last?.posterID == ids.last!)
 
         #expect(C.pages(for: []).isEmpty)
+        #expect(C.firstRealPage(in: []) == 0)
         #expect(C.pages(for: [42]).map(\.pageIndex) == [0])
         #expect(C.pages(for: [42]).map(\.posterID) == [42])
+        #expect(C.pages(for: [42]).first?.group == 0)
     }
 
-    @Test("克隆落点无声回真页，回到第一张后继续 +1 不回翻")
+    @Test("连续前进 2N 次不撞墙，idle 后归位到中间组同一张海报")
     func loopContinuesForward() {
         let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        let firstReal = 1
-        let lastReal = pages.count - 2
-        func realPageIndex(for index: Int) -> Int? {
-            guard ids.count > 1 else { return nil }
-            if index == 0 { return ids.count }
-            if index == pages.count - 1 { return firstReal }
-            return nil
+        let firstReal = C.firstRealPage(in: ids)
+        var page = firstReal
+        // 走完两整轮仍然在 pages 内，海报按 ids 顺序循环，且没有往回翻。
+        for step in 0..<(ids.count * 2) {
+            #expect(pages.indices.contains(page))
+            #expect(pages[page].posterID == ids[step % ids.count])
+            page += 1
         }
-        func advance(from: Int) -> Int {
-            if let real = realPageIndex(for: from) { return real }
-            return from + 1
-        }
+        #expect(pages.indices.contains(page))
+        #expect(page == firstReal + ids.count * 2)
 
-        #expect(realPageIndex(for: 0) == lastReal)
-        #expect(realPageIndex(for: pages.count - 1) == firstReal)
-        #expect(realPageIndex(for: firstReal) == nil)
-        #expect(advance(from: pages.count - 1) == firstReal)
-        #expect(advance(from: firstReal) == 2)
-        #expect(advance(from: lastReal) == pages.count - 1)
-        #expect(advance(from: 0) == lastReal)
+        // 甩到右侧缓冲后，归位目标必须是中间组里同一个 posterID，而不是固定偏移。
+        let flung = firstReal + ids.count + 1
+        let target = C.centeredPage(for: flung, in: ids)
+        #expect(target == firstReal + 1)
+        #expect(pages[target ?? -1].posterID == pages[flung].posterID)
+        // 左侧缓冲同理。
+        let left = firstReal - ids.count - 1
+        let leftTarget = C.centeredPage(for: left, in: ids)
+        #expect(leftTarget == firstReal + ids.count - 1)
+        #expect(pages[leftTarget ?? -1].posterID == pages[left].posterID)
+        // 中间组的页不归位（不产生自触发循环）。
+        #expect(C.centeredPage(for: firstReal, in: ids) == firstReal)
+        #expect(C.centeredPage(for: firstReal + 2, in: ids) == firstReal + 2)
+        // 边界外的下标返回 nil，不会静默落到错误海报。
+        #expect(C.centeredPage(for: -1, in: ids) == nil)
+        #expect(C.centeredPage(for: pages.count, in: ids) == nil)
     }
 
     @Test("停稳后每页中心与视口中心重合：竖屏 358/390、横屏分栏 229",
@@ -230,19 +247,21 @@ struct PopularHeroCarouselTests {
         let ids = [10, 11, 12, 13]
         let pages = C.pages(for: ids)
         // 竖屏停在第 3 张（真页下标 3）。横屏分栏版式不参与 pages，下标与海报的对应不变。
+        let first = C.firstRealPage(in: ids)
         let portrait = C.realPage(of: 12, in: ids)
-        #expect(portrait == 3)
-        #expect(pages[portrait!].posterID == 12)
+        #expect(portrait == first + 2)
+        #expect(pages[portrait ?? -1].posterID == 12)
         let landscape = C.layout(in: 229, imageSizes: [CGSize(width: 90, height: 160)],
                                  availableHeight: 300, mode: .wide)
         let narrow = C.layout(in: 390, imageSizes: [CGSize(width: 90, height: 160)], availableHeight: 300)
         #expect(landscape.step != narrow.step) // 步长确实变了，旧偏移不再居中。
         #expect(pages[C.realPage(of: 12, in: ids)!].posterID == 12)
         // 克隆页上的海报回到它的真页，不会落到另一张同海报的克隆上。
-        #expect(C.realPage(of: pages.last!.posterID, in: ids) == 1)
-        #expect(C.realPage(of: pages[0].posterID, in: ids) == 4)
+        // 缓冲区的海报都能反查到中间组同一张，不会落到别组。
+        #expect(C.realPage(of: pages.last!.posterID, in: ids) == first + 2)
+        #expect(C.realPage(of: pages[0].posterID, in: ids) == first)
         #expect(C.realPage(of: 99, in: ids) == nil)
-        #expect(pages[2].realPage(in: ids) == 2)
+        #expect(pages[first + 1].realPage(in: ids) == first + 1)
         #expect(C.pages(for: [42]).first?.realPage(in: [42]) == 0)
 
         // 转屏会重建 PopularHero，只有外层持有的 selectedID 留下来：首帧必须落回
@@ -254,9 +273,9 @@ struct PopularHeroCarouselTests {
             // 版式不参与 pages，横屏分栏 229 宽时下标与海报的对应完全不变。
             #expect(pages[page ?? -1].pageIndex == page)
         }
-        #expect(C.initialPage(selectedID: 10, in: ids) == 1) // 冷启动/第一张
-        #expect(C.initialPage(selectedID: nil, in: ids) == 1)
-        #expect(C.initialPage(selectedID: 99, in: ids) == 1) // 已下线的选中项回第一张
+        #expect(C.initialPage(selectedID: 10, in: ids) == first) // 冷启动/第一张
+        #expect(C.initialPage(selectedID: nil, in: ids) == first)
+        #expect(C.initialPage(selectedID: 99, in: ids) == first) // 已下线的选中项回第一张
         #expect(C.initialPage(selectedID: 42, in: [42]) == 0)
         #expect(C.initialPage(selectedID: 42, in: []) == nil)
     }

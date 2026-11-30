@@ -4,9 +4,9 @@
 //
 //  推荐页（竖版焦点区 + 横向货架）的数据装配。
 //
-//  四行固定（Ato 2739 / 2820）：热门番组 / 本季新番 / 综合排名 / 收藏榜，每行 10 条
+//  四行固定（Ato 2739 / 2820）：本季新番 / 热门番组 / 综合排名 / 收藏榜，每行 10 条
 //  （LP 2740：一个分组十条差不多，滑不到的点「更多」）。
-//  焦点区吃第一行的前 5 条，不单独发请求。
+//  焦点区吃热门番组那行的前 10 条，不单独发请求；热门番组货架也完整显示这 10 条。
 //
 //  取数口径（LP 2733 / Ato 2734 / LP 2827）：
 //  * 进页面先把缓存画出来，再后台刷新，冷启动不空页等网；
@@ -23,7 +23,7 @@ final class PopularController {
     /// 每行条数。LP 定的「一个分组十条」。
     static let rowSize = 10
     /// 焦点区最多几张。
-    static let heroLimit = 5
+    static let heroLimit = 10
 
     private(set) var rows: [PopularRow] = []
     /// 每行货架需要抑制缩放源的重复番剧 ID 缓存（避免在视图 body 中逐帧重算）。
@@ -33,10 +33,9 @@ final class PopularController {
     /// 四行全空且网络也失败。
     private(set) var isFailed = false
 
-    /// 焦点区那几张：热门番组的前 5 条。
+    /// 焦点区那几张：热门番组的前 10 条。
     ///
-    /// 单独存一份而不是从第一行取：热门番组那行要把这几部剔掉（LP 2809），
-    /// 剔完之后焦点区就没法再从行里取到自己了。
+    /// 单独存一份供轮播字段补全使用；热门番组货架不剔除这些条目，仍完整显示这 10 条。
     private(set) var heroItems: [PopularPoster] = []
 
     private let cache = PopularRowCache.shared
@@ -55,8 +54,8 @@ final class PopularController {
 
     private var specs: [RowSpec] {
         [
-            RowSpec(name: "trending", title: String(localized: "热门番组"), ttl: PopularRowCache.TTL.fast, list: .trending),
             RowSpec(name: "season", title: String(localized: "本季新番"), ttl: PopularRowCache.TTL.slow, list: .season),
+            RowSpec(name: "trending", title: String(localized: "热门番组"), ttl: PopularRowCache.TTL.fast, list: .trending),
             RowSpec(name: "ranked", title: String(localized: "综合排名"), ttl: PopularRowCache.TTL.slow, list: .ranked),
             // 收藏数变得慢，跟综合排名同档走慢缓存（Ato 2820）。
             RowSpec(name: "collected", title: String(localized: "收藏榜"), ttl: PopularRowCache.TTL.slow, list: .collected),
@@ -180,19 +179,16 @@ final class PopularController {
 
     /// 把一组条目装成一行。
     ///
-    /// 热门番组那行要把焦点区露过面的几条剔掉（LP 2809，按 bangumi id 去重）：
-    /// 焦点区吃这份清单的前 5 条，那一行只放剩下的，所以这一行取数要一次多要 5 条，
-    /// 剔完才还是满的 10 条。
+    /// 热门番组那行和焦点区展示同一批条目：焦点区取前 10 条，货架也直接取前 10 条，不做剔除。
     private func makeRow(_ spec: RowSpec, items: [PopularPoster]) -> PopularRow {
         guard spec.name == "trending" else {
             return PopularRow(id: spec.name, title: spec.title, items: items, list: spec.list)
         }
         setHeroItems(Array(items.prefix(Self.heroLimit)))
-        let heroIDs = Set(heroItems.map(\.id))
         return PopularRow(
             id: spec.name,
             title: spec.title,
-            items: Array(items.filter { !heroIDs.contains($0.id) }.prefix(Self.rowSize)),
+            items: Array(items.prefix(Self.rowSize)),
             list: spec.list
         )
     }
@@ -287,8 +283,8 @@ final class PopularController {
     }
 
     private static func fetchTrending() async -> [PopularPoster] {
-        // 多要 5 条：焦点区拿走前 5，下面那行剔掉它们之后才还是满的 10 条。
-        let limit = rowSize + heroLimit
+        // 焦点区和货架都想展示同样的 10 条，只按两者中较大的条数拉一次。
+        let limit = max(rowSize, heroLimit)
         let items = BangumiAcceleration.isMirrorEnabled
             ? await BangumiAPI.mirrorPopular(limit: limit, offset: 0)
             : await BangumiAPI.trends(limit: limit, offset: 0)

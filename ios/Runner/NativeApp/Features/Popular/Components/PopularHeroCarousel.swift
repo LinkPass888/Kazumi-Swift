@@ -236,39 +236,42 @@ enum PopularHeroCarousel {
         -abs(Double(index) - continuousIndex)
     }
 
-    /// main 风格分页：首尾各一页克隆，真页下标从 1 开始。
+    /// 首尾各保留多少组完整海报。一次 idle 就归位到中间组，缓冲不会累积消耗；
+    /// 顶部焦点区是 10 张，10 组共 10×(2×10+1)=210 页连续滚动空间，足够承接原生惯性甩动。
+    /// 用 LazyHStack 只实例化可见区附近的页，注册成本不随总数线性增长。
+    static let bufferCount = 10
+
+    /// 大缓冲分页：中间一组真页，首尾各 `bufferCount` 组完整副本。
+    /// 任意方向甩动都有后续页，不会撞到数组边界。
     ///
-    /// - `posterID`：实际海报 id。首尾克隆使用 `[ids.last] + ids + [ids.first]`，
-    ///   和真页 `items[pages[i].posterIndex]` 完全对应。
+    /// - `posterID`：真实海报 id，按 `ids` 取模。
+    /// - `posterIndex`：相对 `items`（真数据数组）的下标。
     /// - `pageIndex`：`pages` 数组下标，也就是 `scrollPosition(id:)` 的稳定 identity。
-    /// - `posterIndex`：相对 `items`（真数据数组）的下标，用 `items[posterIndex]` 取海报。
     ///
-    /// 空数组返回空，单个元素返回单页；两个真页以上才首尾克隆。
+    /// 空数组返回空，单个元素只返回真页；两个真页以上才加缓冲。
     static func pages(for ids: [Int]) -> [Page] {
         guard ids.count > 1 else {
             return ids.enumerated().map {
                 Page(pageIndex: $0.offset, posterIndex: $0.offset, posterID: $0.element)
             }
         }
-        var result: [Page] = [
-            Page(pageIndex: 0, posterIndex: ids.count - 1, posterID: ids.last!)
-        ]
-        for (offset, id) in ids.enumerated() {
-            result.append(Page(pageIndex: offset + 1, posterIndex: offset, posterID: id))
+        let count = ids.count
+        let total = count * (2 * bufferCount + 1)
+        return (0..<total).map { page in
+            let slot = page / count
+            let posterIndex = page % count
+            return Page(pageIndex: page, posterIndex: posterIndex, posterID: ids[posterIndex],
+                        group: slot - bufferCount)
         }
-        result.append(
-            Page(pageIndex: ids.count + 1, posterIndex: 0, posterID: ids.first!)
-        )
-        return result
     }
 
     struct Page: Identifiable, Equatable {
-        /// main 风格：identity 与 scrollPosition 都使用 pages 数组下标。
+        /// `pages` 数组下标，也是 `scrollPosition(id:)` 的 identity。
         let pageIndex: Int
-        /// `items` 中的下标，克隆首尾用 `items.last` / `items.first`。
         let posterIndex: Int
-        /// 实际海报 id，克隆首尾用 `ids.last` / `ids.first`。
         let posterID: Int
+        /// 相对中间真页组的偏移：0 是真页，-bufferCount..<bufferCount 是缓冲组。
+        let group: Int
         var id: Int { pageIndex }
 
         /// 这张海报在 `ids` 里的真页下标（与版式无关）；不在列表中返回 nil。
@@ -277,17 +280,29 @@ enum PopularHeroCarousel {
         }
     }
 
+    /// 中间组第一张真页的下标。也是 `initialPage` 的落点。
+    static func firstRealPage(in ids: [Int]) -> Int {
+        ids.count * bufferCount
+    }
+
+    /// 停在缓冲区时，`posterID` 在中间组里对应的页下标；本来就在中间组则原样返回。
+    static func centeredPage(for page: Int, in ids: [Int]) -> Int? {
+        guard ids.count > 1 else { return ids.isEmpty ? nil : 0 }
+        guard page >= 0, page < ids.count * (2 * bufferCount + 1) else { return nil }
+        return firstRealPage(in: ids) + page % ids.count
+    }
+
     /// 真页下标只由海报顺序决定，转屏或换版式后仍然指向同一张。
     static func realPage(of posterID: Int, in ids: [Int]) -> Int? {
         guard let offset = ids.firstIndex(of: posterID) else { return nil }
-        return ids.count > 1 ? offset + 1 : offset
+        return firstRealPage(in: ids) + offset
     }
 
     /// 视图首次出现时落在哪一页：外层选中的海报（转屏前正在看的那张）的真页；
-    /// 没有选中项（冷启动）就是第一张真页。两个分支都不会落在末尾克隆上。
+    /// 没有选中项（冷启动）就是中间组第一张。两个分支都不会落在缓冲区。
     static func initialPage(selectedID: Int?, in ids: [Int]) -> Int? {
         guard !ids.isEmpty else { return nil }
-        // 选中的海报已不在列表里时，回到第一张。
+        // 选中的海报已不在列表里时，回到中间组第一张。
         let posterID = selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? ids[0]
         return realPage(of: posterID, in: ids)
     }

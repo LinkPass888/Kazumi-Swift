@@ -19,6 +19,11 @@ struct PopularHero: View {
     @State private var currentID: Int?
     /// Cover Flow 的浮点索引：只用于卡片外层 zIndex，越靠近中心的卡片越在上层。
     @State private var continuousIndex: Double = 0
+    /// 是否正在无声归位。静默改 pageIndex 后系统还会发 geometry/phase 事件，
+    /// 用一个标记挡住回环，直到落到目标页才放行。
+    @State private var isRecentr = false
+    /// 每次无声落位自增；后续请求让旧 Task 提前退出，转屏时不会被半途的归位覆盖。
+    @State private var recentrGeneration = 0
     /// 是否正在手势/动画滚动；参考 main 的成熟分页逻辑。
     @State private var isScrolling = false
     @State private var loadedImages: [String: UIImage] = [:]
@@ -97,14 +102,14 @@ struct PopularHero: View {
         .onChange(of: size) { _, _ in restoreSelection() }
         .onChange(of: isScrolling) { _, scrolling in
             guard !scrolling else { return }
-            settleIfOnClone()
+            // 惯性停下后先按当前页归位到中间组；甩得再快也不会撞到缓冲区边界。
+            recenterToMiddleGroup()
         }
         .onChange(of: pageIndex) { _, newValue in
             guard let newValue, pages.indices.contains(newValue) else { return }
             currentID = pages[newValue].posterID
             selectedID = currentID
             lastPageChangeAt = Date()
-            recenterIfNeeded(landed: newValue)
         }
         .onChange(of: isHeroActive) { _, active in
             if active { lastPageChangeAt = Date() }
@@ -218,6 +223,8 @@ struct PopularHero: View {
             )
             // 转屏/安全区变化后 ScrollView 留下的旧像素偏移在这里无声纠正。
             recentreIfNeeded(focus: focus)
+            // 缓冲区归位只在真正 idle 时做，手势/惯性期间不动，保留原生滚动。
+            recenterToMiddleGroup()
         }
         .onScrollPhaseChange { _, phase, _ in
             // main 风格只维护 isScrolling；Cover Flow 距离只用于视觉，不参与落点确认。
@@ -469,7 +476,15 @@ struct PopularHero: View {
         PopularHeroCarousel.pages(for: items.map(\.id))
     }
 
-    private var firstRealPage: Int { items.count > 1 ? 1 : 0 }
+    private var firstRealPage: Int { PopularHeroCarousel.firstRealPage(in: items.map(\.id)) }
+
+    /// 判断一页是否属于中间真页组；缓冲区的页会在 idle 时无声归位。
+    private func isInMiddleGroup(_ index: Int) -> Bool {
+        let ids = items.map(\.id)
+        guard ids.count > 1 else { return ids.isEmpty ? false : index == 0 }
+        let first = PopularHeroCarousel.firstRealPage(in: ids)
+        return index >= first && index < first + ids.count
+    }
 
     private var current: PopularPoster? {
         items.first { $0.id == (currentID ?? items.first?.id) }
@@ -494,15 +509,42 @@ struct PopularHero: View {
 
     /// 无声落到指定页。`scrollPosition(id:)` 对相同的 id 不会重新滚动，
     /// 所以已在该页的 id 上时先清空、下一轮再落回；期间偏移不变，不会看到跳动。
+    /// 调用者不再需要自己记标记：归位期间 geometry 回调再次进来会被 `isRecentr` 挡住。
     private func landSilently(on page: Int?) {
-        guard let page, pages.indices.contains(page) else {
-            withTransaction(silentScrollTransaction) { pageIndex = nil }
-            return
-        }
+        let ids = items.map(\.id)
+        let target = page.flatMap { PopularHeroCarousel.centeredPage(for: $0, in: ids) }
+        isRecentr = true
+        recentrGeneration += 1
+        let generation = recentrGeneration
         withTransaction(silentScrollTransaction) { pageIndex = nil }
         Task { @MainActor in
-            withTransaction(silentScrollTransaction) { pageIndex = page }
+            guard generation == recentrGeneration, !Task.isCancelled else { return }
+            withTransaction(silentScrollTransaction) { pageIndex = target }
+            isRecentr = false
         }
+    }
+
+    /// 只在真正 idle、目前停在缓冲区时触发；目标是中间组里同一张海报的页。
+    /// 静默改 pageIndex 会再发 geometry/phase 事件，此时 `isRecentr` 为真或已落中间组，
+    /// 两个条件都不会满足，因此不会反复归位。
+    private func recenterToMiddleGroup() {
+        guard !isRecentr, !isScrolling, readerPoster == nil, let index = pageIndex else { return }
+        let ids = items.map(\.id)
+        guard ids.count > 1, !isInMiddleGroup(index) else { return }
+        guard let target = PopularHeroCarousel.centeredPage(for: index, in: ids), target != index else { return }
+        landSilently(on: target)
+    }
+
+    /// ScrollView 保留旧像素偏移时无声纠正；已经在中间组，只修偏移不换海报。
+    private func recentreIfNeeded(focus: ScrollFocus) {
+        guard !isRecentr, let page = pageIndex, !isScrolling, readerPoster == nil else { return }
+        guard items.count > 1, isInMiddleGroup(page) else { return }
+        let error = PopularHeroCarousel.centeringErrorX(
+            pageIndex: page, visibleMidX: focus.visibleMidX, contentInsetX: focus.contentInsetX,
+            cardWidth: focus.cardWidth, step: focus.step
+        )
+        guard abs(error) > PopularHeroCarousel.recentreTolerance else { return }
+        landSilently(on: page)
     }
 
     private var silentScrollTransaction: Transaction {
@@ -514,49 +556,10 @@ struct PopularHero: View {
         return transaction
     }
 
-    private func realPageIndex(for index: Int) -> Int? {
-        guard items.count > 1 else { return nil }
-        if index == 0 { return items.count }
-        if index == pages.count - 1 { return 1 }
-        return nil
-    }
-
-    private func settleIfOnClone() {
-        guard let index = pageIndex, let real = realPageIndex(for: index) else { return }
-        withTransaction(silentScrollTransaction) { pageIndex = real }
-    }
-
-    private func recenterIfNeeded(landed: Int) {
-        guard items.count > 1 else { return }
-        let target: Int?
-        if landed == 0 {
-            target = items.count
-        } else if landed == pages.count - 1 {
-            target = 1
-        } else {
-            target = nil
-        }
-        guard let target else { return }
-        Task {
-            for _ in 0..<40 {
-                if pageIndex != landed { return }
-                if !isScrolling { break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard pageIndex == landed, !isScrolling else { return }
-            try? await Task.sleep(for: .milliseconds(120))
-            guard pageIndex == landed, !isScrolling else { return }
-            withTransaction(silentScrollTransaction) { pageIndex = target }
-        }
-    }
-
     private func advanceCover() {
         guard items.count > 1 else { return }
         let from = pageIndex ?? firstRealPage
-        if let real = realPageIndex(for: from) {
-            withTransaction(silentScrollTransaction) { pageIndex = real }
-            return
-        }
+        // 大缓冲下 +1 永远落在 pages 内；不会撞墙，也不往回翻。
         let next = from + 1
         guard pages.indices.contains(next) else { return }
         withAnimation(.easeInOut(duration: 0.55)) { pageIndex = next }
@@ -575,11 +578,12 @@ struct PopularHero: View {
         let base = pageIndex ?? firstRealPage
         let adjacent = base + offset
         if !reduceMotion, pages.indices.contains(adjacent) {
-            // 读屏跨首尾也去相邻的克隆页，不反向扫过所有真页。
-            withAnimation(.easeInOut(duration: 0.25)) { pageIndex = pages[adjacent].pageIndex }
+            // 读屏跨首尾也去相邻页，不反向扫过所有真页。
+            withAnimation(.easeInOut(duration: 0.25)) { pageIndex = adjacent }
         } else {
+            // Reduce Motion 下直接落到中间组的同海报页，不做动画。
             let count = items.count
-            let target = ((base - firstRealPage) + offset + count) % count + firstRealPage
+            let target = firstRealPage + ((base - firstRealPage + offset) % count + count) % count
             jump(to: target)
         }
     }
