@@ -61,9 +61,14 @@ struct PopularHeroPlaybackTests {
             [record(rule: "已装规则", name: "  ", address: "  ")],
             [record(rule: "已删除", address: "vod_12")]
         ] {
-            PopularHeroPlayback.push(poster, history: history, router: router, isRuleInstalled: { $0 == "已装规则" })
-            #expect(router.popularPath == [.bangumiSources(bangumiID: 42)])
-            router.popToRoot()
+            var openedInlineSheet = false
+            PopularHeroPlayback.push(
+                poster, history: history, router: router,
+                isRuleInstalled: { $0 == "已装规则" },
+                openSources: { openedInlineSheet = true }
+            )
+            #expect(openedInlineSheet)
+            #expect(router.popularPath.isEmpty)
         }
     }
 

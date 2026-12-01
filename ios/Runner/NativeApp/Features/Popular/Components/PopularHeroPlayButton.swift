@@ -56,6 +56,14 @@ struct PopularHeroPlayButton: View {
                     pluginName: record.sourceRuleName,
                     number: record.episodeNumber
                 ) != nil
+            },
+            openSources: {
+                PopularHeroPlayback.presentSources(
+                    for: poster,
+                    router: router,
+                    library: library,
+                    plugins: environment.plugins
+                )
             }
         )
     }
@@ -68,7 +76,8 @@ enum PopularHeroPlayback {
         history: [WatchRecord],
         router: AppRouter,
         isRuleInstalled: (String) -> Bool,
-        hasLocalEpisode: (WatchRecord) -> Bool = { _ in false }
+        hasLocalEpisode: (WatchRecord) -> Bool = { _ in false },
+        openSources: (() -> Void)? = nil
     ) {
         // 只从推荐根页进入；第一下同步填入路径，过渡期间第二下（即使已换卡）也不叠页。
         guard poster.id > 0, router.selectedDestination == .popular,
@@ -91,7 +100,11 @@ enum PopularHeroPlayback {
             }
 
         guard let record else {
-            router.push(.bangumiSources(bangumiID: poster.id))
+            if let openSources {
+                openSources()
+            } else {
+                router.push(.bangumiSources(bangumiID: poster.id))
+            }
             return
         }
         let source = sourceAddress(record).map { address in
@@ -112,16 +125,113 @@ enum PopularHeroPlayback {
         ))
     }
 
-    /// 播放器的「返回选源」从推荐卡直达播放时会退回根页，不经过详情页的重弹逻辑。
-    static func reopenSourcesAfterFailedResume(from previous: [AppRoute], router: AppRouter) {
+    /// 原页通过根层 `SourceSheetCoordinator` 弹出选源面板（对齐 main 行为，不推入详情页）。
+    static func presentSources(
+        for poster: PopularPoster,
+        router: AppRouter,
+        library: LibraryStore,
+        plugins: PluginRepository
+    ) {
+        presentSources(
+            bangumiID: poster.id,
+            fallbackItem: BangumiItem(
+                id: poster.id,
+                name: poster.name,
+                nameCn: poster.nameCn,
+                summary: poster.summary,
+                airDate: poster.airDate,
+                images: poster.imageURL.isEmpty ? [:] : ["large": poster.imageURL],
+                ratingScore: poster.rating,
+                eps: poster.totalEpisodes
+            ),
+            router: router,
+            library: library,
+            plugins: plugins
+        )
+    }
+
+    static func presentSources(
+        bangumiID: Int,
+        fallbackItem: BangumiItem? = nil,
+        router: AppRouter,
+        library: LibraryStore,
+        plugins: PluginRepository
+    ) {
+        guard bangumiID > 0,
+              router.selectedDestination == .popular,
+              router.popularPath.isEmpty,
+              router.pendingExternalLink == nil else { return }
+
+        let infoController: InfoController
+        if let cached = SourceSheetCoordinator.shared.cachedController(for: bangumiID) {
+            infoController = cached
+        } else {
+            let entry = library.entry(for: bangumiID)
+            let item = BangumiSubjectCache.shared.item(for: bangumiID)
+                ?? fallbackItem
+                ?? BangumiItem(
+                    id: bangumiID,
+                    name: entry?.name ?? "",
+                    nameCn: entry?.nameCn ?? ""
+                )
+            let created = InfoController(item: item, plugins: plugins)
+            if let cachedEpisodes = BangumiSubjectCache.shared.memoryEpisodes(for: bangumiID),
+               created.episodes.isEmpty {
+                created.replaceEpisodes(cachedEpisodes)
+            }
+            SourceSheetCoordinator.shared.cacheController(created)
+            infoController = created
+        }
+
+        SourceSheetCoordinator.shared.present(
+            controller: infoController,
+            onPlay: { pluginName, result in
+                guard router.pendingExternalLink == nil,
+                      SourceSheetCoordinator.shared.isPresented else { return }
+                SourceSheetCoordinator.shared.cacheController(infoController)
+                SourceSheetCoordinator.shared.dismiss()
+                let point = library.resumePoint(for: bangumiID, pluginName: pluginName)
+                router.push(
+                    .player(
+                        bangumiID: bangumiID,
+                        episode: point?.episode ?? 1,
+                        source: PlaybackSource(
+                            pluginName: pluginName,
+                            itemName: result.name,
+                            detailURL: result.src,
+                            directMediaURL: MediaUtility.isMediaURL(result.src) ? result.src : nil
+                        ),
+                        resumeRoad: point?.road,
+                        resumeFromHistory: true,
+                        resumeRule: nil
+                    )
+                )
+            },
+            onOpenRuleShop: {
+                guard router.pendingExternalLink == nil,
+                      SourceSheetCoordinator.shared.isPresented else { return }
+                SourceSheetCoordinator.shared.dismiss()
+                router.push(.pluginShop)
+            }
+        )
+    }
+
+    /// 播放器的「返回选源」从推荐卡直达播放时会退回根页，在当前页重新弹出选源面板。
+    static func reopenSourcesAfterFailedResume(
+        from previous: [AppRoute],
+        router: AppRouter,
+        library: LibraryStore? = nil,
+        plugins: PluginRepository? = nil
+    ) {
         guard router.selectedDestination == .popular, router.popularPath.isEmpty,
               router.pendingExternalLink == nil, previous.count == 1,
-              case .player(let id, _, _, _, true, .some(_)) = previous[0],
+              case .player(let id, _, _, _, _, _) = previous[0],
               SourceSheetCoordinator.shared.consumeShouldReopenSourcesOnReturn(for: id) else { return }
-        Task { @MainActor in
-            guard router.selectedDestination == .popular,
-                  router.popularPath.isEmpty,
-                  router.pendingExternalLink == nil else { return }
+        if let library, let plugins {
+            Task { @MainActor in
+                presentSources(bangumiID: id, router: router, library: library, plugins: plugins)
+            }
+        } else {
             router.push(.bangumiSources(bangumiID: id))
         }
     }
