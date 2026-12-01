@@ -12,6 +12,7 @@ struct PopularHeroLayout: Layout {
     var fit: Fit = .fixed
     var artworkMetrics: PopularHeroCarousel.ArtworkMetrics? = nil
     var selectedArtwork: Int? = nil
+    var minLineHeight: CGFloat = 0
 
     static func tabletArtworkBottomInset(in slot: CGFloat) -> CGFloat { min(6, slot * 0.1) }
 
