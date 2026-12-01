@@ -69,6 +69,9 @@ struct PopularHeroPlaybackTests {
             )
             #expect(openedInlineSheet)
             #expect(router.popularPath.isEmpty)
+            #expect(PopularHeroPlayback.resumableRecord(
+                for: poster, history: history, isRuleInstalled: { $0 == "已装规则" }
+            ) == nil)
         }
     }
 

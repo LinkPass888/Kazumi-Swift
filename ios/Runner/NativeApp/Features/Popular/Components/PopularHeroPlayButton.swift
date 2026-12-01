@@ -10,8 +10,24 @@ struct PopularHeroPlayButton: View {
     @Environment(AppEnvironment.self) private var environment: AppEnvironment?
     @Environment(\.colorScheme) private var colorScheme
 
+    private var canResume: Bool {
+        guard let library, let environment else { return false }
+        return PopularHeroPlayback.resumableRecord(
+            for: poster,
+            history: library.history,
+            isRuleInstalled: { environment.plugins.isInstalled($0) },
+            hasLocalEpisode: { record in
+                environment.downloads.localURL(
+                    bangumiID: record.bangumiID,
+                    pluginName: record.sourceRuleName,
+                    number: record.episodeNumber
+                ) != nil
+            }
+        ) != nil
+    }
+
     var body: some View {
-        let title: LocalizedStringKey = library?.record(for: poster.id) == nil ? "开始观看" : "继续观看"
+        let title: LocalizedStringKey = canResume ? "继续观看" : "开始观看"
         Self.styledButton(title: title, expanded: expanded, colorScheme: colorScheme, action: play)
             .accessibilityLabel(Text(title))
             .accessibilityValue(poster.displayName.isEmpty ? Text("未知番剧") : Text(verbatim: poster.displayName))
@@ -71,19 +87,13 @@ struct PopularHeroPlayButton: View {
 
 @MainActor
 enum PopularHeroPlayback {
-    static func push(
-        _ poster: PopularPoster,
+    static func resumableRecord(
+        for poster: PopularPoster,
         history: [WatchRecord],
-        router: AppRouter,
         isRuleInstalled: (String) -> Bool,
-        hasLocalEpisode: (WatchRecord) -> Bool = { _ in false },
-        openSources: (() -> Void)? = nil
-    ) {
-        // 只从推荐根页进入；第一下同步填入路径，过渡期间第二下（即使已换卡）也不叠页。
-        guard poster.id > 0, router.selectedDestination == .popular,
-              router.popularPath.isEmpty, router.pendingExternalLink == nil else { return }
-
-        let record = history.lazy
+        hasLocalEpisode: (WatchRecord) -> Bool = { _ in false }
+    ) -> WatchRecord? {
+        history.lazy
             .filter {
                 $0.bangumiID == poster.id && $0.episodeNumber > 0 && $0.roadIndex >= 0
                     && ($0.progressSeconds > 0 || $0.durationSeconds > 0)
@@ -98,6 +108,26 @@ enum PopularHeroPlayback {
                 }
                 return hasLocalEpisode(record)
             }
+    }
+
+    static func push(
+        _ poster: PopularPoster,
+        history: [WatchRecord],
+        router: AppRouter,
+        isRuleInstalled: (String) -> Bool,
+        hasLocalEpisode: (WatchRecord) -> Bool = { _ in false },
+        openSources: (() -> Void)? = nil
+    ) {
+        // 只从推荐根页进入；第一下同步填入路径，过渡期间第二下（即使已换卡）也不叠页。
+        guard poster.id > 0, router.selectedDestination == .popular,
+              router.popularPath.isEmpty, router.pendingExternalLink == nil else { return }
+
+        let record = resumableRecord(
+            for: poster,
+            history: history,
+            isRuleInstalled: isRuleInstalled,
+            hasLocalEpisode: hasLocalEpisode
+        )
 
         guard let record else {
             if let openSources {
