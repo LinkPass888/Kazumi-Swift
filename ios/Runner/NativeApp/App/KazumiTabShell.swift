@@ -18,7 +18,7 @@ import UIKit
 struct KazumiTabShell: View {
     @Environment(AppRouter.self) private var router
     @Environment(SettingsStore.self) private var settings
-    @Environment(AppEnvironment.self) private var appEnvironment
+    @Environment(AppEnvironment.self) private var environment
     @State private var hasCompletedLaunchNotificationRefresh = false
     @State private var lastForegroundNotificationCheckAt: Date?
 
