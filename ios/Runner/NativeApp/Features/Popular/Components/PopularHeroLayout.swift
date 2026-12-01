@@ -16,10 +16,15 @@ struct PopularHeroLayout: Layout {
 
     static func tabletArtworkBottomInset(in slot: CGFloat) -> CGFloat { min(6, slot * 0.1) }
 
-    /// 在档位边界逐点让出空间，避免窗口只长 1pt 时封面反而骤缩一整行。
+    /// 在档位边界逐点让出空间，避免窗口只长 1pt 时封面反而骤缩一整行；
+    /// 即使在手机横屏这类较矮高度也预留至少一行简介（含顶部 6pt 间距），不因标题单双行而时有时无。
     static func summaryReserve(height: CGFloat, lineHeight: CGFloat) -> CGFloat {
-        let threeLines = 3 * max(0, lineHeight)
-        return min(threeLines, max(0, height - 399)) + min(threeLines, max(0, height - 559))
+        let line = max(0, lineHeight)
+        guard line > 0 else { return 0 }
+        let oneLine = line + 6
+        let twoLines = 2 * line
+        let threeLines = 3 * line
+        return oneLine + min(twoLines, max(0, height - 399)) + min(threeLines, max(0, height - 559))
     }
 
     struct Heights: Equatable {

@@ -497,6 +497,47 @@ struct PopularHeroLayoutTests {
         #expect(abs(layout.horizontalMargin + layout.slotWidth / 2 - feed.cardWidth / 2) < 0.001)
     }
 
+    @Test("iPhone 横屏分栏下无论片名长短都稳定留出简介，不会有的显示一行有的不显示")
+    func landscapePhoneColumnsShowSummaryForBothShortAndLongTitles() throws {
+        let feed = PopularScreen.FeedLayout(size: CGSize(width: 744, height: 300))
+        #expect(feed.mode == .columns)
+        #expect(feed.heroFit == .landscape)
+        #expect(PopularHeroLayout.summaryReserve(height: feed.heroSize.height, lineHeight: 17) >= 23)
+
+        let imageSize = CGSize(width: 120, height: 180)
+        let image = UIGraphicsImageRenderer(size: imageSize).image { context in
+            context.cgContext.setFillColor(UIColor.red.cgColor)
+            context.fill(CGRect(origin: .zero, size: imageSize))
+        }
+        let shortTitle = PopularPoster(
+            id: 1, name: "短片名", summary: "这是一段用来确认横屏简介稳定显示的剧情简介内容。",
+            airDate: "2026-10-01", rating: 9.1, totalEpisodes: 12
+        )
+        let longTitle = PopularPoster(
+            id: 2, name: "这是一部名字非常非常长在窄分栏里本来会折成两行的番剧完整标题",
+            summary: "这是一段用来确认横屏简介稳定显示的剧情简介内容。",
+            airDate: "2026-10-01", rating: 9.1, totalEpisodes: 12
+        )
+        let emptySummary = PopularPoster(
+            id: 3, name: "这是一部名字非常非常长在窄分栏里本来会折成两行的番剧完整标题",
+            summary: "",
+            airDate: "2026-10-01", rating: 9.1, totalEpisodes: 12
+        )
+
+        func renderedHeight(_ poster: PopularPoster) throws -> Int {
+            try snapshot(hero(size: feed.heroSize, items: [poster], initialImage: image,
+                              coverFlowMode: feed.coverFlowMode, layoutFit: feed.heroFit,
+                              maxSummaryLines: feed.maxSummaryLines)).height
+        }
+
+        let emptyHeight = try renderedHeight(emptySummary)
+        let shortHeight = try renderedHeight(shortTitle)
+        let longHeight = try renderedHeight(longTitle)
+        #expect(shortHeight > emptyHeight)
+        #expect(longHeight > emptyHeight)
+        #expect(abs(shortHeight - longHeight) <= 1)
+    }
+
     @Test("无论简介有多少内容，先保留原有播放热区")
     func shortBudgetProtectsPlaybackBeforeSummary() {
         for fit: PopularHeroLayout.Fit in [.fixed, .landscape, .tabletPortrait] {

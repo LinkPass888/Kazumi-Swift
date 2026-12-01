@@ -82,7 +82,7 @@ struct PopularHero: View {
         )
         let lineHeight = UIFont.systemFont(ofSize: summarySize).lineHeight.rounded(.up)
         let reserve: CGFloat = if let maxSummaryLines {
-            CGFloat(maxSummaryLines) * lineHeight
+            CGFloat(maxSummaryLines) * lineHeight + 6
         } else {
             PopularHeroLayout.summaryReserve(height: size.height, lineHeight: lineHeight)
         }
@@ -379,10 +379,15 @@ struct PopularHero: View {
         router.push(.bangumiInfo(bangumiID: poster.id, zoom: false))
     }
 
+    /// 矮横屏（如 iPhone 横屏分栏）总高紧张，统一单行标题，既避免长标题吃光简介预算，也防止按钮随标题行数上下跳动。
+    private var prefersSingleLineTitle: Bool {
+        dynamicTypeSize.isAccessibilitySize || (layoutFit == .landscape && size.height < 320)
+    }
+
     private func heading(_ poster: PopularPoster) -> some View {
         let metadata = PopularHeroMetadata(poster: poster, locale: locale)
         return ViewThatFits(in: .vertical) {
-            if !dynamicTypeSize.isAccessibilitySize {
+            if !prefersSingleLineTitle {
                 heading(poster, lines: 2, metadata: metadata)
             }
             heading(poster, lines: 1, metadata: metadata)
@@ -393,12 +398,12 @@ struct PopularHero: View {
         .padding(.top, 6)
     }
 
-    /// 布局用两行标题作为标题槽的稳定预算，所以某一条只有一行时封面不会变大，
-    /// 换到两行时封面和标题首行也都不动，只把下方的简介空间让出来。
+    /// 布局用稳定的标题高度作为标题槽预算，向上取整对齐 SwiftUI 实际行高，
+    /// 避免预留高度比真实两行略矮导致 ViewThatFits 退回单行却仍占两行高度。
     private var headingReserveHeight: CGFloat {
-        let titleLine = UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight
-        let metadataLine = UIFont.systemFont(ofSize: metadataSize).lineHeight
-        let titleLines = dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        let titleLine = UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight.rounded(.up)
+        let metadataLine = UIFont.systemFont(ofSize: metadataSize).lineHeight.rounded(.up)
+        let titleLines = prefersSingleLineTitle ? 1 : 2
         return 6 + titleLine * CGFloat(titleLines) + 4 + metadataLine
     }
 

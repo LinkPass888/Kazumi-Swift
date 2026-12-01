@@ -43,7 +43,8 @@ struct PopularScreen: View {
                 )
                 let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
                 feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
-                                posterViewportOffsetX: viewport.posterOffsetX))
+                                posterViewportOffsetX: viewport.posterOffsetX,
+                                usesVerticalToolbar: usesVerticalToolbar))
                     // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
                     .frame(width: viewportSize.width, height: viewportSize.height)
                     .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
@@ -205,7 +206,7 @@ struct PopularScreen: View {
                 size: layout.heroSize,
                 posterViewportWidth: layout.mode == .narrow ? layout.posterViewportWidth : nil,
                 posterViewportOffsetX: layout.mode == .narrow ? layout.posterViewportOffsetX : 0,
-                coverFlowMode: layout.isLandscape ? .wide : .automatic,
+                coverFlowMode: layout.coverFlowMode,
                 layoutFit: layout.heroFit,
                 maxSummaryLines: layout.maxSummaryLines,
                 selectedID: $selectedHeroID
@@ -332,11 +333,15 @@ struct PopularScreen: View {
         let posterViewportWidth: CGFloat
         /// 海报视口相对正文 Hero 卡左边缘的位移，用来对齐不对称安全区。
         let posterViewportOffsetX: CGFloat
+        /// 系统把工具栏放在侧边竖栏（如 iPhone Duo 合起/展开）时，轮播视口有硬边界。
+        let usesVerticalToolbar: Bool
 
-        init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0) {
+        init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0,
+             usesVerticalToolbar: Bool = false) {
             self.size = size
             self.posterViewportWidth = posterViewportWidth ?? size.width
             self.posterViewportOffsetX = posterViewportOffsetX
+            self.usesVerticalToolbar = usesVerticalToolbar
         }
 
         struct HorizontalViewport {
@@ -380,6 +385,10 @@ struct PopularScreen: View {
 
         var maxSummaryLines: Int? { isStackedWithShelves ? 4 : nil }
 
+        var coverFlowMode: PopularHeroCarousel.LayoutMode {
+            isLandscape || usesVerticalToolbar ? .wide : .automatic
+        }
+
         var heroFit: PopularHeroLayout.Fit {
             if isLandscape { return .landscape }
             return mode == .wideStack ? .tabletPortrait : .stacked
@@ -407,7 +416,11 @@ struct PopularScreen: View {
             let topInset = mode == .columns ? columnsHeroTopInset : 12
             let available = max(1, size.height - topInset)
             if mode == .columns { return CGSize(width: cardWidth, height: available) }
-            let shelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
+            let fullShelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
+            // Duo 合起等带侧边竖栏的紧凑屏高度较矮，优先保住主封面不过度缩小，同时仍露出下方首行货架。
+            let shelfPreview = (usesVerticalToolbar && mode == .narrow)
+                ? min(fullShelfPreview, max(120, available - 404))
+                : fullShelfPreview
             let height = max(min(240, available), available - shelfPreview)
             return CGSize(width: cardWidth, height: height)
         }

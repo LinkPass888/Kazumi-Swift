@@ -129,8 +129,15 @@ enum PopularHeroCarousel {
         let wide = mode.isWide(viewport: viewport)
         let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes,
                                        availableHeight: availableHeight, mode: mode, reduceMotion: reduceMotion)
-        let spacing = Self.spacing(in: viewport, mode: mode, reduceMotion: reduceMotion)
-        let step = itemStep(cardWidth: cardWidth, spacing: spacing)
+        let baseSpacing = Self.spacing(in: viewport, mode: mode, reduceMotion: reduceMotion)
+        let baseStep = itemStep(cardWidth: cardWidth, spacing: baseSpacing)
+        let step: CGFloat
+        if wide, viewport < wideViewportThreshold, cardWidth > 0 {
+            step = compactWideStep(in: viewport, cardWidth: cardWidth, baseStep: baseStep, reduceMotion: reduceMotion)
+        } else {
+            step = baseStep
+        }
+        let spacing = step == baseStep ? baseSpacing : step - cardWidth
         return Layout(
             cardWidth: cardWidth,
             spacing: spacing,
@@ -139,6 +146,30 @@ enum PopularHeroCarousel {
             horizontalMargin: max(0, (viewport - step) / 2),
             isWide: wide
         )
+    }
+
+    /// 紧凑宽档（横屏分栏、Duo 合起避开竖栏等）：按实际显示宽度算出能完整放下的邻卡对数（3 张或 5 张），
+    /// 并把更外一层邻卡推到视口外，避免在竖栏或栏边被生硬截断或过度拥挤。
+    private static func compactWideStep(in viewport: CGFloat, cardWidth: CGFloat,
+                                        baseStep: CGFloat, reduceMotion: Bool) -> CGFloat {
+        let halfViewport = viewport / 2
+        let visiblePairs = [2, 1].first { count in
+            let t = transform(distance: CGFloat(count), reduceMotion: reduceMotion, sideOffset: wideSideOffset)
+            let outer = CGFloat(count) * baseStep + t.xOffset + projectedHalfWidth(width: cardWidth, transform: t)
+            return outer <= halfViewport + 0.001
+        } ?? 1
+        let outerTransform = transform(distance: CGFloat(visiblePairs), reduceMotion: reduceMotion,
+                                       sideOffset: wideSideOffset)
+        let nextTransform = transform(distance: CGFloat(visiblePairs + 1), reduceMotion: reduceMotion,
+                                      sideOffset: wideSideOffset)
+        let minStepToHideNext = (halfViewport - nextTransform.xOffset
+            + projectedHalfWidth(width: cardWidth, transform: nextTransform)) / CGFloat(visiblePairs + 1)
+        let maxStepToFitOuter = (halfViewport - outerTransform.xOffset
+            - projectedHalfWidth(width: cardWidth, transform: outerTransform)) / CGFloat(visiblePairs)
+        guard minStepToHideNext > baseStep, minStepToHideNext <= maxStepToFitOuter else {
+            return baseStep
+        }
+        return minStepToHideNext
     }
 
     /// 用卡宽归一化透视深度（不比按较长边归一化更乐观），取投影较宽的一侧。

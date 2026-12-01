@@ -396,6 +396,37 @@ struct PopularHeroCarouselTests {
         #expect(portrait.cardWidth == 234)
     }
 
+    @Test("Duo 合起避开侧边竖栏时按可用宽度排 3 张或 5 张完整封面，不截断更外层邻卡",
+          arguments: [CGSize(width: 336, height: 520), CGSize(width: 370, height: 560), CGSize(width: 420, height: 600)])
+    func verticalToolbarUsesDisplayableWidthWithoutCrowding(size: CGSize) {
+        let feed = PopularScreen.FeedLayout(size: size, posterViewportWidth: size.width,
+                                            posterViewportOffsetX: -16, usesVerticalToolbar: true)
+        #expect(feed.mode == .narrow)
+        #expect(feed.coverFlowMode == .wide)
+        #expect(feed.heroSize.height <= size.height - 12 - 120 + 0.001)
+
+        let images: [CGSize?] = [CGSize(width: 100, height: 150), CGSize(width: 100, height: 150)]
+        for reduceMotion in [false, true] {
+            let layout = C.layout(in: feed.posterViewportWidth, imageSizes: images,
+                                  availableHeight: 220, mode: feed.coverFlowMode, reduceMotion: reduceMotion)
+            #expect(layout.isWide)
+            let half = feed.posterViewportWidth / 2
+            let left = layout.projectedEdges(at: -1, reduceMotion: reduceMotion)
+            let right = layout.projectedEdges(at: 1, reduceMotion: reduceMotion)
+            #expect(abs(left.lowerBound + right.upperBound) < 0.001)
+            #expect(right.upperBound <= half + 0.001)
+            // 更外层邻卡推到视口外，避免在竖栏边界露出半截。
+            let second = layout.projectedEdges(at: 2, reduceMotion: reduceMotion)
+            #expect(second.lowerBound >= half - 0.001)
+            for i in 0...100 {
+                let progress = CGFloat(i) / 100
+                let first = layout.projectedEdges(at: -progress, reduceMotion: reduceMotion)
+                let next = layout.projectedEdges(at: 1 - progress, reduceMotion: reduceMotion)
+                #expect(next.lowerBound - first.upperBound >= C.wideNeighborGap - 0.001)
+            }
+        }
+    }
+
     @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")
     func depthFollowsContinuousIndex() {
         let continuous = 2.3
