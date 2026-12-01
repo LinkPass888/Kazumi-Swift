@@ -130,7 +130,7 @@ enum PopularHeroPlayback {
         for poster: PopularPoster,
         router: AppRouter,
         library: LibraryStore,
-        plugins: PluginRepository
+        plugins: PluginsController
     ) {
         presentSources(
             bangumiID: poster.id,
@@ -155,7 +155,7 @@ enum PopularHeroPlayback {
         fallbackItem: BangumiItem? = nil,
         router: AppRouter,
         library: LibraryStore,
-        plugins: PluginRepository
+        plugins: PluginsController
     ) {
         guard bangumiID > 0,
               router.selectedDestination == .popular,
@@ -221,7 +221,7 @@ enum PopularHeroPlayback {
         from previous: [AppRoute],
         router: AppRouter,
         library: LibraryStore? = nil,
-        plugins: PluginRepository? = nil
+        plugins: PluginsController? = nil
     ) {
         guard router.selectedDestination == .popular, router.popularPath.isEmpty,
               router.pendingExternalLink == nil, previous.count == 1,

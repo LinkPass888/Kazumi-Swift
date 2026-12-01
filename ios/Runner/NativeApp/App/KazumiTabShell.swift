@@ -18,7 +18,7 @@ import UIKit
 struct KazumiTabShell: View {
     @Environment(AppRouter.self) private var router
     @Environment(SettingsStore.self) private var settings
-    @Environment(AppEnvironment.self) private var environment
+    @Environment(AppEnvironment.self) private var appEnvironment
     @State private var hasCompletedLaunchNotificationRefresh = false
     @State private var lastForegroundNotificationCheckAt: Date?
 
@@ -129,7 +129,7 @@ private struct KazumiNavigationStack<Content: View>: View {
     @Namespace private var zoomNamespace
     @Environment(AppRouter.self) private var router
     @Environment(LibraryStore.self) private var library
-    @Environment(AppEnvironment.self) private var environment
+    @Environment(AppEnvironment.self) private var appEnvironment
 
     init(destination: AppDestination, @ViewBuilder content: @escaping (Namespace.ID) -> Content) {
         self.destination = destination
@@ -149,7 +149,7 @@ private struct KazumiNavigationStack<Content: View>: View {
                 from: previous,
                 router: router,
                 library: library,
-                plugins: environment.plugins
+                plugins: appEnvironment.plugins
             )
         }
     }
