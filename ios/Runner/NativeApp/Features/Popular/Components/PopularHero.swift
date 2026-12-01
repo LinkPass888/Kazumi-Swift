@@ -42,11 +42,14 @@ struct PopularHero: View {
     /// 由外层页面给出的 Cover Flow 排版模式；窄分栏不能按卡片自身宽度判横屏。
     private let coverFlowMode: PopularHeroCarousel.LayoutMode
     private let layoutFit: PopularHeroLayout.Fit
+    /// 与货架在同一列时限制最多显示行数；不在同列时为 nil，按高度尽量展示完整简介。
+    private let maxSummaryLines: Int?
 
     init(items: [PopularPoster], size: CGSize, posterViewportWidth: CGFloat? = nil,
          posterViewportOffsetX: CGFloat = 0,
          coverFlowMode: PopularHeroCarousel.LayoutMode = .automatic,
          layoutFit: PopularHeroLayout.Fit = .fixed,
+         maxSummaryLines: Int? = nil,
          initialImage: UIImage? = nil, selectedID: Binding<Int?>) {
         self.items = items
         self.size = size
@@ -55,6 +58,7 @@ struct PopularHero: View {
         self.posterViewportOffsetX = posterViewportOffsetX
         self.coverFlowMode = coverFlowMode
         self.layoutFit = layoutFit
+        self.maxSummaryLines = maxSummaryLines
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
@@ -77,10 +81,14 @@ struct PopularHero: View {
             mode: coverFlowMode, reduceMotion: reduceMotion
         )
         let lineHeight = UIFont.systemFont(ofSize: summarySize).lineHeight.rounded(.up)
-        let reserve = PopularHeroLayout.summaryReserve(height: size.height, lineHeight: lineHeight)
+        let reserve: CGFloat = if let maxSummaryLines {
+            CGFloat(maxSummaryLines) * lineHeight
+        } else {
+            PopularHeroLayout.summaryReserve(height: size.height, lineHeight: lineHeight)
+        }
 
         PopularHeroLayout(size: size, headingReserve: headingReserveHeight,
-                          detailsReserve: fit == .tabletPortrait ? min(reserve, 2 * lineHeight) : reserve,
+                          detailsReserve: reserve,
                           fit: fit, artworkMetrics: metrics,
                           selectedArtwork: current.flatMap { poster in items.firstIndex { $0.id == poster.id } },
                           minLineHeight: lineHeight) {
@@ -115,6 +123,7 @@ struct PopularHero: View {
         // 保证封面与标题/简介/播放始终是同一番。
         .onChange(of: coverFlowMode) { _, _ in restoreSelection() }
         .onChange(of: size) { _, _ in restoreSelection() }
+        .onChange(of: posterViewportWidth) { _, _ in restoreSelection() }
         .onChange(of: isScrolling) { _, scrolling in
             guard !scrolling else { return }
             // 惯性停下后先按当前页归位到中间组；甩得再快也不会撞到缓冲区边界。
@@ -227,13 +236,14 @@ struct PopularHero: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(readerPoster != nil)
-        // 倒影画在卡片下方，要进裁剪范围；左右仍按视口裁，横屏分栏不会压到货架。
+        // 倒影画在卡片下方，要进裁剪范围；左右严格按视口裁切，避免 Duo 合起时轮播渗到右侧竖栏下或横屏分栏压到货架。
         .scrollClipDisabled()
         .contentMargins(.horizontal, layout.horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $pageIndex, anchor: .center)
-        // 交互范围是实际视口；倒影仍可溢出，由现有外层滚动容器处理边界。
+        // 交互范围是实际视口；横向按视口裁剪，纵向放行倒影溢出。
         .frame(width: size.width, height: size.height)
+        .clipShape(HorizontalClipShape(verticalBleed: max(240, size.height)))
         .contentShape(.interaction, Rectangle())
         .onScrollGeometryChange(for: ScrollFocus.self) { geometry in
             ScrollFocus(
@@ -429,7 +439,7 @@ struct PopularHero: View {
             PopularHeroSummaryLayout {
                 Text(verbatim: preview)
                     .font(.system(size: summarySize))
-                    .lineLimit(nil)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : maxSummaryLines)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
@@ -451,6 +461,7 @@ struct PopularHero: View {
             }
         }
         .padding(.horizontal, 16)
+        .padding(.top, 6)
     }
 
     private func beginReading(_ poster: PopularPoster) {
@@ -469,6 +480,7 @@ struct PopularHero: View {
     private func actions(_ current: PopularPoster) -> some View {
         PopularHeroPlayButton(poster: current)
             .padding(.horizontal, 16)
+            .padding(.top, 8)
     }
 
     private func pageDescription(position: Int) -> Text {
@@ -858,5 +870,19 @@ private struct PopularCoverPlaceholder: View {
                 .font(.title3)
                 .foregroundStyle(.tertiary)
         }
+    }
+}
+
+/// 严格按横向视口裁剪轮播，纵向保留足够的溢出空间给底部镜像倒影。
+private struct HorizontalClipShape: Shape {
+    let verticalBleed: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(
+            x: rect.minX,
+            y: rect.minY - verticalBleed,
+            width: rect.width,
+            height: rect.height + 2 * verticalBleed
+        ))
     }
 }

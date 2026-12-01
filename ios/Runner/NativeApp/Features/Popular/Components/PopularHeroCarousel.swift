@@ -10,6 +10,8 @@ enum PopularHeroCarousel {
     /// 两侧邻卡向中心堆叠的负间距。窄屏保留 Cover Flow 观感；宽屏为了让两侧
     /// 邻卡整张可见，使用正间距把卡片完整排在视口里。
     static let itemSpacing: CGFloat = -24
+    /// 分栏模式（轮播与货架不在同列）用轻微负间距放大封面，使相邻封面间隔接近竖屏。
+    static let columnsItemSpacing: CGFloat = -2
     /// 宽档把一部分卡间空间还给封面；吸附槽仍以海报中心对齐。
     static let wideItemSpacing: CGFloat = 12
     /// 偏离一个完整步长时的最大倾角。
@@ -57,8 +59,12 @@ enum PopularHeroCarousel {
         viewport >= wideViewportThreshold
     }
 
-    static func spacing(in viewport: CGFloat, mode: LayoutMode = .automatic) -> CGFloat {
-        mode.isWide(viewport: viewport) ? wideItemSpacing : itemSpacing
+    static func spacing(in viewport: CGFloat, mode: LayoutMode = .automatic, reduceMotion: Bool = false) -> CGFloat {
+        guard mode.isWide(viewport: viewport) else { return itemSpacing }
+        if viewport < wideViewportThreshold {
+            return reduceMotion ? wideNeighborGap : columnsItemSpacing
+        }
+        return wideItemSpacing
     }
 
     static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
@@ -74,12 +80,12 @@ enum PopularHeroCarousel {
             // = step + 0.82*w/2，只需 >= W/2 就能一路铺到屏幕边缘被自然裁切。
             return min(max(0, viewport * narrowCardFraction), naturalWidth)
         }
-        let spacing = wideItemSpacing
+        let spacing = Self.spacing(in: viewport, mode: mode, reduceMotion: reduceMotion)
         let first = transform(distance: 1, reduceMotion: reduceMotion, sideOffset: wideSideOffset)
         let firstLimit = (viewport / 2 - first.xOffset - spacing) / (1 + projectedHalfWidth(width: 1, transform: first))
         let naturalCap = min(viewport * wideCardFraction, naturalWidth, firstLimit)
-        // 分栏不为第二层压缩封面，但也不把腾出的宽度全部用掉。
-        guard viewport >= wideViewportThreshold else { return max(0, min(naturalCap, viewport * 0.33)) }
+        // 分栏不为第二层压缩封面，按首层邻卡上限放大封面，使间隔接近竖屏。
+        guard viewport >= wideViewportThreshold else { return max(0, naturalCap) }
         // 完整宽屏仍按动画中的第二层留边，启用 Reduce Motion 时尺寸也不会因此放大。
         let second = transform(distance: 2, reduceMotion: false, sideOffset: wideSideOffset)
         let outerHalfWidth = projectedHalfWidth(width: 1, transform: second)
@@ -123,7 +129,7 @@ enum PopularHeroCarousel {
         let wide = mode.isWide(viewport: viewport)
         let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes,
                                        availableHeight: availableHeight, mode: mode, reduceMotion: reduceMotion)
-        let spacing = Self.spacing(in: viewport, mode: mode)
+        let spacing = Self.spacing(in: viewport, mode: mode, reduceMotion: reduceMotion)
         let step = itemStep(cardWidth: cardWidth, spacing: spacing)
         return Layout(
             cardWidth: cardWidth,

@@ -136,15 +136,25 @@ struct PopularScreen: View {
     @ViewBuilder
     private func feed(_ layout: FeedLayout) -> some View {
         if controller.rows.isEmpty && controller.heroItems.isEmpty && !controller.isLoading {
-            if controller.isFailed {
-                failureView
-            } else {
-                ContentUnavailableView("暂无推荐", systemImage: "movieclapper")
+            ScrollView {
+                Group {
+                    if controller.isFailed {
+                        failureView
+                    } else {
+                        ContentUnavailableView("暂无推荐", systemImage: "movieclapper")
+                    }
+                }
+                .containerRelativeFrame([.horizontal, .vertical])
+            }
+            .scrollIndicators(.hidden)
+            .refreshable {
+                await controller.refresh()
             }
         } else if layout.mode == .columns {
             HStack(alignment: .top, spacing: Self.columnSpacing) {
                 heroScroll {
                     hero(layout)
+                        .padding(.top, layout.columnsHeroTopInset)
                 }
                 .frame(width: layout.cardWidth)
 
@@ -156,6 +166,9 @@ struct PopularScreen: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollPosition(id: $visibleFeedTarget)
+                .refreshable {
+                    await controller.refresh()
+                }
                 .frame(width: layout.shelfWidth)
             }
             .padding(.horizontal, Self.sidePadding)
@@ -177,6 +190,9 @@ struct PopularScreen: View {
         ScrollView { content() }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable {
+                await controller.refresh()
+            }
     }
 
     private var showsHero: Bool { !controller.heroItems.isEmpty || isShowingSkeleton }
@@ -191,6 +207,7 @@ struct PopularScreen: View {
                 posterViewportOffsetX: layout.mode == .narrow ? layout.posterViewportOffsetX : 0,
                 coverFlowMode: layout.isLandscape ? .wide : .automatic,
                 layoutFit: layout.heroFit,
+                maxSummaryLines: layout.maxSummaryLines,
                 selectedID: $selectedHeroID
             )
         }
@@ -359,9 +376,22 @@ struct PopularScreen: View {
             return isLandscape ? .columns : .wideStack
         }
 
+        var isStackedWithShelves: Bool { mode != .columns }
+
+        var maxSummaryLines: Int? { isStackedWithShelves ? 4 : nil }
+
         var heroFit: PopularHeroLayout.Fit {
             if isLandscape { return .landscape }
-            return mode == .wideStack ? .tabletPortrait : .fixed
+            return mode == .wideStack ? .tabletPortrait : .stacked
+        }
+
+        /// 分栏模式下下移轮播，使中间封面顶部与右侧货架标题对齐。
+        var columnsHeroTopInset: CGFloat {
+            guard mode == .columns else { return 0 }
+            let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
+            let shelfTitleTop = 12 + max(0, (44 - titleLine) / 2)
+            let artworkTopSlack: CGFloat = 6
+            return max(0, (shelfTitleTop - artworkTopSlack).rounded())
         }
 
         private var insetWidth: CGFloat { max(0, size.width - 2 * sidePadding) }
@@ -373,8 +403,9 @@ struct PopularScreen: View {
 
         var heroSize: CGSize {
             // 纵向滚动容器不会为子视图提议高度：用首页安全区内的高度给整卡定预算。
-            // 分栏的按钮已贴卡底、外层不再另加底垫，因此整段高度都还给上面内容。
-            let available = max(1, size.height - (mode == .columns ? 0 : 12))
+            // 分栏的按钮已贴到简介上方、外层仅按标题对齐扣除顶部间距，其余高度留给内容。
+            let topInset = mode == .columns ? columnsHeroTopInset : 12
+            let available = max(1, size.height - topInset)
             if mode == .columns { return CGSize(width: cardWidth, height: available) }
             let shelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
             let height = max(min(240, available), available - shelfPreview)

@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// 四个槽位依次是海报、标题与评分、简介、播放。只用稳定的标题预算决定海报尺寸，
+/// 四个槽位依次是海报、标题与评分、播放、简介。只用稳定的标题预算决定海报尺寸，
 /// 实际标题多出的一行只吃掉简介空间；播放热区优先保留。
 struct PopularHeroLayout: Layout {
-    enum Fit: Equatable { case fixed, landscape, tabletPortrait }
+    enum Fit: Equatable { case fixed, stacked, landscape, tabletPortrait }
 
     /// 视口分配的稳定预算；不能用上一次返回的自然高度反过来分配海报/简介。
     let size: CGSize
@@ -53,19 +53,7 @@ struct PopularHeroLayout: Layout {
         func fittedDetails(in budget: CGFloat) -> CGFloat {
             budget > 0 ? min(budget, max(0, details(budget))) : 0
         }
-        var detailHeight: CGFloat
-        if fit == .tabletPortrait, let artworkMetrics, let selectedArtwork {
-            let drawnHeight = artworkMetrics.drawnHeight(at: selectedArtwork, in: artwork)
-            let imageBottom = artwork - tabletArtworkBottomInset(in: artwork)
-            let constrained = max(0, min(available, imageBottom + drawnHeight - artwork - headingHeight - actionHeight))
-            detailHeight = fittedDetails(in: constrained)
-            // 极扁海报下比例容不下核心操作或第一行简介时，优先保留访问能力。
-            if detailHeight == 0, constrained < available {
-                detailHeight = fittedDetails(in: available)
-            }
-        } else {
-            detailHeight = fittedDetails(in: available)
-        }
+        var detailHeight = fittedDetails(in: available)
         // 优先保留 44pt 播放热区；没有足够的空间排下文字时不给简介建槽。
         if detailHeight > 0, detailHeight < minLineHeight {
             detailHeight = 0
@@ -96,14 +84,17 @@ struct PopularHeroLayout: Layout {
         guard subviews.count == 4 else { return }
         let heights = measure(subviews, width: bounds.width)
         var y = bounds.minY
-        for (index, height) in [heights.artwork, heights.heading, heights.details].enumerated() {
+        let order: [(index: Int, height: CGFloat)] = [
+            (0, heights.artwork),
+            (1, heights.heading),
+            (3, heights.actions),
+            (2, heights.details),
+        ]
+        for (index, height) in order {
             subviews[index].place(at: CGPoint(x: bounds.midX, y: y), anchor: .top,
                                   proposal: .init(width: bounds.width, height: height))
             y += height
         }
-        let actionsBottom = fit == .fixed ? bounds.maxY : y + heights.actions
-        subviews[3].place(at: CGPoint(x: bounds.midX, y: actionsBottom), anchor: .bottom,
-                          proposal: .init(width: bounds.width, height: heights.actions))
     }
 }
 

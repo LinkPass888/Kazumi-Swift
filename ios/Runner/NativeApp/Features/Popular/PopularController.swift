@@ -11,7 +11,8 @@
 //  取数口径（LP 2733 / Ato 2734 / LP 2827）：
 //  * 进页面先把缓存画出来，再后台刷新，冷启动不空页等网；
 //  * 没过期的行不重新拉（热门番组 7 天，其余三行 15 天）；
-//  * 这页没有下拉刷新（LP 2823 / Colo 2824）：各行只按自己的过期时间换新。
+//  * 轮播十个番补全后的文字条目信息随热门番组缓存一并落盘，跟着同一份过期时间更新；
+//  * 支持下拉刷新强制重新拉取所有行与轮播条目详情。
 //
 
 import Foundation
@@ -38,11 +39,17 @@ final class PopularController {
     /// 单独存一份供轮播字段补全使用；热门番组货架不剔除这些条目，仍完整显示这 10 条。
     private(set) var heroItems: [PopularPoster] = []
 
-    private let cache = PopularRowCache.shared
+    private let cache: PopularRowCache
     /// 详情缓存（焦点区补简介复用这份，不另开一套）。
     private let subjectCache = BangumiSubjectCache.shared
     /// `load()` 在途去重任务，避免多处 `onAppear` / 重试并发拉取。
     private var loadTask: Task<Void, Never>?
+    /// 下拉刷新在途去重任务。
+    private var refreshTask: Task<Void, Never>?
+
+    init(cache: PopularRowCache = .shared) {
+        self.cache = cache
+    }
 
     /// 四行的定义：键名、标题、过期时间。
     private struct RowSpec {
@@ -82,7 +89,11 @@ final class PopularController {
         guard rows.isEmpty else { return true }
         var painted: [PopularRow] = []
         for spec in specs {
-            guard let items = cache.items(for: cacheKey(for: spec)), !items.isEmpty else { continue }
+            let key = cacheKey(for: spec)
+            guard let items = cache.items(for: key), !items.isEmpty else { continue }
+            if spec.name == "trending" {
+                enrichedHeroIDs.formUnion(cache.enrichedIDs(for: key))
+            }
             painted.append(makeRow(spec, items: items))
         }
         guard !painted.isEmpty else { return false }
@@ -93,33 +104,53 @@ final class PopularController {
 
     /// 刷新：在途去重，仅拉取真正过期的行，未过期的行保持原样。
     func load() async {
-        if let existing = loadTask {
+        if let existing = refreshTask ?? loadTask {
             await existing.value
             return
         }
         if rows.isEmpty { isLoading = true }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.performLoad()
+            await self.performLoad(force: false)
         }
         loadTask = task
         await task.value
         loadTask = nil
     }
 
-    private func performLoad() async {
+    /// 下拉刷新：忽略过期时间，强制重新拉取所有行及轮播十部番的条目文字信息。
+    func refresh() async {
+        if let existing = refreshTask {
+            await existing.value
+            return
+        }
+        if let existingLoad = loadTask {
+            await existingLoad.value
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performLoad(force: true)
+        }
+        refreshTask = task
+        await task.value
+        refreshTask = nil
+    }
+
+    private func performLoad(force: Bool) async {
         let specs = self.specs
-        let stale = specs.filter { !cache.isFresh(cacheKey(for: $0), ttl: $0.ttl) }
+        let stale = force ? specs : specs.filter { !cache.isFresh(cacheKey(for: $0), ttl: $0.ttl) }
         guard !stale.isEmpty else {
             isLoading = false
             isFailed = rows.isEmpty
-            // 四行都在缓存期内时上面就返回了，这里也得补一次焦点区简介，
-            // 否则第二次冷启动永远拿不到简介（缓存里那份本来就没存）。
-            await enrichAllHeroes()
+            // 四行都在缓存期内时先还原已缓存在本地的补全状态，再补一次缺失项。
+            if let trendingSpec = specs.first(where: { $0.name == "trending" }) {
+                enrichedHeroIDs.formUnion(cache.enrichedIDs(for: cacheKey(for: trendingSpec)))
+            }
+            await enrichAllHeroes(force: false)
             return
         }
 
-        // 仅并行拉取真正过期的行，未过期的行不发网络请求。
+        // 仅并行拉取真正过期的行（或下拉刷新时的全部行），未过期的行不发网络请求。
         let staleNames = Set(stale.map(\.name))
         let results = await withTaskGroup(of: (String, [PopularPoster]).self) { group in
             for spec in stale {
@@ -136,24 +167,34 @@ final class PopularController {
             return fetched
         }
 
+        var trendingRefreshed = false
         var updated: [PopularRow] = []
         for spec in specs {
             let key = cacheKey(for: spec)
             if staleNames.contains(spec.name), let fresh = results[spec.name], !fresh.isEmpty {
                 cache.store(fresh, for: key)
+                if spec.name == "trending" { trendingRefreshed = true }
                 updated.append(makeRow(spec, items: fresh))
             } else if let cached = cache.items(for: key), !cached.isEmpty {
                 // 拉失败或本轮不用拉：有缓存就继续用旧的，别把已经画出来的行弄没。
+                if spec.name == "trending" {
+                    enrichedHeroIDs.formUnion(cache.enrichedIDs(for: key))
+                }
                 updated.append(makeRow(spec, items: cached))
             }
         }
 
-        setRows(updated)
+        if trendingRefreshed {
+            enrichedHeroIDs.removeAll()
+        }
+        if !updated.isEmpty || !force {
+            setRows(updated)
+        }
         isLoading = false
-        isFailed = updated.isEmpty
+        isFailed = rows.isEmpty
 
-        // 焦点区补简介（Ato 2761 破例）：先读详情页那份 24 小时缓存，缓存里有就一次请求都不发。
-        await enrichAllHeroes()
+        // 焦点区补简介（Ato 2761 破例）：补全后回写进热门番组缓存，随封面所在行一起过期。
+        await enrichAllHeroes(force: force && trendingRefreshed)
     }
 
     private func setRows(_ newRows: [PopularRow]) {
@@ -220,12 +261,12 @@ final class PopularController {
     /// 给焦点区的某一张补上简介、年份、话数。
     ///
     /// 趋势榜给的是精简条目（无简介、无日期、无话数），完整信息只在详情接口里。
-    /// 顺序是：详情缓存 → 没有才发一次请求。命中缓存时冷启动零额外请求。
-    func enrichHero(_ id: Int) async {
-        guard !enrichedHeroIDs.contains(id) else { return }
+    /// 顺序是：热门缓存已存 → 详情缓存 → 没有才发一次请求。命中缓存时冷启动零额外请求。
+    func enrichHero(_ id: Int, force: Bool = false) async {
+        guard force || !enrichedHeroIDs.contains(id) else { return }
 
         // 缓存里有就直接用（详情页那份，24 小时有效，后台读盘不阻塞主线程）。
-        if let cached = await subjectCache.cachedItemAsync(for: id), !cached.summary.isEmpty {
+        if !force, let cached = await subjectCache.cachedItemAsync(for: id), !cached.summary.isEmpty {
             enrichedHeroIDs.insert(id)
             applyHeroDetail(cached)
             return
@@ -239,16 +280,26 @@ final class PopularController {
 
     /// 焦点区轮播里的每一张并发补一次，不是只补第一张（LP 6737 / Ato 6738）：
     /// 轮播会自己往后翻，翻到没补过的那几张，集数就是空的——「有时有有时没有」就是这么来的。
-    private func enrichAllHeroes() async {
-        let ids = heroItems.map(\.id).filter { !enrichedHeroIDs.contains($0) }
+    private func enrichAllHeroes(force: Bool = false) async {
+        let ids = heroItems.map(\.id).filter { force || !enrichedHeroIDs.contains($0) }
         guard !ids.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
                 group.addTask {
-                    await self.enrichHero(id)
+                    await self.enrichHero(id, force: force)
                 }
             }
         }
+        persistEnrichedHeroes()
+    }
+
+    /// 把补全后的十部轮播番剧文字条目信息回写进热门缓存，保持原有过期时间。
+    private func persistEnrichedHeroes() {
+        guard let trendingSpec = specs.first(where: { $0.name == "trending" }), !heroItems.isEmpty else { return }
+        let heroIDs = Set(heroItems.map(\.id)).intersection(enrichedHeroIDs)
+        guard !heroIDs.isEmpty else { return }
+        let key = cacheKey(for: trendingSpec)
+        cache.updateEnrichedItems(heroItems, enrichedIDs: heroIDs, for: key)
     }
 
     /// 把详情里的完整信息换回焦点区那一张，其他字段（封面地址）保持不动。
@@ -256,16 +307,9 @@ final class PopularController {
         guard let itemIndex = heroItems.firstIndex(where: { $0.id == item.id }) else { return }
         let old = heroItems[itemIndex]
         var enriched = PopularPoster(item)
-        if enriched.imageURL.isEmpty { enriched = PopularPoster(
-            id: old.id,
-            name: old.name,
-            nameCn: old.nameCn,
-            imageURL: old.imageURL,
-            summary: item.summary,
-            airDate: item.airDate,
-            rating: item.ratingScore,
-            totalEpisodes: item.eps
-        ) }
+        if !old.imageURL.isEmpty {
+            enriched.imageURL = old.imageURL
+        }
         guard enriched != old else { return }
         heroItems[itemIndex] = enriched
     }

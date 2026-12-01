@@ -21,6 +21,8 @@ struct PopularHeroLayoutTests {
     func viewportBudgets() throws {
         let short = PopularScreen.FeedLayout(size: CGSize(width: 600, height: 234))
         #expect(short.mode == .narrow)
+        #expect(short.isStackedWithShelves == true)
+        #expect(short.maxSummaryLines == 4)
         #expect(short.heroSize == CGSize(width: 568, height: 222))
         #expect(short.shelfWidth == 600)
         let rendered = try snapshot(hero(size: short.heroSize, type: .accessibility5).frame(height: short.heroSize.height))
@@ -28,29 +30,37 @@ struct PopularHeroLayoutTests {
 
         let columns = PopularScreen.FeedLayout(size: CGSize(width: 1024, height: 700))
         #expect(columns.mode == .columns)
-        #expect(columns.heroSize == CGSize(width: 322, height: 700))
+        #expect(columns.isStackedWithShelves == false)
+        #expect(columns.maxSummaryLines == nil)
+        #expect(columns.columnsHeroTopInset > 0)
+        #expect(columns.heroSize == CGSize(width: 322, height: 700 - columns.columnsHeroTopInset))
         #expect(columns.shelfWidth == 646)
         let wide = PopularScreen.FeedLayout(size: CGSize(width: 768, height: 900))
         #expect(wide.mode == .wideStack)
+        #expect(wide.isStackedWithShelves == true)
+        #expect(wide.maxSummaryLines == 4)
         #expect(wide.heroSize.width == 736)
         #expect(wide.shelfWidth == 768)
     }
 
-    @Test("横屏分栏把整段可用高度交给布局，短单栏仍只扣页顶 12pt")
+    @Test("横屏分栏把扣除标题对齐后的高度交给布局，短单栏仍只扣页顶 12pt")
     func landscapeColumnsReclaimBottomPadding() throws {
+        let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
+        let expectedShelfTitleTop = 12 + max(0, (44 - titleLine) / 2)
         for size in [CGSize(width: 744, height: 300), CGSize(width: 1024, height: 700)] {
             let layout = PopularScreen.FeedLayout(size: size)
             #expect(layout.mode == .columns)
-            // 观察值 = 卡片高度 + 外层底垫；底垫去掉后按钮下缘就是可用区底边。
-            #expect(layout.heroSize.height == size.height)
-            #expect(layout.heroSize.height + 16 > size.height)
+            #expect(layout.columnsHeroTopInset > 0)
+            #expect(abs((layout.columnsHeroTopInset + 6) - expectedShelfTitleTop) <= 0.6)
+            #expect(layout.heroSize.height == size.height - layout.columnsHeroTopInset)
             let heights = PopularHeroLayout.allocate(
                 height: layout.heroSize.height, heading: 60, actions: 44
             ) { $0 }
-            #expect(heights.artwork + heights.heading + heights.details + heights.actions == size.height)
+            #expect(heights.artwork + heights.heading + heights.details + heights.actions == layout.heroSize.height)
         }
         let narrow = PopularScreen.FeedLayout(size: CGSize(width: 600, height: 234))
         #expect(narrow.mode == .narrow)
+        #expect(narrow.columnsHeroTopInset == 0)
         #expect(narrow.heroSize == CGSize(width: 568, height: 222)) // 单栏仍只扣 12pt。
     }
 
@@ -182,7 +192,7 @@ struct PopularHeroLayoutTests {
         }
     }
 
-    @Test("封面和标题从顶边锚定，播放区贴底，简介填满到播放区且无空隙")
+    @Test("封面和标题从顶边锚定，开始观看紧跟年份评分下面，简介排在按钮下面且无空隙")
     func anchorsCoverTitleAndPlayback() throws {
         let size = CGSize(width: 320, height: 488)
         let layout = PopularHeroLayout(size: size, headingReserve: 80, detailsReserve: 100) {
@@ -194,15 +204,15 @@ struct PopularHeroLayoutTests {
         let render = try snapshot(layout.frame(width: size.width, height: size.height))
         let art = try rows(in: render, x: 2, matching: .red)
         let heading = try rows(in: render, x: 2, matching: .blue)
-        let details = try rows(in: render, x: 2, matching: .green)
         let actions = try rows(in: render, x: 2, matching: .yellow)
+        let details = try rows(in: render, x: 2, matching: .green)
 
         #expect(art.first == 0)
         #expect(heading.first == (art.last ?? 0) + 1)
-        #expect(details.first == (heading.last ?? 0) + 1)
+        #expect(actions.first == (heading.last ?? 0) + 1)
+        #expect(details.first == (actions.last ?? 0) + 1)
         #expect(details.count == 100)
-        #expect(actions.first == (details.last ?? 0) + 1)
-        #expect(actions.last == render.height - 1)
+        #expect(details.last == render.height - 1)
     }
 
     @Test("大字号与短高度降级后仍保留标题和播放区，不给核心操作留下裁切")
@@ -233,7 +243,7 @@ struct PopularHeroLayoutTests {
             let actions = try rows(in: image, x: 2, matching: .blue)
             #expect(actions.count >= 44)
             #expect((actions.first ?? 0) > (art.last ?? image.height))
-            #expect(actions.last == image.height - 1)
+            #expect((actions.last ?? image.height) < image.height)
         }
     }
 
@@ -413,7 +423,7 @@ struct PopularHeroLayoutTests {
     }
 
     @Test("真实 Hero 在父 LazyVStack 内收高，下一排跟随短文、长文和空白简介",
-          arguments: [CGSize(width: 600, height: 234), CGSize(width: 768, height: 1024)])
+          arguments: [CGSize(width: 390, height: 844), CGSize(width: 600, height: 234), CGSize(width: 768, height: 1024)])
     func heroNaturalHeightMovesFollowingShelf(viewport: CGSize) throws {
         let feed = PopularScreen.FeedLayout(size: viewport)
         let size = feed.heroSize
@@ -429,7 +439,8 @@ struct PopularHeroLayoutTests {
             var poster = Self.poster
             poster.summary = summary
             let render = try snapshot(LazyVStack(spacing: 0) {
-                hero(size: size, items: [poster], initialImage: image, layoutFit: feed.heroFit)
+                hero(size: size, items: [poster], initialImage: image,
+                     layoutFit: feed.heroFit, maxSummaryLines: feed.maxSummaryLines)
                     .id("hero")
                 Color(uiColor: Ink.green.uiColor)
                     .frame(width: size.width, height: shelfHeight)
@@ -442,9 +453,14 @@ struct PopularHeroLayoutTests {
 
         let empty = try shelfStart(after: "")
         let short = try shelfStart(after: "One line")
-        let long = try shelfStart(after: "One line\nSecond line\nThird line")
+        let four = try shelfStart(after: "Line 1\nLine 2\nLine 3\nLine 4")
+        let ten = try shelfStart(after: (1...10).map { "Line \($0)" }.joined(separator: "\n"))
         #expect(short > empty)
-        #expect(long > short)
+        #expect(four > short)
+        if feed.isStackedWithShelves {
+            // 与货架在同一列时固定最多显示四行，超出四行不再撑高轮播区。
+            #expect(ten == four)
+        }
         #expect(short - Int(shelfSpacing) < Int(size.height))
     }
 
@@ -492,7 +508,67 @@ struct PopularHeroLayoutTests {
         }
     }
 
-    @Test("iPad 竖屏从实际图底到播放热区底边不超过图高",
+    @Test("同列模式只保留最多四行简介，只有不在同列才按高度显示完整简介")
+    func sameColumnCapsAtFourLinesWhileColumnsUsesHeight() throws {
+        let longSummary = (1...12).map { "第 \($0) 行剧情简介内容用于测试显示行数。" }.joined(separator: "\n")
+        var poster = Self.poster
+        poster.summary = longSummary
+        let imageSize = CGSize(width: 120, height: 180)
+        let image = UIGraphicsImageRenderer(size: imageSize).image { context in
+            context.cgContext.setFillColor(UIColor.red.cgColor)
+            context.fill(CGRect(origin: .zero, size: imageSize))
+        }
+
+        let columns = PopularScreen.FeedLayout(size: CGSize(width: 1024, height: 700))
+        let stackedHeight = try snapshot(hero(
+            size: columns.heroSize, items: [poster], initialImage: image,
+            coverFlowMode: .wide, layoutFit: .stacked, maxSummaryLines: 4
+        )).height
+        let columnsHeight = try snapshot(hero(
+            size: columns.heroSize, items: [poster], initialImage: image,
+            coverFlowMode: .wide, layoutFit: .landscape, maxSummaryLines: nil
+        )).height
+        #expect(columnsHeight > stackedHeight + 60)
+        #expect(columnsHeight <= Int(columns.heroSize.height))
+    }
+
+    @Test("Duo 合起时右侧竖栏区域不露出轮播邻卡")
+    func carouselClipsHorizontallyForVerticalToolbar() throws {
+        let items = [10, 11, 12].map { id in
+            PopularPoster(id: id, name: "番剧 \(id)", summary: "简介", airDate: "2026-10-01", rating: 9.0, totalEpisodes: 12)
+        }
+        let imageSize = CGSize(width: 120, height: 180)
+        let image = UIGraphicsImageRenderer(size: imageSize).image { context in
+            context.cgContext.setFillColor(UIColor.green.cgColor)
+            context.fill(CGRect(origin: .zero, size: imageSize))
+        }
+        // 模拟 430pt 窗口右侧有 60pt 竖栏，正文可用区 370pt（Hero 338pt，海报视口 370pt，offsetX = -16）。
+        let render = try snapshot(
+            PopularHero(
+                items: items,
+                size: CGSize(width: 338, height: 480),
+                posterViewportWidth: 370,
+                posterViewportOffsetX: -16,
+                coverFlowMode: .narrow,
+                layoutFit: .stacked,
+                maxSummaryLines: 4,
+                initialImage: image,
+                selectedID: .constant(items.first?.id)
+            )
+            .environment(AppRouter())
+            .environment(\.colorScheme, .light)
+            .padding(.leading, 16)
+            .frame(width: 430, alignment: .leading)
+            .background(pageBackground)
+        )
+        for y in stride(from: 10, to: min(render.height, 360), by: 8) {
+            for x in stride(from: 370, to: 430, by: 4) {
+                #expect(try pixel(render, x: x, y: y).matches(.magenta))
+            }
+        }
+    }
+
+    @Test("iPad 竖屏在四行简介预算内保留封面、操作和全部四行简介",
           arguments: [CGFloat(9) / 16, CGFloat(2) / 3, 0.75, 0.8])
     func tabletPortraitUsesDrawnImageRect(aspect: CGFloat) {
         let metrics = PopularHeroCarousel.ArtworkMetrics(
@@ -500,19 +576,14 @@ struct PopularHeroLayoutTests {
             mode: .automatic
         )
         for heading: CGFloat in [52, 78] {
-            for lines: CGFloat in [1, 25] {
-                let layout = PopularHeroLayout.allocate(height: 752, heading: heading, headingReserve: 78,
-                                                        detailsReserve: 34, actions: 44, fit: .tabletPortrait,
-                                                        artworkMetrics: metrics, selectedArtwork: 0) { budget in
-                    min(lines, (budget / 17).rounded(.down)) * 17
-                }
-                let drawn = metrics.drawnHeight(at: 0, in: layout.artwork)
-                let bottom = layout.artwork - PopularHeroLayout.tabletArtworkBottomInset(in: layout.artwork)
-                #expect(layout.contentHeight - bottom <= drawn + 0.001)
-                #expect(layout.contentHeight < 752)
-                #expect(layout.actions == 44)
-                #expect(layout.details >= 17)
+            let layout = PopularHeroLayout.allocate(height: 752, heading: heading, headingReserve: 78,
+                                                    detailsReserve: 68, actions: 44, fit: .tabletPortrait,
+                                                    artworkMetrics: metrics, selectedArtwork: 0) { budget in
+                min(4, (budget / 17).rounded(.down)) * 17
             }
+            #expect(layout.contentHeight < 752)
+            #expect(layout.actions == 44)
+            #expect(layout.details == 68)
         }
     }
 
@@ -529,14 +600,17 @@ struct PopularHeroLayoutTests {
         #expect(layout.contentHeight - layout.artwork > drawn)
     }
 
-    @Test("紧凑档单张与两张推荐的底部动作区一致，播放胶囊居中")
+    @Test("紧凑档单张与两张推荐的动作区一致，播放胶囊居中")
     func compactActionsStayCenteredWithoutPageDots() throws {
         let size = CGSize(width: 320, height: 300)
-        let other = PopularPoster(id: Self.poster.id + 1, name: "另一条推荐")
-        let single = try snapshot(hero(size: size, items: [Self.poster]).background(pageBackground))
-        let multiple = try snapshot(hero(size: size, items: [Self.poster, other]).background(pageBackground))
+        var noSummaryPoster = Self.poster
+        noSummaryPoster.summary = ""
+        var other = PopularPoster(id: Self.poster.id + 1, name: "另一条推荐")
+        other.summary = ""
+        let single = try snapshot(hero(size: size, items: [noSummaryPoster], layoutFit: .stacked).background(pageBackground))
+        let multiple = try snapshot(hero(size: size, items: [noSummaryPoster, other], layoutFit: .stacked).background(pageBackground))
 
-        // 300pt 的紧凑档没有底部闲置，末 44pt 覆盖播放区；不比较上方海报带。
+        // 无简介时末 44pt 覆盖播放胶囊；先验证与顶部页点变化无关且单/多条按钮一致。
         func bottomPixels(_ image: CGImage) throws -> Data {
             let rect = CGRect(x: 0, y: CGFloat(image.height - 44), width: CGFloat(image.width), height: 44)
             let crop = try #require(image.cropping(to: rect))
@@ -615,9 +689,14 @@ struct PopularHeroLayoutTests {
 
     private func hero(size: CGSize, items: [PopularPoster]? = nil, type: DynamicTypeSize = .large,
                       initialImage: UIImage? = nil,
-                      layoutFit: PopularHeroLayout.Fit = .fixed) -> some View {
+                      coverFlowMode: PopularHeroCarousel.LayoutMode = .automatic,
+                      layoutFit: PopularHeroLayout.Fit = .fixed,
+                      maxSummaryLines: Int? = nil) -> some View {
         let items = items ?? [Self.poster]
-        return PopularHero(items: items, size: size, layoutFit: layoutFit,
+        return PopularHero(items: items, size: size,
+                           coverFlowMode: coverFlowMode,
+                           layoutFit: layoutFit,
+                           maxSummaryLines: maxSummaryLines,
                            initialImage: initialImage, selectedID: .constant(items.first?.id))
             .environment(AppRouter())
             .environment(\.colorScheme, .light)

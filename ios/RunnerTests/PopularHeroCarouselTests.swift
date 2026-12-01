@@ -384,6 +384,12 @@ struct PopularHeroCarouselTests {
             }
             #expect(layout.cardWidth > oldWidth)
             #expect(settledGap(layout) < settledGap(old))
+            if size.width >= 1000 {
+                // iPad 分栏下放大的封面间隔与手机竖屏接近。
+                let portrait = C.layout(in: 390, imageSizes: images, availableHeight: 488)
+                #expect(layout.cardWidth > 120)
+                #expect(abs(settledGap(layout) - settledGap(portrait)) < 3)
+            }
         }
         let portrait = C.layout(in: 390, imageSizes: images, availableHeight: 488)
         #expect(portrait.spacing == -24)
