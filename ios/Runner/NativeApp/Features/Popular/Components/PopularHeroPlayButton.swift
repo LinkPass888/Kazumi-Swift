@@ -118,7 +118,12 @@ enum PopularHeroPlayback {
               router.pendingExternalLink == nil, previous.count == 1,
               case .player(let id, _, _, _, true, .some(_)) = previous[0],
               SourceSheetCoordinator.shared.consumeShouldReopenSourcesOnReturn(for: id) else { return }
-        router.push(.bangumiSources(bangumiID: id))
+        Task { @MainActor in
+            guard router.selectedDestination == .popular,
+                  router.popularPath.isEmpty,
+                  router.pendingExternalLink == nil else { return }
+            router.push(.bangumiSources(bangumiID: id))
+        }
     }
 
     private static func sourceAddress(_ record: WatchRecord) -> String? {

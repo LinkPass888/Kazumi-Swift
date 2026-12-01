@@ -328,13 +328,15 @@ struct PopularHero: View {
         .frame(width: slotWidth, height: availableHeight, alignment: bottomInset > 0 ? .bottom : .center)
     }
 
-    /// 点封面时先以 `.snappy` 把当前页交给 `scrollPosition`，再按原有入口打开详情。
+    /// 点封面时若非当前居中页，先以 `.snappy` 把目标页交给 `scrollPosition`，再按原有入口打开详情。
     private func focusAndOpen(_ page: Int, poster: PopularPoster) {
         guard readerPoster == nil else { return }
-        if reduceMotion {
-            pageIndex = page
-        } else {
-            withAnimation(.snappy(duration: 0.35)) { pageIndex = page }
+        if pageIndex != page {
+            if reduceMotion {
+                pageIndex = page
+            } else {
+                withAnimation(.snappy(duration: 0.35)) { pageIndex = page }
+            }
         }
         openDetail(poster)
     }
@@ -545,8 +547,9 @@ struct PopularHero: View {
         withTransaction(silentScrollTransaction) { pageIndex = nil }
         Task { @MainActor in
             guard generation == recentrGeneration, !Task.isCancelled else { return }
+            defer { isRecentr = false }
+            guard !isScrolling else { return }
             withTransaction(silentScrollTransaction) { pageIndex = target }
-            isRecentr = false
         }
     }
 
@@ -671,16 +674,19 @@ struct PopularHero: View {
     }
 
     private func runAutoAdvance() async {
+        var prefetchRetries = 0
         while canAutoAdvance, !Task.isCancelled {
-            let remaining = max(0.3, 5 - Date().timeIntervalSince(lastPageChangeAt))
+            let remaining = prefetchRetries == 0
+                ? max(0.3, 5 - Date().timeIntervalSince(lastPageChangeAt))
+                : 5
             try? await Task.sleep(for: .seconds(remaining))
             if Task.isCancelled || !canAutoAdvance { return }
-            if isNextCoverReady {
+            if isNextCoverReady || prefetchRetries >= 1 {
                 advanceCover()
                 return
             }
             prefetchNextCover()
-            try? await Task.sleep(for: .seconds(5))
+            prefetchRetries += 1
         }
     }
 

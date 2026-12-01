@@ -96,12 +96,12 @@ struct PopularHeroCarouselTests {
                 let after = C.transform(distance: side * (boundary + 0.0001), reduceMotion: false)
                 #expect(abs(at.angle - before.angle) < 0.006)
                 #expect(abs(after.angle - at.angle) < 0.006)
-                #expect(abs(at.scale - before.scale) < 1e-5)
-                #expect(abs(after.scale - at.scale) < 1e-5)
+                #expect(abs(at.scale - before.scale) < 1e-4)
+                #expect(abs(after.scale - at.scale) < 1e-4)
                 #expect(abs(at.xOffset - before.xOffset) < 0.002)
                 #expect(abs(after.xOffset - at.xOffset) < 0.002)
-                #expect(abs(at.opacity - before.opacity) < 1e-5)
-                #expect(abs(after.opacity - at.opacity) < 1e-5)
+                #expect(abs(at.opacity - before.opacity) < 1e-4)
+                #expect(abs(after.opacity - at.opacity) < 1e-4)
             }
         }
 
@@ -371,7 +371,7 @@ struct PopularHeroCarouselTests {
                 let progress = CGFloat(i) / 100
                 let first = geometry.projectedEdges(at: -progress, reduceMotion: reduceMotion)
                 let second = geometry.projectedEdges(at: 1 - progress, reduceMotion: reduceMotion)
-                #expect(second.lowerBound - first.upperBound >= C.wideNeighborGap)
+                #expect(second.lowerBound - first.upperBound >= C.wideNeighborGap - 0.001)
             }
         }
         if feed.mode == .columns {

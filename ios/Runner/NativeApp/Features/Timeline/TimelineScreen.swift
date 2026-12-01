@@ -133,8 +133,12 @@ struct TimelineScreen: View {
             coverPrefetch?.cancel()
             coverPrefetch = nil
         }
-        .onChange(of: library.entries, initial: true) { _, _ in
+        .onChange(of: library.entries, initial: true) { oldValue, newValue in
             rebuildLibraryIDs()
+            guard !oldValue.isEmpty || !newValue.isEmpty else { return }
+            if controller.bangumiCalendar.contains(where: { !$0.isEmpty }) {
+                controller.refreshCustomEntries(collectTypes: collectTypes)
+            }
         }
         .onChange(of: controller.bangumiCalendar, initial: true) { _, _ in
             // 只消费控制器已接受的列表，不从某个旧 load/refresh 的完成回调触发。

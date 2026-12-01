@@ -94,13 +94,24 @@ final class PopularRowCache {
         writeToDisk(payload, for: key)
     }
 
+    private static let diskWrites = DispatchQueue(label: "Kazumi.PopularRowCache.write", qos: .utility)
+
     private func writeToDisk(_ payload: Payload, for key: String) {
         let targetDirectory = root
         let url = fileURL(key)
-        Task.detached(priority: .utility) {
+        Self.diskWrites.async {
             try? FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
             guard let data = try? JSONEncoder().encode(payload) else { return }
             try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// 等待当前已入队的后台写盘任务全部完成（主要供冷启动测试使用）。
+    func waitForPendingWrites() async {
+        await withCheckedContinuation { continuation in
+            Self.diskWrites.async {
+                continuation.resume()
+            }
         }
     }
 

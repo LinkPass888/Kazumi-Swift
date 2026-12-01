@@ -38,8 +38,8 @@ struct PopularHeroCacheTests {
         #expect(writerCache.isFresh(key, ttl: PopularRowCache.TTL.fast, now: savedAt.addingTimeInterval(6 * 24 * 60 * 60)))
         #expect(!writerCache.isFresh(key, ttl: PopularRowCache.TTL.fast, now: savedAt.addingTimeInterval(7 * 24 * 60 * 60)))
 
-        // 等待后台写盘完成后，用新的 PopularRowCache / PopularController 模拟冷启动读取。
-        try await Task.sleep(for: .milliseconds(150))
+        // 等待后台串行写盘队列清空后，用新的 PopularRowCache / PopularController 模拟冷启动读取。
+        await writerCache.waitForPendingWrites()
 
         let readerCache = PopularRowCache(directory: directory)
         #expect(readerCache.savedAt(for: key) == savedAt)
