@@ -41,10 +41,12 @@ struct PopularHero: View {
     private let posterViewportWidth: CGFloat
     /// 由外层页面给出的 Cover Flow 排版模式；窄分栏不能按卡片自身宽度判横屏。
     private let coverFlowMode: PopularHeroCarousel.LayoutMode
+    private let layoutFit: PopularHeroLayout.Fit
 
     init(items: [PopularPoster], size: CGSize, posterViewportWidth: CGFloat? = nil,
          posterViewportOffsetX: CGFloat = 0,
          coverFlowMode: PopularHeroCarousel.LayoutMode = .automatic,
+         layoutFit: PopularHeroLayout.Fit = .fixed,
          initialImage: UIImage? = nil, selectedID: Binding<Int?>) {
         self.items = items
         self.size = size
@@ -52,6 +54,7 @@ struct PopularHero: View {
         self.posterViewportWidth = posterViewportWidth ?? size.width
         self.posterViewportOffsetX = posterViewportOffsetX
         self.coverFlowMode = coverFlowMode
+        self.layoutFit = layoutFit
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
@@ -66,32 +69,44 @@ struct PopularHero: View {
     }
 
     var body: some View {
-        GeometryReader { card in
-            let tier = PopularHeroTier(height: card.size.height)
-            PopularHeroLayout(size: card.size, headingReserve: headingReserveHeight,
-                              detailsReserve: PopularHeroLayout.summaryReserve(
-                                height: card.size.height, lineHeight: UIFont.systemFont(ofSize: summarySize).lineHeight
-                              )) {
-                GeometryReader { artwork in
-                    cover(size: artwork.size)
-                        .offset(x: posterViewportOffsetX)
-                }
-                // 标题不能裁：横屏紧凑档海报低，倒影会画进标题槽上半部，
-                // 裁掉就会出现一条硬切边。倒影在海报层、标题在其上，不会遮住文字。
-                ZStack {
-                    if let current { heading(current) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                ZStack {
-                    if let current { details(current, tier: tier) }
-                }
-                .clipped()
-                ZStack {
-                    if let current { actions(current) }
+        let current = self.current
+        let fit: PopularHeroLayout.Fit = current == nil || dynamicTypeSize.isAccessibilitySize ? .fixed : layoutFit
+        let images = coverImages
+        let metrics = PopularHeroCarousel.ArtworkMetrics(
+            viewport: posterViewportWidth, imageSizes: images.map { $0?.size },
+            mode: coverFlowMode, reduceMotion: reduceMotion
+        )
+        let lineHeight = UIFont.systemFont(ofSize: summarySize).lineHeight.rounded(.up)
+        let reserve = PopularHeroLayout.summaryReserve(height: size.height, lineHeight: lineHeight)
+
+        PopularHeroLayout(size: size, headingReserve: headingReserveHeight,
+                          detailsReserve: fit == .tabletPortrait ? min(reserve, 2 * lineHeight) : reserve,
+                          fit: fit, artworkMetrics: metrics,
+                          selectedArtwork: current.flatMap { poster in items.firstIndex { $0.id == poster.id } },
+                          minLineHeight: lineHeight) {
+            GeometryReader { artwork in
+                cover(height: artwork.size.height, images: images)
+                    .position(x: posterViewportWidth / 2 + posterViewportOffsetX, y: artwork.size.height / 2)
+            }
+            // 不裁海报外层；倒影可以自然延伸到标题后方。
+            ZStack {
+                if let current { heading(current) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            ZStack {
+                // 是否能显示整行由 Layout 的剩余高度决定，不由整卡的高度档位决定。
+                if let current,
+                   let full = PopularHeroSummaryCopy.readableText(for: current),
+                   let preview = PopularHeroSummaryCopy.previewText(for: current) {
+                    details(current, full: full, preview: preview)
                 }
             }
+            ZStack {
+                if let current { actions(current) }
+            }
         }
-        .frame(width: size.width, height: size.height)
+        // 高度直接交给 Layout，纵向 ScrollView 的内容可以按自然高度收起。
+        .frame(width: size.width)
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -137,23 +152,31 @@ struct PopularHero: View {
 
     // MARK: - 卡片
 
-    private func cover(size: CGSize) -> some View {
-        let posterSize = CGSize(width: posterViewportWidth, height: size.height)
-        let pixelSize = KazumiImageLoader.pixelSize(for: posterSize)
-        let keys = items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }
-        let urls = Array(Set(keys.filter { !$0.isEmpty })).sorted()
-        // 一张图只取一次快照；尺寸计算、画面和所有循环副本都使用同一份图。
-        let artworks = keys.map { key in
-            PopularHeroArtwork(image: coverImage(for: key, pixelSize: pixelSize), size: posterSize)
-        }
+    // 用首屏预算定缓存档，不让简介收缩或海报槽测量触发重载。预取也用同一档。
+    private var coverPixelSize: Int {
+        KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+    }
+
+    private var coverImages: [UIImage?] {
+        let pixelSize = coverPixelSize
+        return items.map { coverImage(for: KazumiImageLoader.cacheKey(for: $0.imageURL), pixelSize: pixelSize) }
+    }
+
+    private func cover(height: CGFloat, images: [UIImage?]) -> some View {
+        let posterSize = CGSize(width: posterViewportWidth, height: height)
+        let pixelSize = coverPixelSize
+        let urls = Array(Set(items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }.filter { !$0.isEmpty })).sorted()
+        let artworks = images.map { PopularHeroArtwork(image: $0, size: posterSize) }
+        let bottomInset = tabletArtworkBottomInset(in: height)
         return Color.clear
             .frame(width: posterSize.width, height: posterSize.height)
-            .overlay {
+            .overlay(alignment: bottomInset > 0 ? .bottom : .center) {
                 if items.isEmpty {
                     PopularHeroArtwork(image: nil, size: posterSize, isLoading: true)
                         .accessibilityHidden(true)
                 } else if items.count == 1, let poster = items.first, let artwork = artworks.first {
                     coverButton(poster, artwork: artwork, position: 0)
+                        .padding(.bottom, bottomInset)
                 } else if posterSize.width > 0, posterSize.height > 0 {
                     carousel(size: posterSize, artworks: artworks)
                 }
@@ -174,15 +197,21 @@ struct PopularHero: View {
             .onScrollVisibilityChange(threshold: 0.01) { isCoverVisible = $0 }
     }
 
+    private func tabletArtworkBottomInset(in slot: CGFloat) -> CGFloat {
+        guard layoutFit == .tabletPortrait, !dynamicTypeSize.isAccessibilitySize else { return 0 }
+        return PopularHeroLayout.tabletArtworkBottomInset(in: slot)
+    }
+
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
         let pages = self.pages
         // Cover Flow 的归一化距离就是一个步长，不需要额外把 contentOffset 换算成索引。
         let layout = PopularHeroCarousel.layout(
             in: size.width, imageSizes: artworks.map(\.image?.size),
-            availableHeight: size.height, mode: coverFlowMode
+            availableHeight: size.height, mode: coverFlowMode, reduceMotion: reduceMotion
         )
-        // 横屏分栏里向中心收拢会让相邻封面互相压住正文；竖屏仍保留贴边观感。
+        // 宽档只轻微收拢，窄档保持原有贴边观感。
         let side = layout.isWide ? PopularHeroCarousel.wideSideOffset : 0
+        let depth = $continuousIndex
         return ScrollView(.horizontal) {
             // 每页一个固定宽度的槽（= 一个步长），海报在槽内居中。
             // scrollTargetLayout 对槽对齐，吸附中心与海报宽高比、负间距都无关，每页都精确居中。
@@ -191,9 +220,7 @@ struct PopularHero: View {
                     carouselCard(page, artworks: artworks, cardWidth: layout.cardWidth,
                                  step: layout.step, availableHeight: size.height,
                                  sideOffset: side, slotWidth: layout.slotWidth)
-                        .zIndex(PopularHeroCarousel.zIndex(
-                            index: page.pageIndex, continuousIndex: continuousIndex
-                        ))
+                        .modifier(CarouselDepth(index: depth, page: page.pageIndex))
                 }
             }
             .scrollTargetLayout()
@@ -205,9 +232,9 @@ struct PopularHero: View {
         .contentMargins(.horizontal, layout.horizontalMargin, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
         .scrollPosition(id: $pageIndex, anchor: .center)
-        // 不裁切：倒影要能自由溢出海报槽，竖屏一直画到开始观看按钮上方，
-        // 横屏也不会在标题处被截断。左右由 scrollClipDisabled 交给屏幕边缘。
+        // 交互范围是实际视口；倒影仍可溢出，由现有外层滚动容器处理边界。
         .frame(width: size.width, height: size.height)
+        .contentShape(.interaction, Rectangle())
         .onScrollGeometryChange(for: ScrollFocus.self) { geometry in
             ScrollFocus(
                 visibleMidX: geometry.visibleRect.midX,
@@ -233,6 +260,16 @@ struct PopularHero: View {
         .environment(\.layoutDirection, .leftToRight)
     }
 
+    /// 滚动帧只刷新可见页的层级，不让简介和整组封面参与测量。
+    private struct CarouselDepth: ViewModifier {
+        @Binding var index: Double
+        let page: Int
+
+        func body(content: Content) -> some View {
+            content.zIndex(PopularHeroCarousel.zIndex(index: page, continuousIndex: index))
+        }
+    }
+
     private struct ScrollFocus: Equatable {
         let visibleMidX: CGFloat
         let contentInsetX: CGFloat
@@ -245,6 +282,7 @@ struct PopularHero: View {
                               cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat,
                               sideOffset: CGFloat, slotWidth: CGFloat) -> some View {
         let index = page.posterIndex
+        let bottomInset = tabletArtworkBottomInset(in: availableHeight)
         let artworkHeight = PopularHeroCarousel.artworkHeight(
             imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: availableHeight
         )
@@ -275,9 +313,9 @@ struct PopularHero: View {
             @unknown default: break
             }
         }
-        // 吸附槽：固定宽度 = step，高度 = 海报槽，海报在槽内居中。
-        // 点击区只在海报本身（contentShape 已限定），槽的空白处不响应。
-        .frame(width: slotWidth, height: artworkHeight)
+        // 不同宽高比共用同一个纵向中心；热区仍然只有海报本身。
+        .padding(.bottom, bottomInset)
+        .frame(width: slotWidth, height: availableHeight, alignment: bottomInset > 0 ? .bottom : .center)
     }
 
     /// 点封面时先以 `.snappy` 把当前页交给 `scrollPosition`，再按原有入口打开详情。
@@ -384,41 +422,35 @@ struct PopularHero: View {
         }
     }
 
-    @ViewBuilder
-    private func details(_ poster: PopularPoster, tier: PopularHeroTier) -> some View {
-        if tier != .compact, let summary = PopularHeroSummaryCopy.readableText(for: poster) {
-            Button {
-                beginReading(poster)
-            } label: {
-                ViewThatFits(in: .vertical) {
-                    switch tier {
-                    case .compact:
-                        EmptyView()
-                    case .regular:
-                        detailText(summary, lines: 3)
-                        detailText(summary, lines: 1)
-                    case .expanded:
-                        detailText(summary, lines: nil)
-                        detailText(summary, lines: 6)
-                        detailText(summary, lines: 2)
-                    }
-                    Color.clear.frame(height: 0)
-                }
+    private func details(_ poster: PopularPoster, full: String, preview: String) -> some View {
+        Button {
+            beginReading(poster)
+        } label: {
+            PopularHeroSummaryLayout {
+                Text(verbatim: preview)
+                    .font(.system(size: summarySize))
+                    .lineLimit(nil)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(summary))
-            .accessibilityHint("阅读简介")
-            .popover(
-                isPresented: summaryReaderPresented,
-                attachmentAnchor: .rect(.bounds),
-                arrowEdge: nil
-            ) {
-                if let readerPoster {
-                    PopularHeroSummaryReader(poster: readerPoster, width: min(300, max(1, size.width - 32)))
-                }
-            }
-            .padding(.horizontal, 16)
+            .clipped() // 只裁简介文字，不影响按钮的弹窗或海报倒影。
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: full))
+        .accessibilityHint("阅读简介")
+        .popover(
+            isPresented: summaryReaderPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: nil
+        ) {
+            if let readerPoster {
+                PopularHeroSummaryReader(poster: readerPoster, width: min(300, max(1, size.width - 32)))
+            }
+        }
+        .padding(.horizontal, 16)
     }
 
     private func beginReading(_ poster: PopularPoster) {
@@ -432,17 +464,6 @@ struct PopularHero: View {
             get: { readerPoster != nil },
             set: { if !$0 { readerPoster = nil } }
         )
-    }
-
-    private func detailText(_ summary: String, lines: Int?) -> some View {
-        Text(summary)
-            .font(.system(size: summarySize))
-            .lineLimit(lines)
-            .truncationMode(.tail)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(Color.secondary.mix(with: .primary, by: 0.18))
     }
 
     private func actions(_ current: PopularPoster) -> some View {
@@ -604,7 +625,7 @@ struct PopularHero: View {
     private var isNextCoverReady: Bool {
         guard let next = nextPoster else { return false }
         return KazumiImageLoader.shared.cachedImage(
-            for: next.imageURL, pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+            for: next.imageURL, pixelSize: coverPixelSize
         ) != nil
     }
 
@@ -612,7 +633,7 @@ struct PopularHero: View {
         guard let next = nextPoster else { return }
         KazumiImageLoader.shared.prefetch(
             [next.imageURL],
-            pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+            pixelSize: coverPixelSize
         )
     }
 
@@ -628,7 +649,7 @@ struct PopularHero: View {
         guard !urls.isEmpty else { return }
         KazumiImageLoader.shared.prefetch(
             urls,
-            pixelSize: KazumiImageLoader.pixelSize(for: CGSize(width: posterViewportWidth, height: size.height))
+            pixelSize: coverPixelSize
         )
     }
 
@@ -745,6 +766,52 @@ enum PopularHeroSummaryCopy {
         let text = poster.heroSummary
         return text.isEmpty ? nil : text
     }
+
+    /// 首页预览用的文本：有中文时只显示中文，不再把「原文」分隔标记和其后的日文一起排出来。
+    ///
+    /// 上游有时会把译文和原文拼在同一段里，用一个独立的「原文」标记隔开。标记的写法
+    /// 不止一种（全角/半角括号、方括号、有没有空格），所以这里按结构识别：标记必须是
+    /// 一行里唯一的非空白内容，前后允许空白和换行。正文中间的同形短语（前后还连着别的字）
+    /// 不是分隔标记，原样保留。
+    ///
+    /// 只影响这个预览：存储、详情补全、弹窗里的完整原文和读屏都仍用 `readableText`。
+    static func previewText(for poster: PopularPoster) -> String? {
+        guard let full = readableText(for: poster) else { return nil }
+        guard let split = originalTextSeparatorRange(in: full) else { return full }
+        let translated = full[..<split.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = full[split.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if looksChinese(translated) { return translated }
+        if !original.isEmpty { return original }
+        return translated.isEmpty ? nil : translated
+    }
+
+    private static func originalTextSeparatorRange(in text: String) -> Range<String.Index>? {
+        text.split(whereSeparator: \.isNewline).first { line in
+            let marker = line.trimmingCharacters(in: .whitespaces)
+            guard let open = marker.first, let close = marker.last, bracketPairs[open] == close else { return false }
+            let body = marker.dropFirst().dropLast().filter { !$0.isWhitespace }
+            return body == "原文" || body == "简介原文" || body == "簡介原文"
+        }.map { $0.startIndex..<$0.endIndex }
+    }
+
+    // 分隔符前通常是中文。少量假名可能是中文段落中引用的人名，
+    // 不过只有假名、或假名比例较高的段落不当作中文译文。
+    private static func looksChinese(_ text: String) -> Bool {
+        var han = 0
+        var kana = 0
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x323AF: han += 1
+            case 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9D: kana += 1
+            default: break
+            }
+        }
+        return han > 0 && han >= 3 * kana
+    }
+
+    private static let bracketPairs: [Character: Character] = [
+        "(": ")", "（": "）", "[": "]", "［": "］", "【": "】", "「": "」", "〖": "〗"
+    ]
 }
 
 /// 仅焦点区用评分优先的顺序；货架和榜单继续使用 PopularPoster.metaLine。

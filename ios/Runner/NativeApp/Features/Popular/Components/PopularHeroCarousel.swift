@@ -10,7 +10,8 @@ enum PopularHeroCarousel {
     /// 两侧邻卡向中心堆叠的负间距。窄屏保留 Cover Flow 观感；宽屏为了让两侧
     /// 邻卡整张可见，使用正间距把卡片完整排在视口里。
     static let itemSpacing: CGFloat = -24
-    static let wideItemSpacing: CGFloat = 18
+    /// 宽档把一部分卡间空间还给封面；吸附槽仍以海报中心对齐。
+    static let wideItemSpacing: CGFloat = 12
     /// 偏离一个完整步长时的最大倾角。
     static let maxRotation: Double = 52
     /// 偏离中心一个步长时缩到 0.82。
@@ -61,7 +62,7 @@ enum PopularHeroCarousel {
     }
 
     static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
-                          mode: LayoutMode = .automatic) -> CGFloat {
+                          mode: LayoutMode = .automatic, reduceMotion: Bool = false) -> CGFloat {
         let h = heightLimit(availableHeight)
         let aspects = imageSizes.map { size -> CGFloat in
             guard let size, size.width > 0, size.height > 0 else { return placeholderAspect }
@@ -73,23 +74,17 @@ enum PopularHeroCarousel {
             // = step + 0.82*w/2，只需 >= W/2 就能一路铺到屏幕边缘被自然裁切。
             return min(max(0, viewport * narrowCardFraction), naturalWidth)
         }
-        // 宽屏：两侧邻卡用正间距排开。最外侧（第二层）邻卡外缘到中心 =
-        // 2 * step + wideSideOffset + scaledCardWidth/2。
-        // 要 <= viewport/2 - wideEdgeInset，因此 cardWidth 上限直接除以系数 2.41。
         let spacing = wideItemSpacing
-        let projectedWidthCoefficient: CGFloat = 2 + (1 - sideScale) / 2
-        let naturalCap = min(viewport * wideCardFraction, naturalWidth)
-        // 正间距本身已提供净间隙，不需要为间隙额外缩小海报。
-        guard viewport >= wideViewportThreshold else {
-            // 横屏分栏的视口只有约 230pt：第二层邻卡已被渐隐，没必要再为它留出
-            // 24pt 边距把主卡压成一条。只要求紧邻的一张整幅可见，正间距已经
-            // 给中间的正文留出净间隙；常规宽屏仍检查第二层，不缩小所有海报。
-            let maxForCoverage = (viewport / 2 - wideSideOffset - spacing) / (1 + (1 - sideScale) / 2)
-            return max(0, min(naturalCap, maxForCoverage))
-        }
-        let fullNeighborWidth = (viewport / 2 - wideEdgeInset - wideSideOffset - 2 * spacing)
-            / projectedWidthCoefficient
-        return min(max(0, fullNeighborWidth), naturalCap)
+        let first = transform(distance: 1, reduceMotion: reduceMotion, sideOffset: wideSideOffset)
+        let firstLimit = (viewport / 2 - first.xOffset - spacing) / (1 + projectedHalfWidth(width: 1, transform: first))
+        let naturalCap = min(viewport * wideCardFraction, naturalWidth, firstLimit)
+        // 分栏不为第二层压缩封面，但也不把腾出的宽度全部用掉。
+        guard viewport >= wideViewportThreshold else { return max(0, min(naturalCap, viewport * 0.33)) }
+        // 完整宽屏仍按动画中的第二层留边，启用 Reduce Motion 时尺寸也不会因此放大。
+        let second = transform(distance: 2, reduceMotion: false, sideOffset: wideSideOffset)
+        let outerHalfWidth = projectedHalfWidth(width: 1, transform: second)
+        let secondLimit = (viewport / 2 - wideEdgeInset - second.xOffset - 2 * spacing) / (2 + outerHalfWidth)
+        return max(0, min(naturalCap, secondLimit))
     }
 
     struct Layout {
@@ -112,27 +107,22 @@ enum PopularHeroCarousel {
             CGFloat(stepCount) * step + xOffset + cardWidth * scale / 2
         }
 
-        /// 旋转会把真实投影压窄，因此把三个相邻步长按同一变换算成实际可见边缘。
-        /// 中心卡和左右邻卡各占一段，返回任意两张之间的最小净间距。
-        func neighborGap(transform: CoverTransform, sideOffset: CGFloat = 0) -> CGFloat {
-            let scaled = cardWidth * transform.scale
-            let projectedWidth = scaled * abs(cos(transform.angle * .pi / 180))
-            let stepShift = abs(transform.xOffset - sideOffset)
-            // 一次只允许一张卡做 3D 变换；半页拖动时它和两张直立的邻卡之间共享空隙。
-            return max(0, step - stepShift - (scaled + projectedWidth) / 2)
-        }
-
-        func adjacentOuterEdgeDistance(transform: CoverTransform,
-                                       sideOffset: CGFloat = wideSideOffset) -> CGFloat {
-            neighborOuterEdgeDistance(scale: transform.scale, xOffset: sideOffset)
+        /// 两侧共用保守的投影半宽；正值是净空，负值表示可能重叠。
+        func projectedEdges(at distance: CGFloat, reduceMotion: Bool = false) -> ClosedRange<CGFloat> {
+            let transform = PopularHeroCarousel.transform(
+                distance: distance, reduceMotion: reduceMotion, sideOffset: isWide ? wideSideOffset : 0
+            )
+            let center = distance * step + transform.xOffset
+            let half = PopularHeroCarousel.projectedHalfWidth(width: cardWidth, transform: transform)
+            return (center - half)...(center + half)
         }
     }
 
     static func layout(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
-                       mode: LayoutMode = .automatic) -> Layout {
+                       mode: LayoutMode = .automatic, reduceMotion: Bool = false) -> Layout {
         let wide = mode.isWide(viewport: viewport)
         let cardWidth = Self.cardWidth(in: viewport, imageSizes: imageSizes,
-                                       availableHeight: availableHeight, mode: mode)
+                                       availableHeight: availableHeight, mode: mode, reduceMotion: reduceMotion)
         let spacing = Self.spacing(in: viewport, mode: mode)
         let step = itemStep(cardWidth: cardWidth, spacing: spacing)
         return Layout(
@@ -143,6 +133,45 @@ enum PopularHeroCarousel {
             horizontalMargin: max(0, (viewport - step) / 2),
             isWide: wide
         )
+    }
+
+    /// 用卡宽归一化透视深度（不比按较长边归一化更乐观），取投影较宽的一侧。
+    static func projectedHalfWidth(width: CGFloat, transform: CoverTransform) -> CGFloat {
+        let radians = transform.angle * .pi / 180
+        let halfScale = transform.scale / 2
+        let depth = perspective * halfScale * CGFloat(abs(sin(radians)))
+        return width * halfScale * CGFloat(abs(cos(radians))) / (1 - depth)
+    }
+
+    /// 用同一个尺寸来源算布局与实际画出的矩形，单张图仍走原来的等比适配。
+    struct ArtworkMetrics {
+        let viewport: CGFloat
+        let imageSizes: [CGSize?]
+        let mode: LayoutMode
+        var reduceMotion = false
+
+        private func resolvedCardWidth(in slot: CGFloat) -> CGFloat {
+            cardWidth(in: viewport, imageSizes: imageSizes, availableHeight: slot, mode: mode, reduceMotion: reduceMotion)
+        }
+
+        func drawnHeight(at index: Int, in slot: CGFloat) -> CGFloat {
+            guard imageSizes.indices.contains(index) else { return 0 }
+            if imageSizes.count == 1 {
+                return fittedSize(imageSize: imageSizes[index], in: CGSize(width: viewport, height: slot)).height
+            }
+            let width = resolvedCardWidth(in: slot)
+            return artworkHeight(imageSize: imageSizes[index], width: width, availableHeight: slot)
+        }
+
+        func tightSlotHeight(_ slot: CGFloat) -> CGFloat {
+            guard !imageSizes.isEmpty else { return slot }
+            if imageSizes.count == 1 {
+                return min(slot, drawnHeight(at: 0, in: slot) + min(12, slot * 0.2))
+            }
+            let width = resolvedCardWidth(in: slot)
+            let tallest = imageSizes.map { artworkHeight(imageSize: $0, width: width, availableHeight: slot) }.max() ?? 0
+            return min(slot, tallest + min(12, slot * 0.2))
+        }
     }
 
     static func artworkHeight(imageSize: CGSize?, width: CGFloat, availableHeight: CGFloat) -> CGFloat {

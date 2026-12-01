@@ -8,8 +8,9 @@ struct PopularScreen: View {
     @State private var controller = PopularController()
     @State private var selectedHeroID: Int?
     @State private var visibleFeedTarget: FeedTarget?
-    @State private var usesPadTabPlacement = false
+    @State private var windowMetrics = PopularWindowProbe.Metrics()
     @State private var usesVerticalToolbar = false
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -27,17 +28,32 @@ struct PopularScreen: View {
     var body: some View {
         GeometryReader { proxy in
             // 只替换窄窗中与导航工具栏共用顶部的 iPad 标签；紧凑档的系统底栏照旧。
-            let showsTextTabs = proxy.size.width < FeedLayout.wideThreshold && usesPadTabPlacement
+            let showsTextTabs = proxy.size.width < FeedLayout.wideThreshold && windowMetrics.usesPadTabs
                 && horizontalSizeClass == .regular && !usesVerticalToolbar
 
             GeometryReader { feedViewport in
                 let insets = feedViewport.safeAreaInsets
-                feed(FeedLayout(
-                    size: feedViewport.size,
-                    // 窄单栏海报可以铺到真实可绘制边缘；正文仍只用安全区内的 size。
-                    posterViewportWidth: feedViewport.size.width + insets.leading + insets.trailing,
-                    posterViewportOffsetX: -(Self.sidePadding + insets.leading)
-                ))
+                let rawSize = feedViewport.size
+                let viewport = FeedLayout.horizontalViewport(
+                    width: rawSize.width,
+                    leftInset: layoutDirection == .leftToRight ? insets.leading : insets.trailing,
+                    rightInset: layoutDirection == .leftToRight ? insets.trailing : insets.leading,
+                    localSafeX: windowMetrics.safeX(for: rawSize.width),
+                    respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
+                )
+                let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
+                feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
+                                posterViewportOffsetX: viewport.posterOffsetX))
+                    // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
+                    .frame(width: viewportSize.width, height: viewportSize.height)
+                    .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
+                    .frame(width: rawSize.width, height: rawSize.height)
+                    .background {
+                        // 探针量未补偿的视口；不跟着正文缩窄或偏移，避免反复扣安全区。
+                        PopularWindowProbe { windowMetrics = $0 }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if showsTextTabs { narrowTabs }
@@ -45,11 +61,6 @@ struct PopularScreen: View {
             .toolbar(showsTextTabs ? .hidden : .automatic, for: .tabBar)
         }
         .background(PopularColors.background(for: colorScheme).ignoresSafeArea())
-        .background {
-            PadTabPlacementProbe { usesPadTabPlacement = $0 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .modifier(PopularToolbarEdgeObserver { usesVerticalToolbar = $0 })
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -178,7 +189,8 @@ struct PopularScreen: View {
                 size: layout.heroSize,
                 posterViewportWidth: layout.mode == .narrow ? layout.posterViewportWidth : nil,
                 posterViewportOffsetX: layout.mode == .narrow ? layout.posterViewportOffsetX : 0,
-                coverFlowMode: layout.mode == .columns ? .wide : .automatic,
+                coverFlowMode: layout.isLandscape ? .wide : .automatic,
+                layoutFit: layout.heroFit,
                 selectedID: $selectedHeroID
             )
         }
@@ -310,9 +322,46 @@ struct PopularScreen: View {
             self.posterViewportOffsetX = posterViewportOffsetX
         }
 
+        struct HorizontalViewport {
+            let contentWidth: CGFloat
+            let contentOffsetX: CGFloat
+            let posterWidth: CGFloat
+            let posterOffsetX: CGFloat
+        }
+
+        /// 两个矩形都在同一个 UIWindow 内，结果以未调整的 feed 视口左缘为零。
+        static func localWindowSafeX(_ safe: CGRect, viewportInWindow: CGRect) -> ClosedRange<CGFloat>? {
+            guard safe.width > 0, viewportInWindow.width > 0 else { return nil }
+            return (safe.minX - viewportInWindow.minX)...(safe.maxX - viewportInWindow.minX)
+        }
+
+        /// 有竖栏时，ScrollView 和窄单栏轮播用同一个交集；已经扣过的边界不再扣一次。
+        static func horizontalViewport(width: CGFloat, leftInset: CGFloat, rightInset: CGFloat,
+                                       localSafeX: ClosedRange<CGFloat>?, respectsHorizontalSafeArea: Bool) -> HorizontalViewport {
+            if respectsHorizontalSafeArea {
+                let left = max(0, localSafeX?.lowerBound ?? 0)
+                let right = min(width, localSafeX?.upperBound ?? width)
+                if right > left {
+                    return HorizontalViewport(contentWidth: right - left, contentOffsetX: left,
+                                              posterWidth: right - left, posterOffsetX: -sidePadding)
+                }
+            }
+            let left = respectsHorizontalSafeArea ? 0 : leftInset
+            let right = respectsHorizontalSafeArea ? 0 : rightInset
+            return HorizontalViewport(contentWidth: width, contentOffsetX: 0,
+                                      posterWidth: width + left + right, posterOffsetX: -sidePadding - left)
+        }
+
+        var isLandscape: Bool { size.width > size.height }
+
         var mode: Mode {
             if size.width < Self.wideThreshold { return .narrow }
-            return size.width > size.height ? .columns : .wideStack
+            return isLandscape ? .columns : .wideStack
+        }
+
+        var heroFit: PopularHeroLayout.Fit {
+            if isLandscape { return .landscape }
+            return mode == .wideStack ? .tabletPortrait : .fixed
         }
 
         private var insetWidth: CGFloat { max(0, size.width - 2 * sidePadding) }
@@ -376,33 +425,63 @@ enum PopularColors {
     }
 }
 
-/// 仅判断窄窗标签的原生呈现方式，不把设备属性用于正文尺寸与布局。
-private struct PadTabPlacementProbe: UIViewRepresentable {
-    let onChange: (Bool) -> Void
+/// 取当前页面所在窗口，不从多窗口列表猜 key window。设备属性只参与标签栏呈现。
+private struct PopularWindowProbe: UIViewRepresentable {
+    struct Metrics: Equatable {
+        var usesPadTabs = false
+        var viewportWidth: CGFloat = 0
+        var localSafeX: ClosedRange<CGFloat>? = nil
 
-    func makeUIView(context: Context) -> PlacementView { PlacementView() }
-
-    func updateUIView(_ view: PlacementView, context: Context) {
-        view.onChange = onChange
-        view.reportPlacement()
+        func safeX(for width: CGFloat) -> ClosedRange<CGFloat>? {
+            // 转屏时 SwiftUI 可能先收到新尺寸；旧视口的测量不能用来扣新视口。
+            abs(viewportWidth - width) <= 0.5 ? localSafeX : nil
+        }
     }
 
-    final class PlacementView: UIView {
-        var onChange: ((Bool) -> Void)?
-        private var lastValue: Bool?
+    let onChange: (Metrics) -> Void
+
+    func makeUIView(context: Context) -> ProbeView { ProbeView() }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.onChange = onChange
+        view.reportMetrics()
+    }
+
+    final class ProbeView: UIView {
+        var onChange: ((Metrics) -> Void)?
+        private var lastValue: Metrics?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            reportPlacement()
+            reportMetrics()
         }
 
-        func reportPlacement() {
-            guard window != nil else { return }
-            let value = traitCollection.userInterfaceIdiom == .pad
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportMetrics()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            reportMetrics()
+        }
+
+        func reportMetrics() {
+            guard let window, onChange != nil else { return }
+            let viewportInWindow = convert(bounds, to: window)
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            let value = Metrics(
+                usesPadTabs: traitCollection.userInterfaceIdiom == .pad,
+                viewportWidth: viewportInWindow.width,
+                localSafeX: PopularScreen.FeedLayout.localWindowSafeX(safe, viewportInWindow: viewportInWindow)
+            )
             guard value != lastValue else { return }
             lastValue = value
-            // 从 UIKit 的布局回调转到下一轮，再写 SwiftUI 状态。
-            Task { @MainActor [weak self] in self?.onChange?(value) }
+            // 不在 UIKit 布局回调中同步改 SwiftUI 状态。
+            Task { @MainActor [weak self] in
+                guard let self, lastValue == value else { return }
+                onChange?(value)
+            }
         }
     }
 }

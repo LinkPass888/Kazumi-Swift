@@ -1,113 +1,130 @@
 import SwiftUI
 
-/// 这里的高度是整个轮播卡片实际拿到的高度，不是屏幕高度或海报高度。
-enum PopularHeroTier: Equatable {
-    case compact, regular, expanded
-
-    init(height: CGFloat) {
-        if height < 400 { self = .compact }
-        else if height < 560 { self = .regular }
-        else { self = .expanded }
-    }
-}
-
-/// 四个槽位依次是海报、标题与评分、可退让的详情、播放与页码。
-///
-/// 海报和标题都从卡片顶边开始排，播放区锚在底边。海报按“标题槽的稳定预算”分配，
-/// 不按当前这一条标题实际占几行分配，所以轮播切到单行/双行题名时封面大小不变、
-/// 标题首行也不上移；多出来的一行只向下挤简介。播放区始终优先保留。
+/// 四个槽位依次是海报、标题与评分、简介、播放。只用稳定的标题预算决定海报尺寸，
+/// 实际标题多出的一行只吃掉简介空间；播放热区优先保留。
 struct PopularHeroLayout: Layout {
+    enum Fit: Equatable { case fixed, landscape, tabletPortrait }
+
+    /// 视口分配的稳定预算；不能用上一次返回的自然高度反过来分配海报/简介。
     let size: CGSize
-    /// 标题槽预算；通常是当前字号下两行标题加元数据的高度。
-    let headingReserve: CGFloat?
-    let detailsReserve: CGFloat
+    var headingReserve: CGFloat? = nil
+    var detailsReserve: CGFloat = 0
+    var fit: Fit = .fixed
+    var artworkMetrics: PopularHeroCarousel.ArtworkMetrics? = nil
+    var selectedArtwork: Int? = nil
 
-    init(size: CGSize, headingReserve: CGFloat? = nil, detailsReserve: CGFloat = 0) {
-        self.size = size
-        self.headingReserve = headingReserve
-        self.detailsReserve = detailsReserve
-    }
+    static func tabletArtworkBottomInset(in slot: CGFloat) -> CGFloat { min(6, slot * 0.1) }
 
-    /// 在档位边界逐点让出空间，避免窗口只长 1pt 时，封面反而骤缩一整行或三行。
+    /// 在档位边界逐点让出空间，避免窗口只长 1pt 时封面反而骤缩一整行。
     static func summaryReserve(height: CGFloat, lineHeight: CGFloat) -> CGFloat {
         let threeLines = 3 * max(0, lineHeight)
         return min(threeLines, max(0, height - 399)) + min(threeLines, max(0, height - 559))
     }
 
     struct Heights: Equatable {
-        var artwork: CGFloat
-        var heading: CGFloat
-        var details: CGFloat
-        var actions: CGFloat
+        let artwork: CGFloat
+        let heading: CGFloat
+        let details: CGFloat
+        let actions: CGFloat
+
+        var contentHeight: CGFloat { artwork + heading + details + actions }
     }
 
     static func allocate(height: CGFloat, heading: CGFloat, headingReserve: CGFloat? = nil,
-                         detailsReserve: CGFloat = 0, actions: CGFloat,
-                         details: (CGFloat) -> CGFloat = { $0 }) -> Heights {
+                         detailsReserve: CGFloat = 0, actions: CGFloat, fit: Fit = .fixed,
+                         artworkMetrics: PopularHeroCarousel.ArtworkMetrics? = nil,
+                         selectedArtwork: Int? = nil, minLineHeight: CGFloat = 0,
+                         details: (CGFloat) -> CGFloat = { _ in 0 }) -> Heights {
         let usableHeight = max(0, height)
         let minimumArtwork = min(44, usableHeight * 0.2, max(min(1, usableHeight), usableHeight - actions))
         let actionHeight = min(max(0, actions), usableHeight - minimumArtwork)
         let remaining = usableHeight - actionHeight
-
-        // 封面只认标题槽预算，不认这一条标题实际用了 1 行还是 2 行。
         let stableHeading = min(max(0, headingReserve ?? heading), remaining - minimumArtwork)
         let contentBudget = remaining - stableHeading
         let preferredArtwork = min(200, usableHeight * 0.4)
         let detailsBudget = max(0, contentBudget - max(minimumArtwork, preferredArtwork))
         let plannedDetails = min(detailsBudget, max(0, detailsReserve))
-        let artwork = min(380, max(minimumArtwork, contentBudget - plannedDetails))
-
-        // 实际标题可以占用标题预算内的空间；必须超出时先压标题槽，播放区不动。
+        let preferredSlot = min(380, max(minimumArtwork, contentBudget - plannedDetails))
+        // 宽度已把封面限制住时，去掉槽内上下空带，把那些点数还给简介而不是裁倒影。
+        let artwork = fit == .fixed ? preferredSlot : artworkMetrics?.tightSlotHeight(preferredSlot) ?? preferredSlot
         let headingHeight = min(max(0, heading), max(0, remaining - artwork))
-        let detailsAvailable = max(0, remaining - artwork - headingHeight)
-        // 让出整个可用带：ViewThatFits 会按更宽的槽选更多行，简介自然填满到播放区，
-        // 空简介时详情视图本身为零高，不会在这里造出灰色占位块。
-        let detailsHeight = detailsAvailable
-        return Heights(artwork: artwork, heading: headingHeight, details: detailsHeight,
-                       actions: actionHeight)
+        let available = max(0, remaining - artwork - headingHeight)
+        func fittedDetails(in budget: CGFloat) -> CGFloat {
+            budget > 0 ? min(budget, max(0, details(budget))) : 0
+        }
+        var detailHeight: CGFloat
+        if fit == .tabletPortrait, let artworkMetrics, let selectedArtwork {
+            let drawnHeight = artworkMetrics.drawnHeight(at: selectedArtwork, in: artwork)
+            let imageBottom = artwork - tabletArtworkBottomInset(in: artwork)
+            let constrained = max(0, min(available, imageBottom + drawnHeight - artwork - headingHeight - actionHeight))
+            detailHeight = fittedDetails(in: constrained)
+            // 极扁海报下比例容不下核心操作或第一行简介时，优先保留访问能力。
+            if detailHeight == 0, constrained < available {
+                detailHeight = fittedDetails(in: available)
+            }
+        } else {
+            detailHeight = fittedDetails(in: available)
+        }
+        // 优先保留 44pt 播放热区；没有足够的空间排下文字时不给简介建槽。
+        if detailHeight > 0, detailHeight < minLineHeight {
+            detailHeight = 0
+        }
+        return Heights(artwork: artwork, heading: headingHeight, details: detailHeight, actions: actionHeight)
+    }
+
+    private func measure(_ subviews: Subviews, width: CGFloat) -> Heights {
+        let natural = ProposedViewSize(width: width, height: nil)
+        return Self.allocate(
+            height: size.height, heading: subviews[1].sizeThatFits(natural).height,
+            headingReserve: headingReserve, detailsReserve: detailsReserve,
+            actions: subviews[3].sizeThatFits(natural).height, fit: fit,
+            artworkMetrics: artworkMetrics, selectedArtwork: selectedArtwork,
+            minLineHeight: minLineHeight
+        ) { budget in
+            guard budget > 0 else { return 0 }
+            return subviews[2].sizeThatFits(.init(width: width, height: budget)).height
+        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        size
+        guard fit != .fixed, subviews.count == 4 else { return size }
+        return CGSize(width: size.width, height: measure(subviews, width: size.width).contentHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 4 else { return }
-        let natural = ProposedViewSize(width: bounds.width, height: nil)
-        let heights = Self.allocate(
-            height: bounds.height,
-            heading: subviews[1].sizeThatFits(natural).height,
-            headingReserve: headingReserve,
-            detailsReserve: detailsReserve,
-            actions: subviews[3].sizeThatFits(natural).height
-        ) { budget in
-            guard budget > 0 else { return 0 }
-            return subviews[2].sizeThatFits(.init(width: bounds.width, height: budget)).height
-        }
-
-        // 海报与标题从顶边锚定；多一行标题只会把详情往下推并压缩其可用高度。
+        let heights = measure(subviews, width: bounds.width)
         var y = bounds.minY
-        subviews[0].place(
-            at: CGPoint(x: bounds.midX, y: y), anchor: .top,
-            proposal: .init(width: bounds.width, height: heights.artwork)
-        )
-        y += heights.artwork
+        for (index, height) in [heights.artwork, heights.heading, heights.details].enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.midX, y: y), anchor: .top,
+                                  proposal: .init(width: bounds.width, height: height))
+            y += height
+        }
+        let actionsBottom = fit == .fixed ? bounds.maxY : y + heights.actions
+        subviews[3].place(at: CGPoint(x: bounds.midX, y: actionsBottom), anchor: .bottom,
+                          proposal: .init(width: bounds.width, height: heights.actions))
+    }
+}
 
-        subviews[1].place(
-            at: CGPoint(x: bounds.midX, y: y), anchor: .top,
-            proposal: .init(width: bounds.width, height: heights.heading)
-        )
-        y += heights.heading
+/// 同一个 Text 在同宽下量自然高度和受限高度；让原生排版决定整行和省略号，
+/// 不猜字体回退后的行高，不依赖回写状态，也不靠满高候选视图判定能否放下。
+struct PopularHeroSummaryLayout: Layout {
+    private func measured(_ child: LayoutSubview, proposal: ProposedViewSize) -> CGSize {
+        let natural = child.sizeThatFits(.init(width: proposal.width, height: nil))
+        guard let budget = proposal.height, natural.height > budget else { return natural }
+        guard budget > 0 else { return CGSize(width: natural.width, height: 0) }
+        let fitted = child.sizeThatFits(proposal)
+        return fitted.height <= budget ? fitted : CGSize(width: natural.width, height: 0)
+    }
 
-        subviews[2].place(
-            at: CGPoint(x: bounds.midX, y: y), anchor: .top,
-            proposal: .init(width: bounds.width, height: heights.details)
-        )
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        return measured(child, proposal: proposal)
+    }
 
-        // 播放区从底边向上锚定，短窗和 Dynamic Type 下都不会被简介或标题挤走。
-        subviews[3].place(
-            at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
-            proposal: .init(width: bounds.width, height: heights.actions)
-        )
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard bounds.height > 0, let child = subviews.first else { return }
+        child.place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+                    proposal: .init(width: proposal.width ?? bounds.width, height: bounds.height))
     }
 }

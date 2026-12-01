@@ -31,7 +31,7 @@ struct PopularHeroCarouselTests {
                     #expect(step <= w)
                 }
                 #expect(abs(layout.spacing - C.spacing(in: viewport)) < 0.001)
-                #expect(abs(layout.horizontalMargin - (viewport - w) / 2) < 0.001)
+                #expect(abs(layout.horizontalMargin - (viewport - step) / 2) < 0.001)
                 for size in sizes {
                     let h = C.artworkHeight(imageSize: size, width: w, availableHeight: height)
                     #expect(abs(w * size.height - h * size.width) < 0.001)
@@ -135,7 +135,7 @@ struct PopularHeroCarouselTests {
     func mainStylePages() throws {
         let ids = [10, 11, 12]
         let pages = C.pages(for: ids)
-        #expect(C.bufferCount >= 12)
+        #expect(C.bufferCount == 10)
         #expect(pages.count == ids.count * (2 * C.bufferCount + 1))
         #expect(pages.map(\.pageIndex) == Array(0..<pages.count))
         #expect(pages.map(\.posterID) == Array(repeating: ids, count: 2 * C.bufferCount + 1).flatMap { $0 })
@@ -276,7 +276,7 @@ struct PopularHeroCarouselTests {
         #expect(C.initialPage(selectedID: 10, in: ids) == first) // 冷启动/第一张
         #expect(C.initialPage(selectedID: nil, in: ids) == first)
         #expect(C.initialPage(selectedID: 99, in: ids) == first) // 已下线的选中项回第一张
-        #expect(C.initialPage(selectedID: 42, in: [42]) == 0)
+        #expect(C.initialPage(selectedID: 42, in: [42]) == C.firstRealPage(in: [42]))
         #expect(C.initialPage(selectedID: 42, in: []) == nil)
     }
 
@@ -333,52 +333,61 @@ struct PopularHeroCarouselTests {
         }
         for viewport: CGFloat in [744, 1024] {
             let layout = C.layout(in: viewport, imageSizes: imageSizes, availableHeight: 488)
-            let transform = C.transform(distance: 1, reduceMotion: false,
-                                       sideOffset: C.wideSideOffset)
-            let outer = layout.neighborOuterEdgeDistance(
-                stepCount: 2, scale: transform.scale, xOffset: transform.xOffset
-            )
-            #expect(outer <= viewport / 2 - C.wideEdgeInset + 0.001)
-            let leftEdge = viewport / 2 - outer
-            let rightEdge = viewport / 2 + outer
-            #expect(abs(leftEdge - (viewport - rightEdge)) < 0.001)
-            #expect(leftEdge >= C.wideEdgeInset - 0.001)
+            let right = layout.projectedEdges(at: 2).upperBound
+            let left = layout.projectedEdges(at: -2).lowerBound
+            #expect(right <= viewport / 2 - C.wideEdgeInset + 0.001)
+            #expect(abs(left + right) < 0.001)
         }
     }
 
-    @Test("外层横屏分栏按真实布局选宽档，半页拖动时中间封面不互相遮挡")
-    func landscapeColumnsKeepAdjacentCoversClear() {
-        let images: [CGSize?] = [CGSize(width: 90, height: 160), CGSize(width: 160, height: 90)]
-        // 600x234 单栏的 568pt 海报视口仍按竖屏规则，窄列本身从不参与宽档判断。
-        let portrait = C.layout(in: 568, imageSizes: images, availableHeight: 222, mode: .automatic)
-        #expect(portrait.isWide == false)
-        #expect(portrait.spacing == C.itemSpacing)
-
-        // 744pt 页面分栏后 Hero 只有约 229pt；必须按外层 .columns 选宽档。
-        let viewport: CGFloat = 229
-        let automatic = C.layout(in: viewport, imageSizes: images, availableHeight: 300)
-        #expect(automatic.isWide == false)
-        let layout = C.layout(in: viewport, imageSizes: images, availableHeight: 300, mode: .wide)
+    @Test("横屏用外层尺寸；从吸附到半页的两张投影不重叠",
+          arguments: [CGSize(width: 600, height: 234), CGSize(width: 744, height: 300),
+                      CGSize(width: 844, height: 390), CGSize(width: 1024, height: 700)])
+    func landscapeColumnsKeepAdjacentCoversClear(size: CGSize) {
+        let feed = PopularScreen.FeedLayout(size: size)
+        let viewport = feed.mode == .columns ? feed.cardWidth : feed.posterViewportWidth
+        let images: [CGSize?] = [CGSize(width: 100, height: 150), CGSize(width: 100, height: 150)]
+        #expect(feed.heroFit == .landscape)
+        func fittedGeometry(reduceMotion: Bool) -> C.Layout {
+            let artwork = C.ArtworkMetrics(viewport: viewport, imageSizes: images, mode: .wide, reduceMotion: reduceMotion)
+            let height = feed.heroSize.height
+            let reserve = PopularHeroLayout.summaryReserve(height: height, lineHeight: 17)
+            let fitted = PopularHeroLayout.allocate(height: height, heading: 58, headingReserve: 78,
+                                                   detailsReserve: reserve, actions: 44, fit: .landscape,
+                                                   artworkMetrics: artwork)
+            return C.layout(in: viewport, imageSizes: images, availableHeight: fitted.artwork,
+                            mode: .wide, reduceMotion: reduceMotion)
+        }
+        let layout = fittedGeometry(reduceMotion: false)
         #expect(layout.isWide)
-        #expect(layout.spacing == C.wideItemSpacing)
-        let transform = C.transform(distance: 1, reduceMotion: false, sideOffset: C.wideSideOffset)
-        #expect(transform.angle == -C.maxRotation)
-        #expect(transform.scale < 1)
-        // 计入角度、透视投影的压缩和横移后，两张封面之间仍有真实净间隙。
-        let gap = layout.neighborGap(transform: transform, sideOffset: C.wideSideOffset)
-        #expect(gap >= C.wideNeighborGap)
-        let outer = layout.adjacentOuterEdgeDistance(
-            transform: transform, sideOffset: C.wideSideOffset
-        )
-        #expect(outer <= viewport / 2 + 0.001)
-        // 左右紧邻共用同一个步长，不做不对称缩放。
-        let leftCenter = viewport / 2 - layout.neighborCenterDistance
-        let rightCenter = viewport / 2 + layout.neighborCenterDistance
-        #expect(abs((viewport / 2 - leftCenter) - (rightCenter - viewport / 2)) < 0.001)
-        // 半页途中连续变化，死区依旧 identity；Reduce Motion 仍不做 3D 变换。
-        #expect(C.transform(distance: 0.5, reduceMotion: false).scale < 1)
-        #expect(C.transform(distance: 0.5, reduceMotion: false).angle != 0)
-        #expect(C.transform(distance: 0.5, reduceMotion: true) == C.identity)
+        #expect(abs(layout.horizontalMargin + layout.step / 2 - viewport / 2) < 0.001)
+        for reduceMotion in [false, true] {
+            let geometry = fittedGeometry(reduceMotion: reduceMotion)
+            let left = geometry.projectedEdges(at: -1, reduceMotion: reduceMotion)
+            let right = geometry.projectedEdges(at: 1, reduceMotion: reduceMotion)
+            #expect(abs(left.lowerBound + right.upperBound) < 0.001)
+            #expect(right.upperBound <= viewport / 2 + 0.001)
+            for i in 0...100 {
+                let progress = CGFloat(i) / 100
+                let first = geometry.projectedEdges(at: -progress, reduceMotion: reduceMotion)
+                let second = geometry.projectedEdges(at: 1 - progress, reduceMotion: reduceMotion)
+                #expect(second.lowerBound - first.upperBound >= C.wideNeighborGap)
+            }
+        }
+        if feed.mode == .columns {
+            // 以 dev 原间距与宽度上限为对照，并用相同的投影口径量两版净缝。
+            let oldWidth = (viewport / 2 - C.wideSideOffset - 18) / (1 + (1 - C.sideScale) / 2)
+            let old = C.Layout(cardWidth: oldWidth, spacing: 18, step: oldWidth + 18,
+                               horizontalMargin: (viewport - oldWidth - 18) / 2, isWide: true)
+            func settledGap(_ geometry: C.Layout) -> CGFloat {
+                geometry.projectedEdges(at: 1).lowerBound - geometry.projectedEdges(at: 0).upperBound
+            }
+            #expect(layout.cardWidth > oldWidth)
+            #expect(settledGap(layout) < settledGap(old))
+        }
+        let portrait = C.layout(in: 390, imageSizes: images, availableHeight: 488)
+        #expect(portrait.spacing == -24)
+        #expect(portrait.cardWidth == 234)
     }
 
     @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")
