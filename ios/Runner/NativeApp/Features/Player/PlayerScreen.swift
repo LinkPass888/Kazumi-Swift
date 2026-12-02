@@ -499,11 +499,13 @@ struct PlayerScreen: View {
             guard let notice else { return }
             hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
+            environment.bangumiProgress.clearMarkedNotice()
         }
         .onChange(of: environment.bangumiProgress.failureNotice) { _, notice in
             guard let notice else { return }
             hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
+            environment.bangumiProgress.clearFailureNotice()
         }
         // 下载失败说一句带原因的（LP 5115）：格子上不再挂红点，改成弹一下。
         .onChange(of: environment.downloads.failureNotice) { _, message in
