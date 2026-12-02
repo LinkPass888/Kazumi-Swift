@@ -499,11 +499,13 @@ struct PlayerScreen: View {
             guard let notice else { return }
             hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
+            environment.bangumiProgress.clearMarkedNotice()
         }
         .onChange(of: environment.bangumiProgress.failureNotice) { _, notice in
             guard let notice else { return }
             hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
+            environment.bangumiProgress.clearFailureNotice()
         }
         // 下载失败说一句带原因的（LP 5115）：格子上不再挂红点，改成弹一下。
         .onChange(of: environment.downloads.failureNotice) { _, message in
@@ -3141,7 +3143,7 @@ struct PlayerScreen: View {
                 surface: surface,
                 isVisible: controlsShown,
                 skipSegments: activeSegments,
-                markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.92),
+                markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
                 isScrubbing: $isScrubbing,
                 scrubValue: $scrubValue,
                 scrubFingerX: $scrubFingerX,
@@ -3524,7 +3526,7 @@ struct PlayerScreen: View {
             isVisible: controlsShown,
             height: height,
             skipSegments: skipSegments,
-            markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.92),
+            markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
             isScrubbing: $isScrubbing,
             scrubValue: $scrubValue,
             scrubFingerX: $scrubFingerX,
@@ -5681,10 +5683,8 @@ private struct PlayerScrubberView: View {
                     Capsule()
                         .fill(.white.opacity(0.3))
                         .frame(height: 4)
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: width * progress, height: 4)
 
+                    // AniSkip 区间放在主进度条下方：未播到的区间可预判位置，已播过的部分由纯白主进度条完整覆盖，避免截断或遮挡。
                     if surface.duration > 0, !markerRanges.isEmpty {
                         ForEach(Array(markerRanges.enumerated()), id: \.offset) { _, range in
                             let startRatio = min(max(range.start / total, 0), 1)
@@ -5698,6 +5698,10 @@ private struct PlayerScrubberView: View {
                                 .allowsHitTesting(false)
                         }
                     }
+
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: width * progress, height: 4)
 
                     Color.clear
                         .contentShape(Rectangle())

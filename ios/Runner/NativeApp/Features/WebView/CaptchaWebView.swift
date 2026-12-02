@@ -235,7 +235,11 @@ final class CaptchaWebView: NSObject {
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let cookies = await store.allCookies()
         for cookie in cookies {
-            await store.delete(cookie)
+            await withCheckedContinuation { continuation in
+                store.delete(cookie) {
+                    continuation.resume()
+                }
+            }
         }
         emit("[Captcha WebView] Cookies cleared before load")
     }

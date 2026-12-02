@@ -159,9 +159,11 @@ final class BangumiTimelineStore {
     ///   日历里的（手动添加的）才按记录的那天插进去，且只对「在看」保留。
     func resolveWeekdays(
         inCalendar: Set<Int>,
-        collectTypes: [Int: CollectType]
+        collectTypes: [Int: CollectType],
+        includeManualAdditions: Bool = true
     ) -> [Int: Int] {
-        let shown = shownWeekdays
+        // 往季不补名单外的番；官方名单里本来就有的番，手动改星期仍然生效。
+        let shown = includeManualAdditions ? shownWeekdays : [:]
         var weekdays: [Int: Int] = [:]
         for (bangumiID, weekday) in customWeekdays {
             if !inCalendar.contains(bangumiID), shown[bangumiID] == nil { continue }

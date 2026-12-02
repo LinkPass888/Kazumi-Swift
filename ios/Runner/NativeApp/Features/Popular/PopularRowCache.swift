@@ -10,7 +10,8 @@
 //  * 换季不靠缓存过期：本季新番那行的键里直接带季度标签
 //    （如 `season-2025-Q4`），一换季键就变了，天然读不到旧数据。
 //  * **缓存键要带上镜像来源**，否则切了加速方式还在读另一边的旧数据。
-//  * 下拉刷新已按 LP 2823 / Colo 2824 去掉：各行照旧按各自的过期时间自己换新。
+//  * 轮播十个番补全后的文字条目信息回写进热门番组缓存，保留原有 `savedAt` 一起过期。
+//  * 推荐页支持下拉刷新强制重拉，重置对应行的缓存时间。
 //
 
 import Foundation
@@ -30,6 +31,8 @@ final class PopularRowCache {
     private struct Payload: Codable, Sendable {
         var savedAt: Date
         var items: [PopularPoster]
+        /// 已补全轮播文字条目信息的番剧 ID；不单独设过期时间，随 `savedAt` 一起过期。
+        var enrichedIDs: Set<Int>?
     }
 
     /// 缓存目录；传 nil 表示用应用自己的存储根（Application Support/Kazumi/popular）。
@@ -57,22 +60,58 @@ final class PopularRowCache {
         return payload.items
     }
 
-    /// 这份缓存还在有效期内吗。
-    func isFresh(_ key: String, ttl: TimeInterval) -> Bool {
-        guard let payload = load(key) else { return false }
-        return Date().timeIntervalSince(payload.savedAt) < ttl
+    /// 这行缓存里已经补全过文字条目信息的番剧 ID。
+    func enrichedIDs(for key: String) -> Set<Int> {
+        load(key)?.enrichedIDs ?? []
     }
 
-    func store(_ items: [PopularPoster], for key: String) {
+    /// 这份缓存的写入时间，用于判断过期和单元测试。
+    func savedAt(for key: String) -> Date? {
+        load(key)?.savedAt
+    }
+
+    /// 这份缓存还在有效期内吗。
+    func isFresh(_ key: String, ttl: TimeInterval, now: Date = Date()) -> Bool {
+        guard let payload = load(key) else { return false }
+        return now.timeIntervalSince(payload.savedAt) < ttl
+    }
+
+    func store(_ items: [PopularPoster], for key: String, enrichedIDs: Set<Int> = [], savedAt: Date = Date()) {
         guard !items.isEmpty else { return }
-        let payload = Payload(savedAt: Date(), items: items)
+        let payload = Payload(savedAt: savedAt, items: items, enrichedIDs: enrichedIDs.isEmpty ? nil : enrichedIDs)
         memory[key] = payload
+        writeToDisk(payload, for: key)
+    }
+
+    /// 将轮播补全后的文字条目信息回写进缓存，同时保留原有 `savedAt` 与过期时间。
+    func updateEnrichedItems(_ updatedItems: [PopularPoster], enrichedIDs: Set<Int>, for key: String) {
+        guard var payload = load(key), !updatedItems.isEmpty else { return }
+        let byID = Dictionary(updatedItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        payload.items = payload.items.map { byID[$0.id] ?? $0 }
+        let merged = (payload.enrichedIDs ?? []).union(enrichedIDs)
+        payload.enrichedIDs = merged.isEmpty ? nil : merged
+        memory[key] = payload
+        writeToDisk(payload, for: key)
+    }
+
+    private static let diskWrites = DispatchQueue(label: "Kazumi.PopularRowCache.write", qos: .utility)
+
+    private func writeToDisk(_ payload: Payload, for key: String) {
         let targetDirectory = root
         let url = fileURL(key)
-        Task.detached(priority: .utility) {
+        Self.diskWrites.async {
             try? FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
             guard let data = try? JSONEncoder().encode(payload) else { return }
             try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// 等待当前已入队的后台写盘任务全部完成（主要供冷启动测试使用）。
+    func waitForPendingWrites() async {
+        await withCheckedContinuation { continuation in
+            Self.diskWrites.async {
+                continuation.resume()
+            }
         }
     }
 

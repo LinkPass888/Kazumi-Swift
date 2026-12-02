@@ -71,7 +71,7 @@ jobs:
         run: xcodegen generate --spec ios/project.yml --project ios
 
       - name: Cache Swift Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/spm
           key: ${{ runner.os }}-spm-ios-${{ hashFiles('ios/project.yml') }}
@@ -165,7 +165,7 @@ jobs:
         run: xcodegen generate --spec ios/project.yml --project ios
 
       - name: Cache Swift Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/spm-catalyst
           key: ${{ runner.os }}-spm-catalyst-${{ hashFiles('ios/project.yml') }}

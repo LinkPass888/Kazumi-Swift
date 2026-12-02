@@ -1202,6 +1202,21 @@ enum BangumiAPI {
         }
     }
 
+    /// 查询单集在 Bangumi 上的收藏状态：`type == 2` 表示已看过。
+    static func isEpisodeWatched(episodeID: Int) async -> Bool? {
+        guard accessToken != nil else { return nil }
+        let url = BangumiEndpoints.format(
+            BangumiEndpoints.apiDomain + BangumiEndpoints.setEpisode,
+            [episodeID]
+        )
+        do {
+            let json = try await get(url, requiresAuth: true)
+            return json["type"].intValue == 2
+        } catch {
+            return nil
+        }
+    }
+
     /// 发出的请求究竟带没带令牌，只用于排查：只报是否带上与长度，绝不输出令牌本身。
     private static var authState: String {
         guard let token = accessToken, !token.isEmpty else { return "none" }

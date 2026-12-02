@@ -3,8 +3,7 @@
 //  Kazumi
 //
 //  1:1 复刻 lib/pages/timeline/timeline_page.dart：
-//  * 顶栏左边是**放送季度**（点开切换季度），右边是「排序与筛选」玻璃药丸
-//    （图标 + 当前排序名，有筛选时带角标）——与原版窄屏顶栏一致；
+//  * 原生顶栏左边是「新番」和当前放送季度（点开切换季度），右边是「排序与筛选」菜单；
 //  * 下面是一排 7 天的选择器：今天显示「今天」，其余显示「周X」，各带当日数量；
 //  * 主体是所选那天的卡片列表（BangumiTimelineCard），
 //    带「HH:mm 更新」「第 N 话」两个胶囊和正在追的书签。
@@ -19,10 +18,10 @@ struct TimelineScreen: View {
     @Environment(SettingsStore.self) private var settings
     @State private var controller = TimelineController()
     @State private var selectedWeekday = TimelineScreen.todayIndex
-    @State private var isShowingSeasonPicker = false
     @State private var weekdayDragX: CGFloat?
     @State private var pageOffsetX: CGFloat = 0
     @State private var pageViewportWidth: CGFloat = 1
+    @State private var hasAlignedInitialPage = TimelineScreen.todayIndex == 0
 
     @Environment(LibraryStore.self) private var library
     @Environment(AppRouter.self) private var router
@@ -31,11 +30,6 @@ struct TimelineScreen: View {
 
     /// 量到的页面尺寸（§6.0：列数与限宽都按容器算，不按整屏）。
     @State private var containerSize: CGSize = .zero
-
-    /// B 档：宽且不矮。
-    private var isWideTier: Bool {
-        containerSize.width >= 700 && containerSize.height >= 600
-    }
 
     /// C 档：宽但矮（§六之二）。
     private var isShortTier: Bool {
@@ -58,11 +52,6 @@ struct TimelineScreen: View {
         max(0, min(6, DateTimeHelper.isoWeekday(Date()) - 1))
     }
 
-    private static let seasonColumns = Array(
-        repeating: GridItem(.flexible(), spacing: 8),
-        count: 4
-    )
-
     /// 派生数据：追番状态表，供合并手动条目与筛选共用。
     private var collectTypes: [Int: CollectType] {
         library.entries.reduce(into: [Int: CollectType]()) { result, entry in
@@ -82,6 +71,7 @@ struct TimelineScreen: View {
     @State private var watchedIDs: Set<Int> = []
     @State private var droppedIDs: Set<Int> = []
     @State private var filteredCalendar: [[BangumiItem]] = []
+    @State private var coverPrefetch: Task<Void, Never>?
     /// 缓存窗口级水平安全区，仅在出现或几何尺寸变化时刷新。
     @State private var cachedWindowInsets = HorizontalInsets()
 
@@ -120,47 +110,49 @@ struct TimelineScreen: View {
                 guard size.width > 0 else { return }
                 containerSize = size
             }
-            // 头部与星期条合成一块吸附在顶部：两块都是固定块，
-            // 只提 header 的话内容仍会从星期条下面硬切过去。
-            // LP 2026-10-24（后一条）：顶栏不要毛玻璃了，改纯色底。
-            // 这块（标题＋星期条）铺页面的底色，一直铺进状态栏，上滑时内容不从缝里透出来。
+            // 星期条固定在系统顶栏下方，不跟随日列表滚动。
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    header
-                    weekdaySelector
-                }
-                // `ignoresSafeAreaEdges: .top` 是关键（Colo 2026-10-24）：不加只从状态栏
-                // 下面那 62 点开始铺，最上面一条还是光的，内容照样从时钟后面穿过去。
-                .background(
-                    KazumiPalette.background(for: colorScheme),
-                    ignoresSafeAreaEdges: .top
-                )
+                weekdaySelector
+                    .background(KazumiPalette.background(for: colorScheme), ignoresSafeAreaEdges: .top)
             }
             .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $isShowingSeasonPicker) {
-            seasonSheet
+        .toolbarBackground(KazumiPalette.background(for: colorScheme), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                seasonTitleButton
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                optionsButton
+            }
         }
-        .task {
-            await loadInitialSeason()
+        .onAppear {
+            controller.loadIfNeeded(collectTypes: collectTypes)
         }
-        .onChange(of: library.entries, initial: true) { _, _ in
+        .onDisappear {
+            coverPrefetch?.cancel()
+            coverPrefetch = nil
+        }
+        .onChange(of: library.entries, initial: true) { oldValue, newValue in
             rebuildLibraryIDs()
+            guard !oldValue.isEmpty || !newValue.isEmpty else { return }
+            if controller.bangumiCalendar.contains(where: { !$0.isEmpty }) {
+                controller.refreshCustomEntries(collectTypes: collectTypes)
+            }
         }
         .onChange(of: controller.bangumiCalendar, initial: true) { _, _ in
+            // 只消费控制器已接受的列表，不从某个旧 load/refresh 的完成回调触发。
             rebuildFilteredCalendar()
+            prepareWeekdayMove()
+            prefetchCovers()
         }
         .onChange(of: filterScrollKey) { _, _ in
             rebuildFilteredCalendar()
         }
         // 详情页改完放送星期 / 点亮「在时间表展示」后，回到这里立刻重排。
         .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
-            Task {
-                await controller.refreshCustomEntries(collectTypes: collectTypes)
-                rebuildFilteredCalendar()
-                prepareWeekdayMove()
-            }
+            controller.refreshCustomEntries(collectTypes: collectTypes)
         }
         // 详情页开合：记下是哪部番，返回时按需播淡入。
         .onChange(of: openedDetailID) { _, new in
@@ -218,50 +210,49 @@ struct TimelineScreen: View {
 
     // MARK: - 头部
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            seasonTitleButton(expands: !isWideTier)
-            // 筛选钮一律靠右（LP 7182 / Ato 7179：iPad 横屏照抄手机竖屏的对齐；
-            // 原 §6.1 的 700 空档上限 + 尾部 Spacer 会把宽档按钮拽离右缘，撤）。
-            Spacer(minLength: 8)
-            optionsButton
-        }
-        // iPad 宽档标题边距 20，跟「我的」页系统大标题取齐（Colo 7261）；手机档照旧 16。
-        .padding(.horizontal, isWideTier ? 20 : 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-    }
-
-    /// 顶栏标题就是当前季度，和原版 `_buildSeasonPicker(inAppBar: true)` 一致。
-    /// 点击区域覆盖整块标题，当前季度 + 箭头即可。
-    private func seasonTitleButton(expands: Bool) -> some View {
-        Button {
-            isShowingSeasonPicker = true
+    private var seasonTitleButton: some View {
+        let selectedYear = Calendar(identifier: .gregorian).component(.year, from: controller.selectedDate)
+        return Menu {
+            if let currentYear = Self.seasonYears.first {
+                Section(String(currentYear)) {
+                    seasonMenuItems(for: currentYear)
+                }
+            }
+            Section("往年") {
+                ForEach(Array(Self.seasonYears.dropFirst()), id: \.self) { year in
+                    Menu {
+                        seasonMenuItems(for: year)
+                    } label: {
+                        if selectedYear == year {
+                            Label(String(year), systemImage: "checkmark")
+                        } else {
+                            Text(String(year))
+                        }
+                    }
+                }
+            }
         } label: {
             // LP 3058 定了名字「新番」（Camo 3055 推的）：两字、切到哪季都成立。
             // 标题不再写季度，季度就落在下面一行小字里——页面上得看得见自己在看哪一季。
-            // 字号字重回大标题那档（34 半粗），菜单不变，点它还是弹放送季度。
-            // 季度小字放在标题右边、同一行（LP 3081）：放到标题下面会把标题顶上去，
-            // 而右上那颗按钮不会跟着动，两下就错位了。
-            // Ato 6550：但最大字号下「新番」自己就占掉大半行，季度被挤成「2026 …」，
-            // 那比顶上去难看得多——辅助功能字号下改成上下排，季度独占一行。
+            // 字号字重回大标题那档（34 半粗），改为原位置原生弹出菜单选放送季度。
             let label = Group {
                 HStack(spacing: 4) {
                     Text("新番")
                         // C 档大标题改 inline（§六之二）：34 半粗 → 20 半粗。
                         .font(isShortTier ? Font.title3.weight(.semibold) : Font.largeTitle.weight(.semibold))
                         .tracking(-0.4)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                     // 尖角跟着标题一档走：34 配 17（Colo 3035 定的是 28 配 15）。
                     Image(systemName: "chevron.down")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 Text(controller.seasonLabel)
                     // 13 号、次要色（Colo 3061）。
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             }
             Group {
@@ -271,17 +262,32 @@ struct TimelineScreen: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) { label }
                 }
             }
-            // 宽档标题按内容宽排，空档由 header 的 Spacer 控制（§6.1）。
-            .frame(maxWidth: expands ? .infinity : nil, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .tint(Color.primary)
         .accessibilityLabel(String(localized: "新番，切换放送季度，当前 \(controller.seasonLabel)"))
     }
 
-    /// 右上角：排序与筛选。LP 2631/2632/2637：去掉排序名，只留符号，玻璃底留着。
-    /// LP 2643 / Colo 2644：点开改成从这颗按钮弹出的菜单 —— 排序用 Picker（天然带 ✓），
-    /// 筛选用 Menu 里的 Toggle（选中就带 ✓）；有筛选生效时这颗胶囊换成实心主题色、
-    /// 图标换 onAccent，且不再叠玻璃（玻璃会和实心色搅在一起）。
+    @ViewBuilder
+    private func seasonMenuItems(for year: Int) -> some View {
+        ForEach([10, 7, 4, 1], id: \.self) { month in
+            let date = Self.seasonStart(year: year, month: month)
+            if date <= Date() {
+                let selected = AnimeSeason.isSameSeason(controller.selectedDate, date)
+                Button {
+                    selectSeason(date)
+                } label: {
+                    let title = String(localized: "\(AnimeSeason.seasonString(month: month))季")
+                    if selected {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 保留系统菜单的排序单选和筛选开关；主题色表示有筛选生效。
     private var optionsButton: some View {
         let filterCount = controller.activeFilterCount
         let hasFilters = filterCount > 0
@@ -298,7 +304,8 @@ struct TimelineScreen: View {
                 Toggle("只看正在追的番剧", isOn: onlyShowWatchingBinding)
             }
         } label: {
-            iconCapsule(hasFilters: hasFilters)
+            Image(systemName: "line.3.horizontal.decrease")
+                .foregroundStyle(hasFilters ? KazumiPalette.accent(for: colorScheme) : Color.secondary)
         }
         .accessibilityLabel("排序与筛选")
         .accessibilityValue(
@@ -308,41 +315,15 @@ struct TimelineScreen: View {
         )
     }
 
-    /// 排序一改，controller 要重排整张时间表（异步），所以 setter 里起个任务。
+    /// 排序只重排已显示的数据，不另排一个可能晚于下一次点击的任务。
     private var sortBinding: Binding<TimelineSort> {
         Binding(
             get: { controller.sort },
             set: { newValue in
                 guard newValue != controller.sort else { return }
-                Task { await controller.changeSort(newValue) }
+                controller.changeSort(newValue)
             }
         )
-    }
-
-    /// 那颗按钮本体。LP 2652 / Colo 2653：36×36 正圆，图标 18 居中，命中区 44；
-    /// 有筛选时填实心主题色 + onAccent 图标，形状不跟着变，还是正圆。
-    /// 40 见方的胶囊由 `kazumiGlassShapeModifier` 渲染出来就是正圆，36 同理。
-    @ViewBuilder
-    private func iconCapsule(hasFilters: Bool) -> some View {
-        let circle = Circle()
-        // 标题回到大标题那档，这颗也跟着长一档：40 正圆、图标 20（LP 3050）。
-        let icon = Image(systemName: "line.3.horizontal.decrease")
-            .font(.system(size: 20, weight: .bold))
-        if hasFilters {
-            icon
-                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
-                .frame(width: 40, height: 40)
-                .background(circle.fill(KazumiPalette.accent(for: colorScheme)))
-                .contentShape(circle)
-                .frame(width: 44, height: 44)
-        } else {
-            icon
-                .foregroundStyle(.secondary)
-                .frame(width: 40, height: 40)
-                .kazumiGlassCapsule(interactive: true)
-                .contentShape(circle)
-                .frame(width: 44, height: 44)
-        }
     }
 
     // MARK: - 星期选择器
@@ -390,8 +371,8 @@ struct TimelineScreen: View {
             let pageFloat = pageViewportWidth > 1 ? pageOffsetX / max(pageViewportWidth, 1) : CGFloat(selectedWeekday)
             let trackingX = cellWidth * (pageFloat + 0.5)
             let restX = cellWidth * (CGFloat(selectedWeekday) + 0.5)
-            // 正在滚就跟滚动走，静止时回到选中格中心；拖条时以手指为准。
-            let isPaging = abs(pageFloat - CGFloat(selectedWeekday)) > 0.01
+            // 正在滚就跟滚动走，静止或首帧尚未对齐时回到选中格中心；拖条时以手指为准。
+            let isPaging = hasAlignedInitialPage && abs(pageFloat - CGFloat(selectedWeekday)) > 0.01
             let baseX: CGFloat = isPaging ? trackingX : restX
             let centerX: CGFloat = {
                 guard let x = weekdayDragX else { return baseX }
@@ -553,10 +534,7 @@ struct TimelineScreen: View {
                 Text("本季时间表加载失败")
                     .font(.headline)
                 Button("重试") {
-                    Task {
-                        await controller.loadSeason(controller.selectedDate, collectTypes: collectTypes)
-                        prefetchCovers()
-                    }
+                    selectSeason(controller.selectedDate)
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -593,29 +571,39 @@ struct TimelineScreen: View {
                 }
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: Binding<Int?>(get: { selectedWeekday }, set: { if let v = $0 { selectedWeekday = v } }))
-                // LP 3457/3460：冷启动必须落在「今天」。光靠 scrollPosition 的初始 id 在
-                // .paging 下不一定生效（实测滑块停在周一、内容也是周一，而「今天」标在周二），
-                // 所以首帧布局完再显式滚一次。
-                .onAppear {
-                    let target = selectedWeekday
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(60))
-                        withAnimation(nil) { scrollProxy.scrollTo(target, anchor: .leading) }
-                    }
-                }
                 .scrollIndicators(.hidden)
                 // 视口也铺到整屏宽：视口比页宽窄一点，下一天就会从右边露出来。
                 .frame(width: pageW)
                 .ignoresSafeArea(.container, edges: .horizontal)
+                .opacity(hasAlignedInitialPage ? 1 : 0)
                 .onScrollGeometryChange(for: CGFloat.self, of: { geo in
                     geo.contentOffset.x
                 }, action: { _, new in
-                    guard settings.timelineShowCount else { return }
+                    guard settings.timelineShowCount, hasAlignedInitialPage else { return }
                     pageOffsetX = new
                 })
                 .onAppear {
                     pageViewportWidth = pageW
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
+                    let target = selectedWeekday
+                    if target == 0 {
+                        pageOffsetX = 0
+                        hasAlignedInitialPage = true
+                        return
+                    }
+                    hasAlignedInitialPage = false
+                    Task { @MainActor in
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            scrollProxy.scrollTo(target, anchor: .leading)
+                        }
+                        pageOffsetX = CGFloat(target) * pageW
+                        hasAlignedInitialPage = true
+                    }
+                }
+                .onDisappear {
+                    hasAlignedInitialPage = selectedWeekday == 0
                 }
                 .onChange(of: pageProxy.size) { _, _ in
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
@@ -624,10 +612,16 @@ struct TimelineScreen: View {
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
                 }
                 .onChange(of: pageW) { _, new in
-                    pageViewportWidth = max(new, 1)
+                    let resolvedWidth = max(new, 1)
+                    pageViewportWidth = resolvedWidth
                     // 转屏会换页宽（402 → 874），旧偏移按旧页宽算，必须重新落到选中的那天，
                     // 否则一转过屏就停在半页上。
-                    withAnimation(nil) { scrollProxy.scrollTo(selectedWeekday, anchor: .leading) }
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        scrollProxy.scrollTo(selectedWeekday, anchor: .leading)
+                    }
+                    pageOffsetX = CGFloat(selectedWeekday) * resolvedWidth
                 }
                 }
             }
@@ -697,8 +691,7 @@ struct TimelineScreen: View {
             // 顶部渐进模糊边（.soft）：只作用于顶部一条，不叠材质、不加底色。
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable {
-                await controller.loadSeason(controller.selectedDate, collectTypes: collectTypes)
-                prefetchCovers()
+                await controller.loadSeason(collectTypes: collectTypes)
             }
             // 卡片换了列之后，把它滚进可见范围，否则淡入发生在屏幕外等于没发生。
             .onChange(of: flashItemID) { _, new in
@@ -768,79 +761,6 @@ struct TimelineScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - 季度
-
-    private var seasonSheet: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    Text(String(localized: "正在查看 \(controller.seasonLabel)"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16)
-
-                    // 与原版一致：最近 20 年，每年四个季度**横向**排列。
-                    ForEach(Self.seasonYears, id: \.self) { year in
-                        yearSection(year)
-                    }
-                }
-                .padding(.vertical, 16)
-            }
-            .navigationTitle("放送季度")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { isShowingSeasonPicker = false }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func yearSection(_ year: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // 年份不走本地化插值，否则会被渲染成「2,026」。
-            Text(year, format: .number.grouping(.never))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-            LazyVGrid(columns: Self.seasonColumns, spacing: 8) {
-                ForEach([1, 4, 7, 10], id: \.self) { month in
-                    seasonChip(year: year, month: month)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private func seasonChip(year: Int, month: Int) -> some View {
-        let date = Self.seasonStart(year: year, month: month)
-        let selected = AnimeSeason.isSameSeason(controller.selectedDate, date)
-        let disabled = date > Date()
-        let foreground: Color = selected ? KazumiPalette.onAccent(for: colorScheme) : .primary
-        let background: Color = selected
-            ? KazumiPalette.accent(for: colorScheme)
-            : KazumiPalette.cardSurface(for: colorScheme)
-
-        return Button {
-            selectSeason(date)
-        } label: {
-            Text(String(localized: "\(AnimeSeason.seasonString(month: month))季"))
-                .font(.subheadline.weight(selected ? .bold : .medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .foregroundStyle(foreground)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(background)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
-    }
-
     // MARK: - 筛选绑定
 
     private var notShowWatchedBinding: Binding<Bool> {
@@ -866,19 +786,8 @@ struct TimelineScreen: View {
 
     // MARK: - 动作
 
-    private func loadInitialSeason() async {
-        guard controller.bangumiCalendar.isEmpty else { return }
-        selectedWeekday = Self.todayIndex
-        await controller.loadSeason(Date(), collectTypes: collectTypes)
-        prefetchCovers()
-    }
-
     private func selectSeason(_ date: Date) {
-        isShowingSeasonPicker = false
-        Task {
-            await controller.loadSeason(date, collectTypes: collectTypes)
-            prefetchCovers()
-        }
+        controller.selectSeason(date, collectTypes: collectTypes)
     }
 
     /// 季初那一个月的 1 号（与原版 `DateTime(year, month)` 一致）。
@@ -906,7 +815,10 @@ struct TimelineScreen: View {
             return controller.bangumiCalendar[day].map(\.largeImage)
         }
         let cover = CGSize(width: 88, height: 88 / BangumiPosterCard.coverAspectRatio)
-        KazumiImageLoader.shared.prefetch(urls, pixelSize: KazumiImageLoader.pixelSize(for: cover))
+        coverPrefetch?.cancel()
+        coverPrefetch = urls.isEmpty ? nil : KazumiImageLoader.shared.prefetch(
+            urls, pixelSize: KazumiImageLoader.pixelSize(for: cover)
+        )
     }
 }
 

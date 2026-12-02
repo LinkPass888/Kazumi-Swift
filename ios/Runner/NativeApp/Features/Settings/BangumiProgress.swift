@@ -27,6 +27,11 @@ final class BangumiProgressService {
     /// 这次运行里已经处理过的「番剧:集数」。只记内存：重开 App 再标一次也不会错，
     /// 服务端同状态重复写是幂等的。
     private var handled = Set<String>()
+    /// 这次运行里已经提示过失败的「番剧:集数」，避免同一集反复弹 HUD 打扰播放。
+    private var notifiedFailureKeys = Set<String>()
+
+    private static let maxQueueRetries = 5
+    private static let queueItemTTL: TimeInterval = 7 * 24 * 60 * 60
 
     /// 标记提示信息（成功或失败提示）。
     struct MarkedNotice: Equatable {
@@ -37,6 +42,14 @@ final class BangumiProgressService {
     private(set) var markedNotice: MarkedNotice?
     private(set) var failureNotice: MarkedNotice?
     private var markedNoticeSerial = 0
+
+    func clearMarkedNotice() {
+        markedNotice = nil
+    }
+
+    func clearFailureNotice() {
+        failureNotice = nil
+    }
 
     /// 记一句「刚标记了」并换一个序号，保证消费端每次都算新值。
     private func noteMarked(episodeNumber: Int? = nil) {
@@ -49,7 +62,10 @@ final class BangumiProgressService {
     }
 
     /// 记一句「标记失败」并换一个序号，供播放器 HUD 提示。
-    private func noteFailure(_ message: String) {
+    private func noteFailure(_ message: String, key: String? = nil) {
+        if let key {
+            guard notifiedFailureKeys.insert(key).inserted else { return }
+        }
         markedNoticeSerial += 1
         failureNotice = MarkedNotice(
             message: message,
@@ -112,7 +128,7 @@ final class BangumiProgressService {
             noteFailure(String(localized: "请先在设置中绑定 Bangumi 访问令牌"))
             return
         }
-        _ = await markOnce(subjectID: subjectID, episodeNumber: episodeNumber)
+        _ = await markOnce(subjectID: subjectID, episodeNumber: episodeNumber, notifyOnFailure: true)
     }
 
     /// 把队列里欠着的标记补一遍（回前台、以及手动调用时）。
@@ -130,19 +146,26 @@ final class BangumiProgressService {
     // MARK: - 标记
 
     private func drainQueue() async {
+        pruneExpiredQueueItems()
         let items = queuedItems
         guard !items.isEmpty else { return }
         for item in items {
-            // 返回 false 表示这条已经了结（标上了，或者服务端说这集不存在），
-            // 把它从队列里摘掉；还欠着的（网络失败）就留着。
-            if !(await markOnce(subjectID: item.subjectID, episodeNumber: item.episodeNumber)) {
-                dequeue(item)
+            // 后台补偿队列静默执行，避免历史失败项在每次播放/回前台时反复弹 HUD 打扰用户。
+            if await markOnce(subjectID: item.subjectID, episodeNumber: item.episodeNumber, notifyOnFailure: false) {
+                incrementRetryOrDrop(item)
+            } else {
+                dequeue(subjectID: item.subjectID, episodeNumber: item.episodeNumber)
             }
         }
     }
 
     /// 标一集。返回 true 表示「这集还欠着」，已经写进队列等下次补。
-    private func markOnce(subjectID: Int, episodeNumber: Int) async -> Bool {
+    private func markOnce(
+        subjectID: Int,
+        episodeNumber: Int,
+        notifyOnFailure: Bool = true
+    ) async -> Bool {
+        let key = "\(subjectID):\(episodeNumber)"
         let lookup = await resolveEpisodeID(subjectID: subjectID, episodeNumber: episodeNumber)
         let episodeID: Int
         switch lookup {
@@ -151,14 +174,19 @@ final class BangumiProgressService {
         case .listUnavailable:
             // 列表拉不下来多半是网络：先欠着，回前台再试（原版 eps 为空也入队）。
             enqueue(subjectID: subjectID, episodeNumber: episodeNumber)
-            noteFailure(String(localized: "获取 Bangumi 剧集失败，已加入稍后重试"))
+            if notifyOnFailure {
+                noteFailure(String(localized: "获取 Bangumi 剧集失败，已加入稍后重试"), key: key)
+            }
             return true
         case .noSuchEpisode:
             // 服务端没有这一集（特别篇、未开播）：再试多少次也一样，丢掉。
             KazumiLog.network.notice(
                 "Bangumi: \(subjectID, privacy: .public) 没有第 \(episodeNumber, privacy: .public) 集，跳过"
             )
-            noteFailure(String(localized: "Bangumi 未找到第 \(episodeNumber) 集"))
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 未找到第 \(episodeNumber) 集"), key: key)
+            }
             return false
         }
 
@@ -168,18 +196,26 @@ final class BangumiProgressService {
             KazumiLog.network.notice(
                 "Bangumi: 已标记看过 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集"
             )
+            handled.insert(key)
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
             noteMarked(episodeNumber: episodeNumber)
             return false
         case .unauthorized:
             // 令牌没了或过期：这次就算了，不要拿一个失效凭据反复重试。
             KazumiLog.network.error("Bangumi: 自动标记看过失败，令牌无效")
-            noteFailure(String(localized: "Bangumi 标记看过失败：访问令牌已失效"))
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 标记看过失败：访问令牌已失效"), key: key)
+            }
             return false
         case .rejected:
             KazumiLog.network.error(
                 "Bangumi: \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集在 Bangumi 上不存在，标记丢弃"
             )
-            noteFailure(String(localized: "Bangumi 标记看过失败：单集不存在"))
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 标记看过失败：单集不存在"), key: key)
+            }
             return false
         case .notCollected:
             // 这部番不在收藏里。Bangumi 的单集接口挂在 `/collections/{subject_id}/`
@@ -187,14 +223,28 @@ final class BangumiProgressService {
             KazumiLog.network.notice(
                 "Bangumi: 该番未收藏，跳过本集标记（不改收藏状态）"
             )
-            noteFailure(String(localized: "Bangumi 标记看过失败：请先将番剧加入收藏"))
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 标记看过失败：请先将番剧加入收藏"), key: key)
+            }
             return false
         case let .failed(reason):
+            // 兜底核对远端实际状态：若请求超时但服务端已标成已看（或用户在网页手动标过），直接视作成功并出队。
+            if await BangumiAPI.isEpisodeWatched(episodeID: episodeID) == true {
+                KazumiLog.network.notice(
+                    "Bangumi: 远端确认 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集已看过，移除重试队列"
+                )
+                handled.insert(key)
+                dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+                return false
+            }
             KazumiLog.network.error(
                 "Bangumi: 自动标记看过失败 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集，进队列等下次补: \(reason)"
             )
             enqueue(subjectID: subjectID, episodeNumber: episodeNumber)
-            noteFailure(String(localized: "Bangumi 标记第 \(episodeNumber) 集失败（\(reason)），已加入重试"))
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 标记第 \(episodeNumber) 集失败（\(reason)），已加入重试"), key: key)
+            }
             return true
         }
     }
@@ -238,19 +288,24 @@ final class BangumiProgressService {
     private struct QueueItem: Hashable {
         var subjectID: Int
         var episodeNumber: Int
+        var retries: Int = 0
+        var enqueuedAt: TimeInterval = Date().timeIntervalSince1970
     }
 
-    /// 队列原文：`[{"s": 番剧 id, "e": 集数}, …]`，跟原版同一个形状。
+    /// 队列原文：`[{"s": 番剧 id, "e": 集数, "r": 重试次数, "t": 入队时间戳}, …]`，向后兼容原版。
     private var queuedItems: [QueueItem] {
         guard let data = settings.bangumiProgressQueue.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return [] }
+        let now = Date().timeIntervalSince1970
         return raw.compactMap { item in
             guard let subject = item["s"] as? Int,
                   let episode = item["e"] as? Int,
                   subject > 0, episode > 0
             else { return nil }
-            return QueueItem(subjectID: subject, episodeNumber: episode)
+            let retries = item["r"] as? Int ?? 0
+            let enqueuedAt = item["t"] as? TimeInterval ?? now
+            return QueueItem(subjectID: subject, episodeNumber: episode, retries: retries, enqueuedAt: enqueuedAt)
         }
     }
 
@@ -259,7 +314,9 @@ final class BangumiProgressService {
             settings.bangumiProgressQueue = ""
             return
         }
-        let raw = items.map { ["s": $0.subjectID, "e": $0.episodeNumber] }
+        let raw: [[String: Any]] = items.map {
+            ["s": $0.subjectID, "e": $0.episodeNumber, "r": $0.retries, "t": $0.enqueuedAt]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: raw),
               let text = String(data: data, encoding: .utf8)
         else { return }
@@ -268,15 +325,41 @@ final class BangumiProgressService {
 
     private func enqueue(subjectID: Int, episodeNumber: Int) {
         var items = queuedItems
-        let item = QueueItem(subjectID: subjectID, episodeNumber: episodeNumber)
-        guard !items.contains(item) else { return }
-        items.append(item)
+        guard !items.contains(where: { $0.subjectID == subjectID && $0.episodeNumber == episodeNumber }) else { return }
+        items.append(QueueItem(subjectID: subjectID, episodeNumber: episodeNumber))
         writeQueue(items)
     }
 
-    private func dequeue(_ item: QueueItem) {
+    private func dequeue(subjectID: Int, episodeNumber: Int) {
         var items = queuedItems
-        items.removeAll { $0 == item }
+        let before = items.count
+        items.removeAll { $0.subjectID == subjectID && $0.episodeNumber == episodeNumber }
+        if items.count != before {
+            writeQueue(items)
+        }
+    }
+
+    private func incrementRetryOrDrop(_ item: QueueItem) {
+        var items = queuedItems
+        guard let idx = items.firstIndex(where: { $0.subjectID == item.subjectID && $0.episodeNumber == item.episodeNumber }) else {
+            return
+        }
+        let nextRetries = items[idx].retries + 1
+        if nextRetries >= Self.maxQueueRetries {
+            items.remove(at: idx)
+        } else {
+            items[idx].retries = nextRetries
+        }
         writeQueue(items)
+    }
+
+    private func pruneExpiredQueueItems() {
+        let cutoff = Date().timeIntervalSince1970 - Self.queueItemTTL
+        var items = queuedItems
+        let before = items.count
+        items.removeAll { $0.enqueuedAt < cutoff || $0.retries >= Self.maxQueueRetries }
+        if items.count != before {
+            writeQueue(items)
+        }
     }
 }
