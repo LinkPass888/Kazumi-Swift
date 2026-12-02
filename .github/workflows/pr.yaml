@@ -13,7 +13,10 @@ on:
       - reopened
       - ready_for_review
     paths-ignore:
+      # README 里引用的图片改动不跑 PR 构建：截图在 static/screenshot，图标在 assets/images/logo。
       - 'static/**'
+      - 'static/screenshot/*.png'
+      - 'assets/images/logo/app-icon.png'
       - '**.md'
       - '.gitignore'
       - '.github/ISSUE_TEMPLATE/**'
