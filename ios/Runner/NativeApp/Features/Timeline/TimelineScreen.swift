@@ -21,6 +21,7 @@ struct TimelineScreen: View {
     @State private var weekdayDragX: CGFloat?
     @State private var pageOffsetX: CGFloat = 0
     @State private var pageViewportWidth: CGFloat = 1
+    @State private var hasAlignedInitialPage = TimelineScreen.todayIndex == 0
 
     @Environment(LibraryStore.self) private var library
     @Environment(AppRouter.self) private var router
@@ -370,8 +371,8 @@ struct TimelineScreen: View {
             let pageFloat = pageViewportWidth > 1 ? pageOffsetX / max(pageViewportWidth, 1) : CGFloat(selectedWeekday)
             let trackingX = cellWidth * (pageFloat + 0.5)
             let restX = cellWidth * (CGFloat(selectedWeekday) + 0.5)
-            // 正在滚就跟滚动走，静止时回到选中格中心；拖条时以手指为准。
-            let isPaging = abs(pageFloat - CGFloat(selectedWeekday)) > 0.01
+            // 正在滚就跟滚动走，静止或首帧尚未对齐时回到选中格中心；拖条时以手指为准。
+            let isPaging = hasAlignedInitialPage && abs(pageFloat - CGFloat(selectedWeekday)) > 0.01
             let baseX: CGFloat = isPaging ? trackingX : restX
             let centerX: CGFloat = {
                 guard let x = weekdayDragX else { return baseX }
@@ -570,29 +571,39 @@ struct TimelineScreen: View {
                 }
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: Binding<Int?>(get: { selectedWeekday }, set: { if let v = $0 { selectedWeekday = v } }))
-                // LP 3457/3460：冷启动必须落在「今天」。光靠 scrollPosition 的初始 id 在
-                // .paging 下不一定生效（实测滑块停在周一、内容也是周一，而「今天」标在周二），
-                // 所以首帧布局完再显式滚一次。
-                .onAppear {
-                    let target = selectedWeekday
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(60))
-                        withAnimation(nil) { scrollProxy.scrollTo(target, anchor: .leading) }
-                    }
-                }
                 .scrollIndicators(.hidden)
                 // 视口也铺到整屏宽：视口比页宽窄一点，下一天就会从右边露出来。
                 .frame(width: pageW)
                 .ignoresSafeArea(.container, edges: .horizontal)
+                .opacity(hasAlignedInitialPage ? 1 : 0)
                 .onScrollGeometryChange(for: CGFloat.self, of: { geo in
                     geo.contentOffset.x
                 }, action: { _, new in
-                    guard settings.timelineShowCount else { return }
+                    guard settings.timelineShowCount, hasAlignedInitialPage else { return }
                     pageOffsetX = new
                 })
                 .onAppear {
                     pageViewportWidth = pageW
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
+                    let target = selectedWeekday
+                    if target == 0 {
+                        pageOffsetX = 0
+                        hasAlignedInitialPage = true
+                        return
+                    }
+                    hasAlignedInitialPage = false
+                    Task { @MainActor in
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            scrollProxy.scrollTo(target, anchor: .leading)
+                        }
+                        pageOffsetX = CGFloat(target) * pageW
+                        hasAlignedInitialPage = true
+                    }
+                }
+                .onDisappear {
+                    hasAlignedInitialPage = selectedWeekday == 0
                 }
                 .onChange(of: pageProxy.size) { _, _ in
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
@@ -601,10 +612,16 @@ struct TimelineScreen: View {
                     cachedWindowInsets = Self.windowHorizontalSafeArea(for: pageProxy)
                 }
                 .onChange(of: pageW) { _, new in
-                    pageViewportWidth = max(new, 1)
+                    let resolvedWidth = max(new, 1)
+                    pageViewportWidth = resolvedWidth
                     // 转屏会换页宽（402 → 874），旧偏移按旧页宽算，必须重新落到选中的那天，
                     // 否则一转过屏就停在半页上。
-                    withAnimation(nil) { scrollProxy.scrollTo(selectedWeekday, anchor: .leading) }
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        scrollProxy.scrollTo(selectedWeekday, anchor: .leading)
+                    }
+                    pageOffsetX = CGFloat(selectedWeekday) * resolvedWidth
                 }
                 }
             }
