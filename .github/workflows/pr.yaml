@@ -13,7 +13,10 @@ on:
       - reopened
       - ready_for_review
     paths-ignore:
+      # README 里引用的图片改动不跑 PR 构建：截图在 static/screenshot，图标在 assets/images/logo。
       - 'static/**'
+      - 'static/screenshot/*.png'
+      - 'assets/images/logo/app-icon.png'
       - '**.md'
       - '.gitignore'
       - '.github/ISSUE_TEMPLATE/**'
@@ -60,7 +63,7 @@ jobs:
         run: xcodegen generate --spec ios/project.yml --project ios
 
       - name: Cache Swift Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/spm
           key: ${{ runner.os }}-spm-ios-${{ hashFiles('ios/project.yml') }}
@@ -146,7 +149,7 @@ jobs:
       # 包解析这一步就能验证 maccatalyst 切片：MPVKit 的 xcframework 里没有
       # ios-arm64_x86_64-maccatalyst 的话，后面的链接必挂。
       - name: Cache Swift Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/spm-catalyst
           key: ${{ runner.os }}-spm-catalyst-${{ hashFiles('ios/project.yml') }}

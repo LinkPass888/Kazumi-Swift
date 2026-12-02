@@ -15178,6 +15178,16 @@
           }
         }
       }
+    },
+    "阅读简介": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閱讀簡介"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

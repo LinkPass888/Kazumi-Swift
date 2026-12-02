@@ -198,6 +198,8 @@ enum AppRoute: Hashable, Sendable {
     case downloadSettings
     /// 关于页的更新日志（读仓库 CHANGELOG.md，LP 2541）。
     case changelog
+    /// 推荐卡的播放入口：加载番剧后直接打开原有选源面板，不走普通详情入口。
+    case bangumiSources(bangumiID: Int)
 }
 
 extension AppRoute {
@@ -243,6 +245,7 @@ extension AppRoute {
         case .changelog: 27
         // 28 是追加序号：推荐页某一行「更多」的列表页。
         case .popularList: 28
+        case .bangumiSources: 29
         }
     }
 
@@ -250,6 +253,8 @@ extension AppRoute {
         switch (self, other) {
         case let (.bangumiInfo(lhsID, lhsZoom), .bangumiInfo(rhsID, rhsZoom)):
             lhsID == rhsID && lhsZoom == rhsZoom
+        case let (.bangumiSources(lhsID), .bangumiSources(rhsID)):
+            lhsID == rhsID
         case let (.search(lhs), .search(rhs)):
             lhs == rhs
         case (.webSearchHistory, .webSearchHistory):
@@ -296,6 +301,8 @@ extension AppRoute {
         case .bangumiInfo(let bangumiID, let zoom):
             hasher.combine(bangumiID)
             hasher.combine(zoom)
+        case .bangumiSources(let bangumiID):
+            hasher.combine(bangumiID)
         case .search(let keyword):
             hasher.combine(keyword)
         case .player(

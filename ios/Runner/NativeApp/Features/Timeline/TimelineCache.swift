@@ -63,6 +63,7 @@ final class TimelineCache {
     /// `seasonStart` 是这一季的身份（`AnimeSeason.seasonRange().start`）：
     /// 存进去以后读的时候要验，不然跨季那天会把上一季那份当成当季铺出来（LP 5055）。
     func storeCurrent(rawDays: [JSONValue], seasonStart: String) {
+        guard !Task.isCancelled else { return }
         guard Self.isValidNonEmptyDays(rawDays) else {
             KazumiLogBuffer.shared.append(
                 String(localized: "时间表缓存：这一份为空或结构无效，跳过"),
@@ -78,6 +79,7 @@ final class TimelineCache {
 
     /// 存往期季度。
     func storeSeason(rawDays: [JSONValue], start: String) {
+        guard !Task.isCancelled else { return }
         guard Self.isValidNonEmptyDays(rawDays) else { return }
         memorySeasonDays[start] = rawDays
         let targetURL = fileURL(currentSeason: false, seasonStart: start)
@@ -94,8 +96,11 @@ final class TimelineCache {
         return hasContent
     }
 
-    nonisolated private static func writeAsync(rawDays: [JSONValue], season: String, to url: URL) {
-        Task.detached(priority: .utility) {
+    // 已接受的快照也要按发布顺序落盘，不能让较慢的旧一次在下次冷启动时胜出。
+    private static let diskWrites = DispatchQueue(label: "Kazumi.TimelineCache.write", qos: .utility)
+
+    private static func writeAsync(rawDays: [JSONValue], season: String, to url: URL) {
+        diskWrites.async {
             let payload = JSONValue.object([
                 "season": .string(season),
                 "days": .array(rawDays),
@@ -119,10 +124,15 @@ final class TimelineCache {
         if memoryCurrentSeason == seasonStart, let days = memoryCurrentDays {
             return days
         }
+        let previousSeason = memoryCurrentSeason
         let url = fileURL(currentSeason: true, seasonStart: nil)
         let read = await Task.detached(priority: .userInitiated) {
             Self.readDays(at: url, seasonStart: seasonStart)
         }.value
+        guard !Task.isCancelled else { return nil }
+        // 读盘时另一次刷新可能已经交付了新快照（包括跨季后的新文件）。
+        if memoryCurrentSeason == seasonStart, let days = memoryCurrentDays { return days }
+        guard memoryCurrentSeason == previousSeason else { return nil }
         switch read {
         case let .ok(days):
             memoryCurrentSeason = seasonStart
@@ -177,6 +187,8 @@ final class TimelineCache {
         let read = await Task.detached(priority: .userInitiated) {
             Self.readDays(at: url, seasonStart: start)
         }.value
+        guard !Task.isCancelled else { return nil }
+        if let newer = memorySeasonDays[start] { return newer }
         guard case let .ok(days) = read else { return nil }
         memorySeasonDays[start] = days
         return days

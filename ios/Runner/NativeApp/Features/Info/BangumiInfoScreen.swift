@@ -20,7 +20,9 @@ struct BangumiInfoScreen: View {
     /// 卡片 → 详情页缩放转场所属的命名空间（由所在导航栈提供）。
     /// 传 nil 或开启「减弱动态效果」时退回系统默认推入。
     var zoomNamespace: Namespace.ID?
+    var opensSourcesOnEntry = false
 
+    @State private var didHandleEntrySources = false
     @State private var controller: InfoController?
     /// 详情页第一次进来没拉到数据：不再画一张空页，改为给「重新加载」（LP 2996）。
     @State private var didFailToLoad = false
@@ -87,6 +89,10 @@ struct BangumiInfoScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var isActiveSourcesEntry: Bool {
+        router.selectedDestination == .popular && router.popularPath.last == .bangumiSources(bangumiID: bangumiID)
+    }
+
     var body: some View {
         Group {
             if let controller {
@@ -109,6 +115,7 @@ struct BangumiInfoScreen: View {
             }
         }
         .onChange(of: router.externalModalDismissalRevision) { _, _ in
+            if opensSourcesOnEntry { didHandleEntrySources = true }
             isShowingSources = false
         }
         .onChange(of: router.externalNavigationRevision) { _, _ in
@@ -256,7 +263,8 @@ struct BangumiInfoScreen: View {
                 controller: current,
                 onPlay: { pluginName, result in
                     // 防连点重入：面板收起动画期间第二次点击时 isShowingSources 已为 false，直接忽略避免堆两个播放页。
-                    guard router.pendingExternalLink == nil, isShowingSources else { return }
+                    guard router.pendingExternalLink == nil, isShowingSources,
+                          !opensSourcesOnEntry || isActiveSourcesEntry else { return }
                     SourceSheetCoordinator.shared.cacheController(current)
                     sourceNavigationRevision = router.externalNavigationRevision
                     isShowingSources = false
@@ -286,7 +294,8 @@ struct BangumiInfoScreen: View {
                 // 空面板上的「去规则仓库添加」：不传这个就只有 dismiss，按钮点了不跳（LP 2026-10-29）。
                 // 跟点结果一样先收面板，回来再把面板开一次——装完规则正好接着选源。
                 onOpenRuleShop: {
-                    guard router.pendingExternalLink == nil else { return }
+                    guard router.pendingExternalLink == nil,
+                          !opensSourcesOnEntry || (isShowingSources && isActiveSourcesEntry) else { return }
                     sourceNavigationRevision = router.externalNavigationRevision
                     isShowingSources = false
                     returnToSourcesAfterPlayer = true
@@ -294,6 +303,13 @@ struct BangumiInfoScreen: View {
                     router.push(.pluginShop)
                 }
             )
+        }
+        .onAppear {
+            // 推荐卡的播放路由等控制器就绪便选源；关闭、返回或切换标签时不重弹。
+            guard opensSourcesOnEntry, !didHandleEntrySources,
+                  router.pendingExternalLink == nil, isActiveSourcesEntry else { return }
+            didHandleEntrySources = true
+            isShowingSources = true
         }
         // 从播放页或规则商店返回：仅在从规则商店返回，或播放失败页显式点「返回选源」时重弹面板。
         .onChange(of: navigationDepth) { _, newDepth in
