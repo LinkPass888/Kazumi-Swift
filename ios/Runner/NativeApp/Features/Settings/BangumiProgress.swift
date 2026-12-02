@@ -260,7 +260,7 @@ final class BangumiProgressService {
         case listUnavailable
     }
 
-    /// 集数 → 单集 id。
+    /// 集数 → Bangumi 单集 id。
     ///
     /// 认集先用「当季话数」`ep`，再用绝对话数 `sort`，只看本篇（`type == 0`）——
     /// 原版 `bangumi_episode_matcher.dart` 的规矩。不能只看 `sort`：
