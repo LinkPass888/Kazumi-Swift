@@ -45,8 +45,8 @@ struct PopularHeroPlayButton: View {
         Button(action: action) {
             Label(title, systemImage: "play.fill")
                 .font(.subheadline.weight(.semibold))
-                // 深色必须为纯黑；全局 onAccent 的深色档是主题色的深色调。
-                .foregroundStyle(colorScheme == .dark ? Color.black : KazumiPalette.onAccent(for: colorScheme))
+                // 深色也用主题的 onPrimary 深色档（默认绿 0xFF0A390F），与胶囊底色成对。
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)

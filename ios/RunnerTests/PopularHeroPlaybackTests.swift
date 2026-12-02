@@ -206,12 +206,16 @@ struct PopularHeroPlaybackTests {
             #expect(abs(Int(pixels[fill + channel]) - expected) <= 2)
         }
 
+        // 前景取当前明暗下与强调色成对的 onPrimary：深色不再是纯黑，而是该色相很深的一档。
+        let foreground = theme.onPrimary(dark: dark)
+        let expectedForeground = [Int((foreground >> 16) & 0xff), Int((foreground >> 8) & 0xff), Int(foreground & 0xff)]
         func hasForeground(in columns: Range<Int>) -> Bool {
             for y in capsuleRows {
                 for x in columns {
                     let start = offset(x: x, y: y)
                     guard pixels[start + 3] > 240 else { continue }
-                    if pixels[start..<(start + 3)].allSatisfy({ dark ? $0 < 12 : $0 > 243 }) {
+                    let rgb = [Int(pixels[start]), Int(pixels[start + 1]), Int(pixels[start + 2])]
+                    if zip(rgb, expectedForeground).allSatisfy({ abs($0 - $1) <= 12 }) {
                         return true
                     }
                 }
