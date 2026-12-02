@@ -50,8 +50,12 @@ struct PopularScreen: View {
                     .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
                     .frame(width: rawSize.width, height: rawSize.height)
                     .background {
-                        // 探针量未补偿的视口；不跟着正文缩窄或偏移，避免反复扣安全区。
-                        PopularWindowProbe { windowMetrics = $0 }
+                        // 探针量未补偿的视口；仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
+                        PopularWindowProbe(
+                            isActive: router.selectedDestination == .popular && router.popularPath.isEmpty,
+                            layoutSize: rawSize,
+                            safeAreaInsets: insets
+                        ) { windowMetrics = $0 }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -482,22 +486,42 @@ private struct PopularWindowProbe: UIViewRepresentable {
         }
     }
 
+    let isActive: Bool
+    let layoutSize: CGSize
+    let safeAreaInsets: EdgeInsets
     let onChange: (Metrics) -> Void
 
     func makeUIView(context: Context) -> ProbeView { ProbeView() }
 
     func updateUIView(_ view: ProbeView, context: Context) {
+        let becameActive = !view.isActive && isActive
+        let geometryChanged = view.trackedLayoutSize != layoutSize || view.trackedSafeAreaInsets != safeAreaInsets
+        view.isActive = isActive
+        view.trackedLayoutSize = layoutSize
+        view.trackedSafeAreaInsets = safeAreaInsets
         view.onChange = onChange
         view.reportMetrics()
+        if becameActive || geometryChanged {
+            view.scheduleSettledReport()
+        }
     }
 
     final class ProbeView: UIView {
+        var isActive = true
+        var trackedLayoutSize: CGSize = .zero
+        var trackedSafeAreaInsets: EdgeInsets = .init()
         var onChange: ((Metrics) -> Void)?
         private var lastValue: Metrics?
+        private var settledTask: Task<Void, Never>?
+
+        deinit {
+            settledTask?.cancel()
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             reportMetrics()
+            scheduleSettledReport()
         }
 
         override func layoutSubviews() {
@@ -508,11 +532,27 @@ private struct PopularWindowProbe: UIViewRepresentable {
         override func safeAreaInsetsDidChange() {
             super.safeAreaInsetsDidChange()
             reportMetrics()
+            scheduleSettledReport()
+        }
+
+        /// 导航返回或转屏动画结束后再复测一次，覆盖动画中间态残留的旧偏移。
+        func scheduleSettledReport() {
+            settledTask?.cancel()
+            settledTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(380))
+                guard let self, !Task.isCancelled else { return }
+                self.reportMetrics()
+            }
         }
 
         func reportMetrics() {
-            guard let window, onChange != nil else { return }
+            guard isActive, let window, onChange != nil else { return }
+            guard bounds.width > 0, window.bounds.width > 0 else { return }
             let viewportInWindow = convert(bounds, to: window)
+            // 推入二级页面滑移或转场途中视口已离开窗口水平边界时，不将该瞬时坐标当成安全区偏移。
+            guard viewportInWindow.width > 0,
+                  viewportInWindow.minX >= -1,
+                  viewportInWindow.maxX <= window.bounds.width + 1 else { return }
             let safe = window.bounds.inset(by: window.safeAreaInsets)
             let value = Metrics(
                 usesPadTabs: traitCollection.userInterfaceIdiom == .pad,
@@ -523,7 +563,7 @@ private struct PopularWindowProbe: UIViewRepresentable {
             lastValue = value
             // 不在 UIKit 布局回调中同步改 SwiftUI 状态。
             Task { @MainActor [weak self] in
-                guard let self, lastValue == value else { return }
+                guard let self, self.isActive, self.lastValue == value else { return }
                 onChange?(value)
             }
         }
