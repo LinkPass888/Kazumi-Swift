@@ -66,13 +66,26 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate, UIAdaptive
     /// 存文件（导出）。调用方先把内容写成临时文件，这里只负责让用户挑位置。
     static func export(
         url: URL,
-        startingDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+        startingDirectory: URL? = defaultExportDirectory(),
         from host: UIViewController? = nil,
         completion: @escaping Completion
     ) {
         let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
         picker.directoryURL = startingDirectory
         present(picker, from: host, mode: "存储", allowsMultipleSelection: nil, completion: completion)
+    }
+
+    private static func defaultExportDirectory() -> URL? {
+        #if targetEnvironment(macCatalyst)
+        return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #else
+        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+           FileManager.default.fileExists(atPath: downloads.path) {
+            return downloads
+        }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #endif
     }
 
     // MARK: - 呈现
