@@ -23,7 +23,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
-final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
+final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     typealias Completion = (Result<[URL], Error>) -> Void
 
     /// 面板期间必须有人持有 bridge，否则 delegate 当场被释放，回调不会来。
@@ -35,6 +35,7 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
     private static var bridges: [ObjectIdentifier: DocumentPickerBridge] = [:]
     private let picker: UIDocumentPickerViewController
     private let completion: Completion
+    private var didFinish = false
 
     private init(picker: UIDocumentPickerViewController, completion: @escaping Completion) {
         self.picker = picker
@@ -59,17 +60,19 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
         // 点下去什么都不发生、面板也不关（LP 5226/5242）。给一个真实文件夹，
         // 「打开」一开局就是蓝的。
         picker.directoryURL = startingDirectory
-        present(picker, from: host, mode: asCopy ? "拷贝" : "原地", completion: completion)
+        present(picker, from: host, mode: asCopy ? "拷贝" : "原地", allowsMultipleSelection: false, completion: completion)
     }
 
     /// 存文件（导出）。调用方先把内容写成临时文件，这里只负责让用户挑位置。
     static func export(
         url: URL,
+        startingDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
         from host: UIViewController? = nil,
         completion: @escaping Completion
     ) {
         let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        present(picker, from: host, mode: "存储", completion: completion)
+        picker.directoryURL = startingDirectory
+        present(picker, from: host, mode: "存储", allowsMultipleSelection: nil, completion: completion)
     }
 
     // MARK: - 呈现
@@ -78,20 +81,27 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
         _ picker: UIDocumentPickerViewController,
         from host: UIViewController?,
         mode: String,
+        allowsMultipleSelection: Bool?,
         completion: @escaping Completion
     ) {
         // 真机取证：侧载重签有可能把 Info.plist 里的开关抹掉，光看源码猜不出来
         // （LP 5242：装的是最新版，但「我的 iPhone」里没有 Kazumi 文件夹）。
         logCapabilities()
         KazumiLogBuffer.storage("文件面板：已打开（\(mode)模式）")
-        guard let host = host ?? topViewController() else {
+        guard let host = host ?? topViewController(),
+              host.presentedViewController == nil,
+              !host.isBeingDismissed,
+              host.transitionCoordinator == nil else {
             completion(.failure(PickerError.noHost))
             return
         }
         let bridge = DocumentPickerBridge(picker: picker, completion: completion)
         Self.bridges[ObjectIdentifier(picker)] = bridge
         picker.delegate = bridge
-        picker.allowsMultipleSelection = false
+        picker.presentationController?.delegate = bridge
+        if let allowsMultipleSelection {
+            picker.allowsMultipleSelection = allowsMultipleSelection
+        }
         picker.shouldShowFileExtensions = true
         host.present(picker, animated: true)
     }
@@ -110,10 +120,13 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
     }
 
     private static func topViewController() -> UIViewController? {
-        let windows = UIApplication.shared.connectedScenes
+        let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .filter { $0.activationState == .foregroundActive }
-            .flatMap(\.windows)
+        let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+        let targetScenes = activeScenes.isEmpty
+            ? scenes.filter { $0.activationState == .foregroundInactive }
+            : activeScenes
+        let windows = targetScenes.flatMap(\.windows)
         guard var top = windows.first(where: \.isKeyWindow)?.rootViewController
             ?? windows.first?.rootViewController
         else { return nil }
@@ -135,7 +148,16 @@ final class DocumentPickerBridge: NSObject, UIDocumentPickerDelegate {
         finish(.failure(PickerError.cancelled))
     }
 
+    // MARK: - UIAdaptivePresentationControllerDelegate
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        KazumiLogBuffer.storage("文件面板：手势关闭")
+        finish(.failure(PickerError.cancelled))
+    }
+
     private func finish(_ result: Result<[URL], Error>) {
+        guard !didFinish else { return }
+        didFinish = true
         // 面板正在退场：这一拍只放行 bridge，等它退干净再由上层动作。
         Self.bridges[ObjectIdentifier(picker)] = nil
         completion(result)
