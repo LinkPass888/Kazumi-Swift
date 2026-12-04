@@ -92,6 +92,8 @@ targets:
       # 字符串目录：源语言简体，繁体在 zh-Hant 里。
       - path: Runner/Localizable.xcstrings
         buildPhase: resources
+      - path: Runner/ImageSearch.xcstrings
+        buildPhase: resources
       # 图标 / 启动图资源目录，原样编译进 Assets.car（AppIcon.appiconset 不做任何改动）。
       - path: Runner/Assets.xcassets
         buildPhase: resources
