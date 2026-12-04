@@ -254,6 +254,8 @@ struct LibraryScreen: View {
                     Text(type?.title ?? "全部").tag(index)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             menuCapsule(title: categoryTitle)
         }
@@ -279,6 +281,8 @@ struct LibraryScreen: View {
                     Text(option.label).tag(option)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             menuCapsule(title: effectiveSort.label)
         }

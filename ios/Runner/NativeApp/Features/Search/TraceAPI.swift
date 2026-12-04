@@ -2,25 +2,28 @@
 //  TraceAPI.swift
 //  Kazumi
 //
-//  1:1 翻译 lib/request/apis/trace_api.dart + lib/request/clients/trace_client.dart：
-//  * POST https://api.trace.moe/search?anilistInfo=2
-//  * 传图片文件时 body 是图片原始字节，Content-Type 为 image/jpeg；
-//  * 传图片链接时 URL 作为 `url` 查询参数，body 为空。
-//
-//  与 Dart 版一致：识别失败会抛出错误（由页面转成提示文案），
-//  只有 trace.moe 明确返回 `error` 字段时，读的是响应体里的错误。
+//  POST /search?anilistInfo=2：本地截图发送 JPEG，链接通过 url 查询参数发送。
 //
 
 import Foundation
 
-enum TraceAPI {
-    /// 对应 ApiEndpoints.traceApi。
-    static let searchEndpoint = "https://api.trace.moe/search"
+private struct TraceResponseError: Decodable {
+    let error: String?
+}
 
+enum TraceAPI {
+    enum SearchFailure: Error, Equatable {
+        case unreadableLink
+        case ambiguousImage
+        case imageTooLarge
+        case rateLimited
+        case service
+    }
+
+    private static let searchEndpoint = "https://api.trace.moe/search"
     private static let sessionProvider = ProxyAwareURLSession {
-        let configuration = URLSessionConfiguration.default
-        // 图片识别耗时较长，读超时与 NetworkConfig 的接收超时保持一致的 12s 太短，
-        // 原版 trace_client 使用独立的 30s 接收超时。
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
         configuration.waitsForConnectivity = false
@@ -28,74 +31,99 @@ enum TraceAPI {
         return configuration
     }
 
-    /// 代理变了就重建，见 `ProxyAwareURLSession`。
-    private static var session: URLSession { sessionProvider.session }
-
-    /// 对应 searchAnimeByImageFile。
-    static func searchByImageData(_ data: Data, anilistInfo: Int = 2) async throws -> ImageSearchItem {
+    static func searchByImageData(_ data: Data, anilistInfo: Int = 2) async throws -> [TraceResultItem] {
         var request = try makeRequest(anilistInfo: anilistInfo, imageURL: nil)
         request.httpBody = data
-        request.setValue("image/jpeg", forHTTPHeaderField: "content-type")
-        return try await send(request)
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        return try await send(request, isLink: false)
     }
 
-    /// 对应 searchAnimeByImageUrl。
-    static func searchByImageURL(_ imageURL: String, anilistInfo: Int = 2) async throws -> ImageSearchItem {
+    static func searchByImageURL(_ imageURL: URL, anilistInfo: Int = 2) async throws -> [TraceResultItem] {
         let request = try makeRequest(anilistInfo: anilistInfo, imageURL: imageURL)
-        return try await send(request)
+        return try await send(request, isLink: true)
     }
 
-    // MARK: - 请求
-
-    private static func makeRequest(anilistInfo: Int, imageURL: String?) throws -> URLRequest {
-        guard var components = URLComponents(string: searchEndpoint) else {
-            throw NetworkError.transport(String(localized: "trace.moe 接口地址无效"))
-        }
+    static func makeRequest(anilistInfo: Int, imageURL: URL?) throws -> URLRequest {
+        guard var components = URLComponents(string: searchEndpoint) else { throw SearchFailure.service }
         var query = [URLQueryItem(name: "anilistInfo", value: String(anilistInfo))]
-        if let imageURL, !imageURL.isEmpty {
-            query.append(URLQueryItem(name: "url", value: imageURL))
+        if let imageURL {
+            query.append(URLQueryItem(name: "url", value: imageURL.absoluteString))
         }
         components.queryItems = query
-        guard let url = components.url else {
-            throw NetworkError.transport("trace.moe 接口地址无效")
-        }
+        // trace.moe 的查询解析器会把裸 + 当作空格，签名链接必须原样传到服务端。
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { throw SearchFailure.service }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 30
-        request.setValue(HTTPHeaders.randomUserAgent(), forHTTPHeaderField: "user-agent")
-        request.setValue("application/json", forHTTPHeaderField: "accept")
+        request.setValue(HTTPHeaders.randomUserAgent(), forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
 
-    private static func send(_ request: URLRequest) async throws -> ImageSearchItem {
-        KazumiLog.network.debug("POST \(request.url?.absoluteString ?? "", privacy: .public)")
-
+    private static func send(_ request: URLRequest, isLink: Bool) async throws -> [TraceResultItem] {
         let data: Data
-        let response: URLResponse
+        let status: Int
         do {
-            (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            if error.code == .cancelled { throw NetworkError.cancelled }
-            throw NetworkError.transport(error.localizedDescription)
+            let (bytes, response) = try await sessionProvider.session.bytes(for: request)
+            defer { bytes.task.cancel() }
+            // 正常搜索最多十条结果；连错误响应也不无上限地读入内存。
+            let limit = 2 * 1024 * 1024
+            guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(limit) else {
+                throw SearchFailure.service
+            }
+            var body = Data()
+            for try await byte in bytes {
+                guard body.count < limit else { throw SearchFailure.service }
+                body.append(byte)
+            }
+            data = body
+            status = http.statusCode
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
-            throw NetworkError.transport(error.localizedDescription)
+            // URLSession 的错误描述可能含完整请求地址（包括用户链接）。
+            throw SearchFailure.service
         }
+        return try decodeResponse(data, status: status, isLink: isLink)
+    }
 
-        guard let http = response as? HTTPURLResponse else {
-            throw NetworkError.transport(String(localized: "trace.moe 返回了未知响应"))
+    static func decodeResponse(_ data: Data, status: Int, isLink: Bool) throws -> [TraceResultItem] {
+        // trace.moe 会在非 2xx 的 JSON 里返回 error，部分错误还会回显用户链接。
+        let responseError = try? JSONDecoder().decode(TraceResponseError.self, from: data)
+        let message = responseError?.error?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if isLink {
+            if message.hasPrefix("failed to fetch image") {
+                if status == 413 || message.contains(": response body exceeds maximum allowed size of ")
+                    || (message.contains(": response size (") && message.hasSuffix("limit of 26214400 bytes")) {
+                    throw SearchFailure.imageTooLarge
+                }
+                throw SearchFailure.unreadableLink
+            }
+            if message.hasPrefix("invalid image url") { throw SearchFailure.unreadableLink }
         }
-        guard (200..<300).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw NetworkError.badResponse(status: http.statusCode, body: body, headers: [:])
+        if status == 413 { throw SearchFailure.imageTooLarge }
+        if status == 402 || status == 429 || message.hasPrefix("search quota depleted")
+            || message == "concurrency limit exceeded" {
+            throw SearchFailure.rateLimited
         }
-
-        let json: JSONValue
-        do {
-            json = try JSONValue.decode(data)
-        } catch {
-            throw NetworkError.decoding(String(localized: "trace.moe 响应解析失败"))
+        if isLink {
+            // 处理失败没有区分网页、坏图和服务端解码失败；网关也可能只返回一个 400。
+            if message == "failed to process image" || message == "failed to process file"
+                || [400, 415, 422].contains(status) {
+                throw SearchFailure.ambiguousImage
+            }
         }
-        return ImageSearchItem.fromJSON(json)
+        guard (200..<300).contains(status), message.isEmpty else { throw SearchFailure.service }
+        if status == 204 { return [] }
+        guard let json = try? JSONValue.decode(data), json.objectValue != nil else {
+            throw SearchFailure.service
+        }
+        let item = ImageSearchItem.fromJSON(json)
+        if let results = item.result { return results }
+        // 少数响应省略 result；只在可辨认的搜索响应里按空结果处理。
+        if json["result"].isNull, item.frameCount != nil || responseError?.error != nil { return [] }
+        throw SearchFailure.service
     }
 }
