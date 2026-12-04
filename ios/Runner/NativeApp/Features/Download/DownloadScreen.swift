@@ -616,9 +616,7 @@ struct DownloadEpisodeRowView: View {
         case .completed where episode.isPlayableOffline:
             Button(action: onTap) {
                 actionHitTarget {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .frame(width: 24, height: 24)
+                    actionCapsule("播放", systemImage: "play.fill")
                 }
             }
             .accessibilityLabel("播放")
@@ -633,7 +631,7 @@ struct DownloadEpisodeRowView: View {
         return Button(action: isPaused ? onRetryOrResume : onPause) {
             actionHitTarget {
                 if isPaused {
-                    Label("继续", systemImage: "icloud.and.arrow.down")
+                    actionCapsule("继续", systemImage: "icloud.and.arrow.down")
                 } else {
                     progressRing
                 }
@@ -646,11 +644,22 @@ struct DownloadEpisodeRowView: View {
         .opacity(isPausing ? 0.5 : 1)
     }
 
+    private func actionCapsule(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(KazumiPalette.accent(for: colorScheme).opacity(0.14))
+            )
+    }
+
     private func actionHitTarget<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ZStack(alignment: .trailing) {
             // 用同字号的实际标签测量，不写死宽度；留白也是按钮点击区。
             ZStack {
-                Label("继续", systemImage: "icloud.and.arrow.down")
+                actionCapsule("继续", systemImage: "icloud.and.arrow.down")
+                actionCapsule("播放", systemImage: "play.fill")
                 Text("重试")
                 Text("重下")
             }

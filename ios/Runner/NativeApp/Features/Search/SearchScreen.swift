@@ -21,10 +21,6 @@ struct SearchScreen: View {
     @State private var imageSearchLifetime = SearchSessionImageLifetime()
     @State private var submittedQuery: String?
     @State private var input = ""
-    @State private var isSearchPresented = false
-    @State private var lastNonEmptyInput = ""
-    @State private var suppressNextClear = false
-    @State private var dismissSuppressionTask: Task<Void, Never>?
     @State private var didHandleInitialKeyword = false
     @State private var isShowingFilters = false
     @State private var isShowingImageSearch = false
@@ -76,42 +72,14 @@ struct SearchScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
             text: $input,
-            isPresented: $isSearchPresented,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "搜索番剧名称"
         )
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .onSubmit(of: .search) { submit(input) }
-        .onChange(of: isSearchPresented) { wasPresented, isPresented in
-            if isPresented, !wasPresented {
-                dismissSuppressionTask?.cancel()
-                suppressNextClear = false
-                lastNonEmptyInput = input
-            } else if wasPresented, !isPresented {
-                beginDismissClearSuppression()
-                if input.isEmpty, !lastNonEmptyInput.isEmpty {
-                    input = lastNonEmptyInput
-                }
-            }
-        }
         .onChange(of: input) { oldValue, newValue in
-            if !newValue.isEmpty {
-                lastNonEmptyInput = newValue
-                return
-            }
-            guard !oldValue.isEmpty else { return }
-            if suppressNextClear, !lastNonEmptyInput.isEmpty {
-                input = lastNonEmptyInput
-                return
-            }
-            Task { @MainActor in
-                // 取消（大 X）或提交收起键盘时不动搜索框内容与搜索结果；只有框内小 x 才清空。
-                guard input.isEmpty else { return }
-                if suppressNextClear, !lastNonEmptyInput.isEmpty {
-                    input = lastNonEmptyInput
-                    return
-                }
+            if newValue.isEmpty, !oldValue.isEmpty {
                 clearSearch()
             }
         }
@@ -476,8 +444,6 @@ struct SearchScreen: View {
 
     /// 对应 _imageSearch：打开以图搜番。
     private func openImageSearch() {
-        if isSearchPresented { beginDismissClearSuppression() }
-        isSearchPresented = false
         isShowingImageSearch = true
     }
 
@@ -493,19 +459,8 @@ struct SearchScreen: View {
         }
     }
 
-    private func beginDismissClearSuppression() {
-        suppressNextClear = true
-        dismissSuppressionTask?.cancel()
-        dismissSuppressionTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            suppressNextClear = false
-        }
-    }
-
     private func clearSearch() {
         submittedQuery = nil
-        lastNonEmptyInput = ""
         controller.clear()
     }
 
@@ -513,10 +468,7 @@ struct SearchScreen: View {
         let state = SearchParser(value).toFilterState()
         let query = SearchParser.fromFilterState(state)
         input = query
-        lastNonEmptyInput = query
         submittedQuery = query
-        if isSearchPresented { beginDismissClearSuppression() }
-        isSearchPresented = false
         if !query.isEmpty {
             SearchHistoryStore.record(query)
             reloadRecentItems()
