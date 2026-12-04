@@ -65,6 +65,8 @@ struct PopularScreen: View {
             }
             .toolbar(showsTextTabs ? .hidden : .automatic, for: .tabBar)
         }
+        // 让 feedViewport 和外层的宽高判断都使用不受键盘挤压的视口。
+        .ignoresSafeArea(.keyboard)
         .background(PopularColors.background(for: colorScheme).ignoresSafeArea())
         .modifier(PopularToolbarEdgeObserver { usesVerticalToolbar = $0 })
         .navigationBarTitleDisplayMode(.inline)

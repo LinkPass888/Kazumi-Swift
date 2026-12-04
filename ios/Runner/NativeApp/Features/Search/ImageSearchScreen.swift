@@ -3,12 +3,13 @@
 //  Kazumi
 //
 //  1:1 复刻 lib/pages/search/image_search_page.dart（入口在搜索页顶栏的「以图搜番」按钮）：
-//  * 两种图片来源：本地截图 / 图片链接，切换后清空上一次结果；
+//  * 本地截图 / 图片链接两种来源；编辑草稿或切换来源不影响上一次提交结果。
 //  * 链接输入 500ms 防抖后展示预览；
 //  * 宽屏（>= 840pt，或横屏 >= 600pt 且字号未放大）左右分栏：左侧选图、右侧结果；
 //  * 点选结果把番名回传给搜索页，由搜索页直接检索。
 //
 
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,14 +23,13 @@ final class ImageSearchSession {
     let controller = ImageSearchController()
     var useURL = false
     var urlText = ""
-    var previewURL = ""
     var imageFile: PickedImage?
 
     func reset() {
         controller.clear()
+        controller.updatePreview(for: nil)
         useURL = false
         urlText = ""
-        previewURL = ""
         imageFile = nil
     }
 
@@ -43,7 +43,6 @@ struct ImageSearchScreen: View {
     @State private var controller: ImageSearchController
     @State private var useURL: Bool
     @State private var urlText: String
-    @State private var previewURL: String
     @State private var imageFile: PickedImage?
 
     init(onPickKeyword: @escaping (String) -> Void) {
@@ -52,12 +51,9 @@ struct ImageSearchScreen: View {
         _controller = State(initialValue: session.controller)
         _useURL = State(initialValue: session.useURL)
         _urlText = State(initialValue: session.urlText)
-        _previewURL = State(initialValue: session.previewURL)
         _imageFile = State(initialValue: session.imageFile)
     }
-    @State private var inputError: String?
     @State private var isPicking = false
-    @State private var debounceTask: Task<Void, Never>?
     @State private var isShowingHelp = false
     /// 介绍里那颗句内链接点开后的地址（走应用内浏览器）。
     @State private var browserURL: BrowserLink?
@@ -70,12 +66,12 @@ struct ImageSearchScreen: View {
     @ScaledMetric(relativeTo: .body) private var bodyScale: CGFloat = 1
 
     private var isBusy: Bool { controller.isSearching || isPicking }
-    private var hasImage: Bool {
-        useURL ? ImageSearchURL.httpURL(from: urlText) != nil : imageFile != nil
+    private var draftURL: URL? { useURL ? ImageSearchURL.httpURL(from: urlText) : nil }
+    // 草稿是否合法、预览是否成功，都在真正提交后反馈；输入时不改上次结果。
+    private var canSubmit: Bool {
+        !isBusy && (useURL ? !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : imageFile != nil)
     }
-    private var showResults: Bool {
-        controller.isSearching || !controller.results.isEmpty || !controller.errorMessage.isEmpty
-    }
+    private var showResults: Bool { if case .idle = controller.outcome { false } else { true } }
 
     var body: some View {
         GeometryReader { proxy in
@@ -97,7 +93,9 @@ struct ImageSearchScreen: View {
                     isShowingHelp = true
                 } label: {
                     Image(systemName: "questionmark.circle")
+                        .foregroundStyle(.primary)
                 }
+                .tint(.primary)
                 .accessibilityLabel("搜图小贴士")
             }
         }
@@ -114,8 +112,8 @@ struct ImageSearchScreen: View {
         }
         .sheet(isPresented: $isShowingHelp) { helpSheet }
         .photosPicker(isPresented: $isShowingPicker, selection: $photoSelection, matching: .images)
-        .onChange(of: urlText) { _, newValue in
-            schedulePreview(for: newValue)
+        .onChange(of: draftURL, initial: true) { _, url in
+            controller.updatePreview(for: url)
         }
         .onChange(of: photoSelection) { _, newValue in
             guard let newValue else { return }
@@ -125,11 +123,9 @@ struct ImageSearchScreen: View {
         }
         .onDisappear {
             // U7：把当前图片来源与输入同步回会话缓存，点选结果返回搜索页后再进来仍保留全部识别结果。
-            debounceTask?.cancel()
             let session = ImageSearchSession.shared
             session.useURL = useURL
             session.urlText = urlText
-            session.previewURL = previewURL
             session.imageFile = imageFile
         }
     }
@@ -227,13 +223,6 @@ struct ImageSearchScreen: View {
                     .padding(.top, 12)
             }
 
-            if let inputError {
-                Text(inputError)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .padding(.top, 12)
-            }
-
             primaryAction
                 .padding(.top, 16)
 
@@ -289,9 +278,10 @@ struct ImageSearchScreen: View {
     @ViewBuilder
     private var previewSection: some View {
         if useURL {
-            if let target = ImageSearchURL.httpURL(from: previewURL) {
-                RemoteFrameImage(url: target, height: previewHeight)
-            }
+            ImageSearchLinkPreview(
+                image: draftURL == controller.previewURL ? controller.previewImage : nil,
+                height: previewHeight
+            )
         } else if let imageFile {
             // 整块图都能点：主按钮删掉之后，「更换截图」那枚小胶囊只是提示，
             // 点它和点图是同一件事（Colo 1115）。读屏念「更换截图」。
@@ -389,7 +379,7 @@ struct ImageSearchScreen: View {
     /// 对应 _buildPrimaryAction。
     ///
     /// 本地截图模式下**没有图时这颗按钮根本不出现**：入口只剩预览区那张卡片
-    /// （LP 1112、Ato 1108）。链接模式那颗「开始识别」照旧，链接没填好时只是不可点。
+    /// （LP 1112、Ato 1108）。链接模式只有在草稿为空或忙碌时不可提交。
     @ViewBuilder
     private var primaryAction: some View {
         if useURL || imageFile != nil {
@@ -401,21 +391,24 @@ struct ImageSearchScreen: View {
             Button {
                 search()
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     if isBusy {
                         ProgressView()
+                            .controlSize(.small)
+                            .accessibilityHidden(true)
                     } else {
                         Image(systemName: "magnifyingglass")
                     }
                     Text(title)
-                        .font(.headline)
                 }
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 52)
+                .font(.subheadline.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.regular)
             .tint(KazumiPalette.accent(for: colorScheme))
-            .disabled(isBusy || !hasImage)
+            .disabled(!canSubmit)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -446,7 +439,10 @@ struct ImageSearchScreen: View {
     /// 对应 _ImageSearchResults。
     @ViewBuilder
     private var resultsSection: some View {
-        if controller.isSearching {
+        switch controller.outcome {
+        case .idle:
+            EmptyView()
+        case .searching:
             VStack(spacing: 16) {
                 ProgressView()
                     .controlSize(.large)
@@ -459,78 +455,44 @@ struct ImageSearchScreen: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 32)
-        } else if controller.results.isEmpty {
-            if controller.errorMessage == ImageSearchController.emptyResultMessage {
-                emptyState(icon: "picture", title: String(localized: "没有找到匹配画面"), message: nil)
-            } else {
-                emptyState(
-                    icon: "wifi.exclamationmark",
-                    title: String(localized: "这次识别未完成"),
-                    message: controller.errorMessage
-                )
+        case let .status(status):
+            ImageSearchStatusView(status: status, canRetry: canSubmit, onRetry: search)
+        case let .matches(results):
+            if let best = results.first {
+                resultsContent(best: best, results: results)
             }
-        } else {
-            resultsContent
         }
     }
 
-    private var resultsContent: some View {
+    private func resultsContent(best: TraceResultItem, results: [TraceResultItem]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(String(localized: "找到 \(controller.results.count) 个相似片段"))
+            Text(String(localized: "找到 \(results.count) 个相似片段"))
                 .font(.title3.weight(.bold))
             Text("按画面相似度排序，先对照截图再确认。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.top, 6)
-            if !controller.errorMessage.isEmpty {
-                Text(controller.errorMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
-                    .padding(.top, 12)
-            }
 
             BestMatchCard(
-                result: controller.results[0],
-                onSelect: { pick(controller.results[0]) },
+                result: best,
+                onSelect: { pick(best) },
                 onPreview: { openExternal($0) }
             )
             .padding(.top, 20)
 
-            if controller.results.count > 1 {
+            if results.count > 1 {
                 Text("其他相似片段")
                     .font(.headline)
                     .padding(.top, 28)
                     .padding(.bottom, 12)
                 // 行距 12（Colo 3102）：原来 4，几行挤在一起。
                 VStack(spacing: 12) {
-                    ForEach(controller.results.dropFirst()) { item in
+                    ForEach(results.dropFirst()) { item in
                         OtherMatchRow(result: item) { pick(item) }
                     }
                 }
             }
         }
-    }
-
-    private func emptyState(icon: String, title: String, message: String?) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(title)
-                .font(.headline)
-            if let message, !message.isEmpty {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if hasImage {
-                Button("重新识别") { search() }
-                    .buttonStyle(.bordered)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
     }
 
     // MARK: - 弹窗
@@ -612,40 +574,35 @@ struct ImageSearchScreen: View {
     /// 相册选择结果：后台用 ImageIO 解码并压缩为 JPEG 后上传，避免阻塞主线程。
     private func loadPhoto(_ item: PhotosPickerItem) {
         isPicking = true
-        inputError = nil
         Task {
             defer { isPicking = false }
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else {
-                    inputError = String(localized: "无法读取这张图片，请换一张")
+                    controller.rejectInput(.unreadablePhoto)
                     return
                 }
                 let picked = await Task.detached(priority: .userInitiated) {
                     PickedImage.prepare(from: data, fileName: "screenshot")
                 }.value
                 guard let picked else {
-                    inputError = String(localized: "无法读取这张图片，请换一张")
+                    controller.rejectInput(.unreadablePhoto)
                     return
                 }
                 adopt(picked)
             } catch {
-                inputError = String(localized: "无法读取这张图片，请换一张")
+                controller.rejectInput(.unreadablePhoto)
             }
         }
     }
 
     /// 采用新图片：清空上一次的识别结果，回到本地截图模式，并自动发起识别（U7）。
     private func adopt(_ picked: PickedImage) {
-        debounceTask?.cancel()
         useURL = false
-        previewURL = ""
-        inputError = nil
+        controller.updatePreview(for: nil)
         imageFile = picked
         let session = ImageSearchSession.shared
         session.useURL = false
-        session.previewURL = ""
         session.imageFile = picked
-        controller.clear()
         Task {
             await controller.search(imageData: picked.jpegData)
         }
@@ -654,53 +611,23 @@ struct ImageSearchScreen: View {
     /// 对应 _changeSource。
     private func changeSource(toURL: Bool) {
         guard !isBusy, useURL != toURL else { return }
-        debounceTask?.cancel()
         isURLFocused = false
         useURL = toURL
-        controller.clear()
-        inputError = nil
-        previewURL = toURL && ImageSearchURL.httpURL(from: urlText) != nil
-            ? urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        controller.updatePreview(for: draftURL)
     }
 
-    /// 对应 _onUrlChanged：输入变化即作废旧结果，500ms 后再换预览。
-    private func schedulePreview(for value: String) {
-        guard useURL else { return }
-        debounceTask?.cancel()
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        controller.clear()
-        inputError = nil
-        previewURL = ""
-        guard ImageSearchURL.httpURL(from: trimmed) != nil else { return }
-        debounceTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            previewURL = trimmed
-        }
-    }
-
-    /// 对应 _search。
     private func search() {
         guard !isBusy else { return }
-        let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sourceURL = ImageSearchURL.httpURL(from: trimmed)
-        guard useURL ? sourceURL != nil : imageFile != nil else {
-            inputError = String(localized: "请输入有效的 HTTP 或 HTTPS 图片链接")
-            isURLFocused = true
-            return
-        }
-        debounceTask?.cancel()
-        isURLFocused = false
-        inputError = nil
-        if useURL { previewURL = trimmed }
-
-        Task {
-            if useURL, let sourceURL {
-                await controller.search(imageURL: sourceURL.absoluteString)
-            } else if let file = imageFile {
-                await controller.search(imageData: file.jpegData)
+        if useURL {
+            isURLFocused = false
+            guard let sourceURL = draftURL else {
+                controller.rejectInput(.invalidLink)
+                return
             }
+            controller.updatePreview(for: sourceURL)
+            Task { await controller.search(imageURL: sourceURL) }
+        } else if let file = imageFile {
+            Task { await controller.search(imageData: file.jpegData) }
         }
     }
 
@@ -726,4 +653,35 @@ struct ImageSearchScreen: View {
 private struct BrowserLink: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+/// 已选中的本地图片：保留缩放后的 UIImage 用于预览，并持有后台预压缩好的 JPEG 上传数据。
+struct PickedImage: @unchecked Sendable {
+    let image: UIImage
+    let fileName: String
+    let jpegData: Data
+
+    /// 在后台用 ImageIO 解码长边 ≤ 1600px 的缩略图，并编码为质量 0.85 的 JPEG。
+    static func prepare(from rawData: Data, fileName: String) -> PickedImage? {
+        let decoded: UIImage? = {
+            guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else {
+                return UIImage(data: rawData)
+            }
+            if let cgImage = ImageSearchImageDecoder.thumbnail(from: source) {
+                return UIImage(cgImage: cgImage)
+            }
+            let fallbackOptions: [CFString: Any] = [
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            if let cgImage = CGImageSourceCreateImageAtIndex(source, 0, fallbackOptions as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+            return UIImage(data: rawData)
+        }()
+        guard let image = decoded,
+              let jpeg = image.jpegData(compressionQuality: 0.85),
+              !jpeg.isEmpty
+        else { return nil }
+        return PickedImage(image: image, fileName: fileName, jpegData: jpeg)
+    }
 }

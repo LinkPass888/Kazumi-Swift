@@ -433,32 +433,49 @@ struct SyncBackupScreen: View {
     /// 导出到文件：内容与剪贴板那份完全一样，只是走文件系统。
     func exportBackupToFile() {
         backupMessageScope = .file
-        guard let text = backupText() else {
+        let snapshot = settings.backupSnapshot(omitCredentials: settings.settingsBackupOmitCredentials)
+        guard !snapshot.isEmpty else {
             setBackupResult(String(localized: "没有可导出的设置"), isError: true)
             return
         }
         guard !isPickingBackupFile else { return }
-        // 先写成一份临时文件，再让用户挑存到哪儿。面板拿到的是本机上一个真实
-        // 存在的文件，不经过 SwiftUI 的 FileDocument 那条路。
+        // 先在后台编码并写成一份临时文件，再让用户挑存到哪儿，避免规则较多时阻塞主线程。
+        let rules = environment.plugins.pluginList.map { $0.toJSON() }
+        let ruleSources = RulesRepositoryStore.backupJSON()
         let name = "kazumi-settings-\(Self.fileStampText()).json"
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        do {
-            try Data(text.utf8).write(to: tempURL, options: .atomic)
-        } catch {
-            setBackupResult(String(localized: "存不到这个位置，可能是空间不够，或者没有写入权限"), isError: true)
-            return
-        }
         isPickingBackupFile = true
-        DocumentPickerBridge.export(url: tempURL) { result in
-            isPickingBackupFile = false
-            switch result {
-            case .success:
-                // 面板刚退场：等它走完这一拍再改页面，否则结果行会被退场动画吃掉。
-                afterPickerDismissed { setBackupResult(String(localized: "已导出到文件"), isError: false) }
-            case .failure(let error):
-                guard !Self.isCancelled(error) else { return }
-                afterPickerDismissed {
-                    setBackupResult(String(localized: "存不到这个位置，可能是空间不够，或者没有写入权限"), isError: true)
+        Task {
+            let writeSucceeded = await Task.detached(priority: .userInitiated) {
+                let text = SettingsBackup.encode(
+                    snapshot,
+                    rules: rules,
+                    ruleSources: ruleSources
+                )
+                do {
+                    try Data(text.utf8).write(to: tempURL, options: .atomic)
+                    return true
+                } catch {
+                    return false
+                }
+            }.value
+            guard writeSucceeded else {
+                isPickingBackupFile = false
+                setBackupResult(String(localized: "存不到这个位置，可能是空间不够，或者没有写入权限"), isError: true)
+                return
+            }
+            DocumentPickerBridge.export(url: tempURL) { result in
+                try? FileManager.default.removeItem(at: tempURL)
+                isPickingBackupFile = false
+                switch result {
+                case .success:
+                    // 面板刚退场：等它走完这一拍再改页面，否则结果行会被退场动画吃掉。
+                    afterPickerDismissed { setBackupResult(String(localized: "已导出到文件"), isError: false) }
+                case .failure(let error):
+                    guard !Self.isCancelled(error) else { return }
+                    afterPickerDismissed {
+                        setBackupResult(String(localized: "存不到这个位置，可能是空间不够，或者没有写入权限"), isError: true)
+                    }
                 }
             }
         }

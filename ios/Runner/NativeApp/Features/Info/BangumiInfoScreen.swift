@@ -635,12 +635,19 @@ extension BangumiInfoScreen {
             HStack(spacing: 8) {
                 weekdayMenu(controller)
 
-                // 具体时刻来自 bangumi-mal 的季度表，取不到就不显示。
-                if let time = controller.airTime {
-                    Text(time)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                }
+                // 时刻可能晚到；从首屏就给 HH:mm 留槽，不挤动日历按钮。
+                Text(verbatim: "00:00")
+                    .monospacedDigit()
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .leading) {
+                        if let time = controller.airTime {
+                            Text(time)
+                                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                        }
+                    }
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
 
                 Button {
                     toggleTimeline(controller)

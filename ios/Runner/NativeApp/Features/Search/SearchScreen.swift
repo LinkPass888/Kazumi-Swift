@@ -3,7 +3,7 @@
 //  Kazumi
 //
 //  1:1 复刻 lib/pages/search/search_page.dart：
-//  * 顶部是大号搜索框（左侧搜索图标，右侧清空与筛选）；
+//  * 顶部使用导航栏原生搜索，以图搜番保留在工具栏；
 //  * 未搜索时展示「按条件查找」入口（条件串只在内部拼，屏上不出现搜索语法）；
 //  * 搜索结果复用推荐页的竖版卡片网格，滚到底自动续页。
 //
@@ -19,23 +19,19 @@ struct SearchScreen: View {
     /// 绑定搜索页生命周期：只要还在搜索页会话内（进出以图搜番、看番剧详情）就保留识图结果；
     /// 真正退出搜索页销毁时才自动清空 `ImageSearchSession`。
     @State private var imageSearchLifetime = SearchSessionImageLifetime()
-    @State private var input = ""
     @State private var submittedQuery: String?
-    /// 点进搜索框时的原文；右上角取消只撤销这一轮编辑，不清结果、不退出页面。
-    @State private var inputBeforeEditing: String?
+    @State private var input = ""
+    @State private var didHandleInitialKeyword = false
     @State private var isShowingFilters = false
     @State private var isShowingImageSearch = false
     /// 两颗「隐藏」开关：不在条件串里，是搜索页自己的设置（与 main 一致），落盘记住。
     @State private var notShowWatched = UserDefaults.standard.bool(forKey: "kazumi.settings.searchNotShowWatched")
     @State private var notShowAbandoned = UserDefaults.standard.bool(forKey: "kazumi.settings.searchNotShowAbandoned")
-    @FocusState private var isInputFocused: Bool
-    @State private var didAutoFocusOnAppear = false
     /// 缓存最近搜索及其可读文案，避免搜索框每次击键重读磁盘并反复跑 9 个正则。
     @State private var recentItems: [RecentSearchItem] = []
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppRouter.self) private var router
-    @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var library
     /// 量到的页面尺寸（§6.0：列数与限宽都按容器算，不按整屏）。
     @State private var containerSize: CGSize = .zero
@@ -46,68 +42,13 @@ struct SearchScreen: View {
 
     private var hasSearched: Bool { submittedQuery != nil }
 
-    /// C 档：宽但矮（§六之二）。
-    private var isShortTier: Bool {
-        containerSize.width >= 700 && containerSize.height < 600
-    }
 
-    /// 搜索框宽（§6.3）：宽档 700；矮档 min(700, 容器宽 − 32 − 返回 44 − 12 − 末位 44 − 12)。
-    private var searchRowWidth: CGFloat? {
-        guard containerSize.width >= 700 else { return nil }
-        guard isShortTier else { return 700 }
-        // 矮档：返回 44 + 12 + 框 + 12 + 末位 44（两态共用，宽度不变）。
-        return min(700, max(0, containerSize.width - 32 - 44 - 12 - 44 - 12))
-    }
-
-    /// 取消只撤销本轮输入并收起键盘；页面、已提交查询和结果都保留。
-    private func cancelSearch() {
-        if let inputBeforeEditing { input = inputBeforeEditing }
-        isInputFocused = false
-    }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 // 量到 0 不排版（N4）：首帧没量到容器宽之前不画、也不按满宽排。
                 if containerSize.width > 0 {
-                    HStack(spacing: 12) {
-                        // 矮档：返回就在这一行里，两个状态都在，它就是出口（§6.3）。
-                        if isShortTier {
-                            Button { dismiss() } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("返回")
-                        }
-
-                        HStack(spacing: 8) {
-                            searchField
-                            // 宽档：以图搜番并排在框右；矮档它去末位那一格。
-                            if !isShortTier {
-                                imageSearchButton
-                            }
-                        }
-                        .frame(maxWidth: searchRowWidth)
-
-                        // 矮档末位 44 两态共用：键盘起来时换成取消，收键盘后恢复以图搜番。
-                        if isShortTier {
-                            if isInputFocused {
-                                Button("取消") { cancelSearch() }
-                                    .frame(width: 44)
-                                    .accessibilityLabel("取消搜索")
-                            } else {
-                                imageSearchButton
-                            }
-                        }
-                    }
-                    .padding(.top, isShortTier ? 6 : (hasSearched ? 8 : 20))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, isShortTier ? 8 : 16)
-                    .frame(maxWidth: .infinity, alignment: isShortTier ? .leading : .center)
-
                     if hasSearched {
                         results
                     } else {
@@ -115,44 +56,45 @@ struct SearchScreen: View {
                     }
                 }
             }
+            .padding(.top, hasSearched ? 8 : 16)
         }
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { size in
             // 量到 0 不覆盖上一帧（N4）。
-            if size.width > 0 {
-                let firstLayout = containerSize.width == 0
-                containerSize = size
-                // 首帧布局刚挂出 searchField 立刻聚焦（0ms 延迟），让键盘与页面推入转场完全同步滑入。
-                if firstLayout, !didAutoFocusOnAppear, initialKeyword.isEmpty, input.isEmpty, !hasSearched {
-                    didAutoFocusOnAppear = true
-                    isInputFocused = true
-                }
-            }
+            if size.width > 0 { containerSize = size }
         }
         // 顶部滚动边缘：渐进模糊（.soft）。
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollDismissesKeyboard(.immediately)
-        .onChange(of: isInputFocused) { wasFocused, isFocused in
-            if isFocused, !wasFocused {
-                inputBeforeEditing = input
-            } else if !isFocused {
-                inputBeforeEditing = nil
-            }
-        }
         .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
-        // 宽档：取消只在编辑输入时出现；点下去撤销本轮编辑并收键盘。
-        .toolbar {
-            if !isShortTier && isInputFocused {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("取消") { cancelSearch() }
-                }
+        .searchable(
+            text: $input,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索番剧名称"
+        )
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .onSubmit(of: .search) { submit(input) }
+        .onChange(of: input) { oldValue, newValue in
+            if newValue.isEmpty, !oldValue.isEmpty {
+                clearSearch()
             }
         }
-        // 矮档两个状态都收成一行 44：返回在这一行里，导航栏让位（§6.3）。
-        .toolbar(isShortTier ? .hidden : .visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    openImageSearch()
+                } label: {
+                    Label("以图搜番", systemImage: "photo.on.rectangle")
+                        .foregroundStyle(.primary)
+                }
+                .tint(.primary)
+                .accessibilityLabel("以图搜番")
+            }
+        }
         .sheet(isPresented: $isShowingFilters) {
             SearchFilterSheet(
                 initial: SearchParser(input).toFilterState(),
@@ -163,96 +105,21 @@ struct SearchScreen: View {
                 notShowAbandoned = result.notShowAbandoned
                 UserDefaults.standard.set(notShowWatched, forKey: "kazumi.settings.searchNotShowWatched")
                 UserDefaults.standard.set(notShowAbandoned, forKey: "kazumi.settings.searchNotShowAbandoned")
-                // LP 3048：条件按 main 的格式写回搜索框（tag:后宫 score:7..10），
-                // 用户改一个字就能接着搜。
-                let query = SearchParser.fromFilterState(result.state)
-                input = query
-                submit(query)
+                submit(SearchParser.fromFilterState(result.state))
             }
         }
         .navigationDestination(isPresented: $isShowingImageSearch) {
             ImageSearchScreen { keyword in
-                // 对应 _imageSearch：拿到番名后直接提交搜索。
-                input = keyword
                 submit(keyword)
             }
         }
         .onAppear {
             reloadRecentItems()
-            if let picked = router.pendingSearchKeyword {
-                router.pendingSearchKeyword = nil
-                input = picked
-                submit(picked)
-            } else if !didAutoFocusOnAppear, containerSize.width > 0, initialKeyword.isEmpty, input.isEmpty, !hasSearched {
-                didAutoFocusOnAppear = true
-                isInputFocused = true
-            }
+            submitIncomingSearch()
         }
-        .onChange(of: router.pendingSearchKeyword) { _, picked in
-            guard let picked else { return }
-            router.pendingSearchKeyword = nil
-            input = picked
-            submit(picked)
+        .onChange(of: router.pendingSearchKeyword) {
+            submitIncomingSearch()
         }
-        .task {
-            if !initialKeyword.isEmpty, input.isEmpty {
-                input = initialKeyword
-                submit(initialKeyword)
-            }
-        }
-    }
-
-    // MARK: - 搜索框
-
-    /// 以图搜番：直径 44、图标 20 半粗、无底，跟返回按钮同一档（Colo 3098）。
-    private var imageSearchButton: some View {
-        Button {
-            openImageSearch()
-        } label: {
-            Image(systemName: "photo.on.rectangle")
-                .font(.system(size: 20, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("以图搜番")
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            TextField("搜索番剧名称", text: $input)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($isInputFocused)
-                .onSubmit { submit(input) }
-
-            if !input.isEmpty || hasSearched {
-                Button {
-                    input = ""
-                    submittedQuery = nil
-                    controller.clear()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                        // 命中区给到 44（Colo 3084）：原来只有图标那么大。
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
-            }
-
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: isShortTier ? 44 : 52)
-        .background(
-            KazumiPalette.cardShape(cornerRadius: 16, scheme: colorScheme)
-        )
     }
 
     // MARK: - 发现态
@@ -264,13 +131,17 @@ struct SearchScreen: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 28)
-                        // 大字号下标题要满宽，图标会被挤成一条竖缝——钉住不让压缩。
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.secondary.opacity(0.14))
+                        )
                         .fixedSize()
                     VStack(alignment: .leading, spacing: 2) {
                         Text("按条件查找")
-                            .font(.body)
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text("题材、放送时间与评分")
                             .font(.caption)
@@ -278,17 +149,22 @@ struct SearchScreen: View {
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .fixedSize()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .background(
                     KazumiPalette.cardShape(cornerRadius: 16, scheme: colorScheme)
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.06), lineWidth: 0.5)
+                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SearchCardButtonStyle())
             .padding(.horizontal, 16)
 
             recentSearches
@@ -333,7 +209,6 @@ struct SearchScreen: View {
                         Button {
                             // LP 3072：历史里那条写人话（后宫），点它搜索框里要放查询串
                             // （tag:后宫），按条件查找里那颗标签也就是选中的——都走同一份状态。
-                            input = item.query
                             submit(item.query)
                         } label: {
                             Text(item.label)
@@ -569,22 +444,39 @@ struct SearchScreen: View {
 
     /// 对应 _imageSearch：打开以图搜番。
     private func openImageSearch() {
-        isInputFocused = false
         isShowingImageSearch = true
+    }
+
+    private func submitIncomingSearch() {
+        let prefill = didHandleInitialKeyword ? "" : initialKeyword
+        // 即使随后清空或从子页返回，也不再提交路由的预填词。
+        didHandleInitialKeyword = true
+        if let picked = router.pendingSearchKeyword {
+            router.pendingSearchKeyword = nil
+            submit(picked)
+        } else if !prefill.isEmpty {
+            submit(prefill)
+        }
+    }
+
+    private func clearSearch() {
+        submittedQuery = nil
+        controller.clear()
     }
 
     private func submit(_ value: String) {
         let state = SearchParser(value).toFilterState()
         let query = SearchParser.fromFilterState(state)
-        isInputFocused = false
-        // 面板点「查看结果」时会把条件串写回输入框（LP 3048，格式同 main），
-        // 用户改一个字就能接着搜；打字搜索这条路不动输入框。
+        input = query
         submittedQuery = query
         if !query.isEmpty {
             SearchHistoryStore.record(query)
             reloadRecentItems()
         }
-        Task { await controller.searchBangumi(query, type: "init") }
+        Task {
+            guard submittedQuery == query else { return }
+            await controller.searchBangumi(query, type: "init")
+        }
     }
 
     private func loadMoreIfNeeded(current item: BangumiItem) async {
@@ -604,6 +496,15 @@ struct SearchScreen: View {
 }
 
 
+
+private struct SearchCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
 
 /// 搜索页退出导航栈被释放时自动清空以图搜番会话缓存（退以图搜番不清，退搜索页才清）。
 private final class SearchSessionImageLifetime {

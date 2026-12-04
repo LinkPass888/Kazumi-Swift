@@ -7,21 +7,85 @@
 
 import SwiftUI
 
-/// 16:9 的匹配画面；走统一图片缓存。
-struct RemoteFrameImage: View {
-    let url: URL
-    var height: CGFloat? = nil
+/// 链接预览只展示当前草稿读取到的图片，不在视图内再发请求。
+struct ImageSearchLinkPreview: View {
+    let image: CGImage?
+    let height: CGFloat
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Rectangle()
-            .fill(KazumiPalette.cardSurface(for: colorScheme))
-            .overlay {
-                BangumiRemoteImage(url: url.absoluteString, contentMode: .fit)
-            }
+        KazumiPalette.cardShape(cornerRadius: 18, scheme: colorScheme)
             .frame(maxWidth: .infinity)
             .frame(height: height)
+            .overlay {
+                if let image {
+                    Image(image, scale: 1, label: Text("图片链接"))
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+struct ImageSearchStatusView: View {
+    let status: ImageSearchController.Status
+    let canRetry: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            if let message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            Button("重新识别", action: onRetry)
+                .buttonStyle(.bordered)
+                .disabled(!canRetry)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+    }
+
+    private var icon: String {
+        switch status {
+        case .noMatches: "photo.on.rectangle"
+        case .invalidLink, .unreadableLink: "link"
+        case .unreadablePhoto, .imageTooLarge: "photo"
+        case .rateLimited: "clock"
+        case .failed: "wifi.exclamationmark"
+        }
+    }
+
+    private var title: LocalizedStringResource {
+        status == .noMatches ? "没有找到匹配画面" : "这次识别未完成"
+    }
+
+    private var message: LocalizedStringResource? {
+        switch status {
+        case .noMatches: nil
+        case .invalidLink: "请输入有效的 HTTP 或 HTTPS 图片链接"
+        case .unreadableLink: LocalizedStringResource("链接里没有可读取的图片", table: "ImageSearch")
+        case .unreadablePhoto: "无法读取这张图片，请换一张"
+        case .imageTooLarge: LocalizedStringResource("图片超过 25 MB，请换一张。", table: "ImageSearch")
+        case .rateLimited: LocalizedStringResource("识别请求已达上限，请稍后再试。", table: "ImageSearch")
+        case .failed: "图片搜索失败，请稍后重试"
+        }
     }
 }
 
