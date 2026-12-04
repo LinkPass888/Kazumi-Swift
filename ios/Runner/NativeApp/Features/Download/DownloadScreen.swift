@@ -600,7 +600,6 @@ struct DownloadEpisodeRowView: View {
     private var trailingAction: some View {
         downloadAction
             .font(.footnote.weight(.medium))
-            .labelStyle(.titleAndIcon)
             .lineLimit(1)
             .foregroundStyle(KazumiPalette.accent(for: colorScheme))
             .buttonStyle(.plain)
@@ -645,13 +644,17 @@ struct DownloadEpisodeRowView: View {
     }
 
     private func actionCapsule(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(KazumiPalette.accent(for: colorScheme).opacity(0.14))
-            )
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(.semibold))
+            Text(title)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Capsule(style: .continuous)
+                .fill(KazumiPalette.accent(for: colorScheme).opacity(0.14))
+        )
     }
 
     private func actionHitTarget<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
