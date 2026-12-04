@@ -423,17 +423,19 @@ struct SearchFilterSheet: View {
     // MARK: - 底部
 
     private var bottomBar: some View {
-        // LP 3048 / Colo 3053：两颗都不占满——重置按内容宽贴左，「查看结果」固定 130
-        // 贴右，中间留白（402 屏上两颗之间约 200）。
-        HStack(spacing: 16) {
-            Button("重置") {
+        HStack(spacing: 12) {
+            Button {
                 reset()
+            } label: {
+                Text("重置")
+                    .font(.body.weight(.medium))
+                    .frame(minHeight: 36)
+                    .padding(.horizontal, 12)
             }
-            .font(.body)
-            .buttonStyle(.plain)
-            .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-
-            Spacer(minLength: 16)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(.secondary)
+            .foregroundStyle(.primary)
 
             Button {
                 onApply(
@@ -447,23 +449,18 @@ struct SearchFilterSheet: View {
             } label: {
                 Text("查看结果")
                     .font(.body.weight(.semibold))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 130, minHeight: 56)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(KazumiPalette.accent(for: colorScheme))
-                    )
-                    .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 36)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(KazumiPalette.accent(for: colorScheme))
         }
-        .padding(.horizontal, 24)
+        .controlSize(.large)
+        .padding(.horizontal, 20)
         .padding(.top, 12)
-        .padding(.bottom, 24)
-        .background(.regularMaterial)
+        .padding(.bottom, 16)
+        .background(.bar)
     }
 
     // MARK: - 小件

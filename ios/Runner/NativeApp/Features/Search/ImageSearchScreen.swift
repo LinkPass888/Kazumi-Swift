@@ -93,7 +93,9 @@ struct ImageSearchScreen: View {
                     isShowingHelp = true
                 } label: {
                     Image(systemName: "questionmark.circle")
+                        .foregroundStyle(.primary)
                 }
+                .tint(.primary)
                 .accessibilityLabel("搜图小贴士")
             }
         }

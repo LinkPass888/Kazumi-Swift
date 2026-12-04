@@ -20,8 +20,11 @@ struct SearchScreen: View {
     /// 真正退出搜索页销毁时才自动清空 `ImageSearchSession`。
     @State private var imageSearchLifetime = SearchSessionImageLifetime()
     @State private var submittedQuery: String?
-    /// 原生搜索的编辑草稿；nil 表示未展开，收起后回显已提交的查询。
-    @State private var searchDraft: String?
+    @State private var input = ""
+    @State private var isSearchPresented = false
+    @State private var lastNonEmptyInput = ""
+    @State private var suppressNextClear = false
+    @State private var dismissSuppressionTask: Task<Void, Never>?
     @State private var didHandleInitialKeyword = false
     @State private var isShowingFilters = false
     @State private var isShowingImageSearch = false
@@ -43,30 +46,7 @@ struct SearchScreen: View {
 
     private var hasSearched: Bool { submittedQuery != nil }
 
-    private var searchText: String { searchDraft ?? submittedQuery ?? "" }
 
-    private var searchTextBinding: Binding<String> {
-        Binding(
-            get: { searchText },
-            set: { text in
-                // 系统取消可能先写空文本，也可能先收起搜索；这两种顺序都只影响草稿。
-                if searchDraft != nil { searchDraft = text }
-            }
-        )
-    }
-
-    private var searchPresentation: Binding<Bool> {
-        Binding(
-            get: { searchDraft != nil },
-            set: { isPresented in
-                if isPresented {
-                    if searchDraft == nil { searchDraft = submittedQuery ?? "" }
-                } else {
-                    searchDraft = nil
-                }
-            }
-        )
-    }
 
     var body: some View {
         ScrollView {
@@ -95,25 +75,61 @@ struct SearchScreen: View {
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
-            text: searchTextBinding,
-            isPresented: searchPresentation,
+            text: $input,
+            isPresented: $isSearchPresented,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "搜索番剧名称"
         )
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .onSubmit(of: .search) { submit(searchText) }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if hasSearched {
-                    Button("清空搜索", systemImage: "xmark.circle", action: clearSearch)
+        .onSubmit(of: .search) { submit(input) }
+        .onChange(of: isSearchPresented) { wasPresented, isPresented in
+            if isPresented, !wasPresented {
+                dismissSuppressionTask?.cancel()
+                suppressNextClear = false
+                lastNonEmptyInput = input
+            } else if wasPresented, !isPresented {
+                beginDismissClearSuppression()
+                if input.isEmpty, !lastNonEmptyInput.isEmpty {
+                    input = lastNonEmptyInput
                 }
-                Button("以图搜番", systemImage: "photo.on.rectangle", action: openImageSearch)
+            }
+        }
+        .onChange(of: input) { oldValue, newValue in
+            if !newValue.isEmpty {
+                lastNonEmptyInput = newValue
+                return
+            }
+            guard !oldValue.isEmpty else { return }
+            if suppressNextClear, !lastNonEmptyInput.isEmpty {
+                input = lastNonEmptyInput
+                return
+            }
+            Task { @MainActor in
+                // 取消（大 X）或提交收起键盘时不动搜索框内容与搜索结果；只有框内小 x 才清空。
+                guard input.isEmpty else { return }
+                if suppressNextClear, !lastNonEmptyInput.isEmpty {
+                    input = lastNonEmptyInput
+                    return
+                }
+                clearSearch()
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    openImageSearch()
+                } label: {
+                    Label("以图搜番", systemImage: "photo.on.rectangle")
+                        .foregroundStyle(.primary)
+                }
+                .tint(.primary)
+                .accessibilityLabel("以图搜番")
             }
         }
         .sheet(isPresented: $isShowingFilters) {
             SearchFilterSheet(
-                initial: SearchParser(searchText).toFilterState(),
+                initial: SearchParser(input).toFilterState(),
                 notShowWatched: notShowWatched,
                 notShowAbandoned: notShowAbandoned
             ) { result in
@@ -147,13 +163,17 @@ struct SearchScreen: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 28)
-                        // 大字号下标题要满宽，图标会被挤成一条竖缝——钉住不让压缩。
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.secondary.opacity(0.14))
+                        )
                         .fixedSize()
                     VStack(alignment: .leading, spacing: 2) {
                         Text("按条件查找")
-                            .font(.body)
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text("题材、放送时间与评分")
                             .font(.caption)
@@ -161,17 +181,22 @@ struct SearchScreen: View {
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .fixedSize()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .background(
                     KazumiPalette.cardShape(cornerRadius: 16, scheme: colorScheme)
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.06), lineWidth: 0.5)
+                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SearchCardButtonStyle())
             .padding(.horizontal, 16)
 
             recentSearches
@@ -451,7 +476,8 @@ struct SearchScreen: View {
 
     /// 对应 _imageSearch：打开以图搜番。
     private func openImageSearch() {
-        searchDraft = nil
+        if isSearchPresented { beginDismissClearSuppression() }
+        isSearchPresented = false
         isShowingImageSearch = true
     }
 
@@ -467,17 +493,30 @@ struct SearchScreen: View {
         }
     }
 
+    private func beginDismissClearSuppression() {
+        suppressNextClear = true
+        dismissSuppressionTask?.cancel()
+        dismissSuppressionTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            suppressNextClear = false
+        }
+    }
+
     private func clearSearch() {
         submittedQuery = nil
-        searchDraft = nil
+        lastNonEmptyInput = ""
         controller.clear()
     }
 
     private func submit(_ value: String) {
         let state = SearchParser(value).toFilterState()
         let query = SearchParser.fromFilterState(state)
+        input = query
+        lastNonEmptyInput = query
         submittedQuery = query
-        searchDraft = nil
+        if isSearchPresented { beginDismissClearSuppression() }
+        isSearchPresented = false
         if !query.isEmpty {
             SearchHistoryStore.record(query)
             reloadRecentItems()
@@ -505,6 +544,15 @@ struct SearchScreen: View {
 }
 
 
+
+private struct SearchCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
 
 /// 搜索页退出导航栈被释放时自动清空以图搜番会话缓存（退以图搜番不清，退搜索页才清）。
 private final class SearchSessionImageLifetime {
