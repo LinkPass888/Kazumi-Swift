@@ -64,6 +64,7 @@ struct DownloadScreen: View {
                         selection.removeAll()
                     }
                 }
+                .tint(.primary)
                 .disabled(downloads.records.isEmpty)
             }
         }
@@ -109,6 +110,7 @@ struct DownloadScreen: View {
                             DownloadEpisodeRowView(
                                 episode: episode,
                                 progressState: downloads.progressState(recordKey: record.id, episode: episode),
+                                isPausing: isPausing(episode, recordKey: record.id),
                                 isSelecting: isSelecting,
                                 isSelected: selection.contains(key),
                                 onTap: {
@@ -131,6 +133,8 @@ struct DownloadScreen: View {
                                     downloads.removeEpisode(recordKey: record.id, number: episode.number)
                                 },
                                 onRetryOrResume: {
+                                    guard !downloads.downloadingNumbers(recordKey: record.id).contains(episode.number)
+                                    else { return }
                                     downloads.enqueue(
                                         bangumiID: record.bangumiID,
                                         title: record.title,
@@ -140,7 +144,7 @@ struct DownloadScreen: View {
                                         episodes: [(number: episode.number, title: episode.title, pageURL: episode.pageURL)]
                                     )
                                 },
-                                onCancel: {
+                                onPause: {
                                     downloads.cancel(recordKey: record.id, numbers: [episode.number])
                                 }
                             )
@@ -160,15 +164,26 @@ struct DownloadScreen: View {
         .environment(\.defaultMinListRowHeight, 44)
     }
 
+    private func isPausing(_ episode: DownloadEpisode, recordKey: String) -> Bool {
+        episode.status == .paused && downloads.downloadingNumbers(recordKey: recordKey).contains(episode.number)
+    }
+
+    private var canStartAll: Bool {
+        downloads.hasStartableEpisodes && !downloads.records.contains { record in
+            record.episodes.contains { isPausing($0, recordKey: record.id) }
+        }
+    }
+
     /// 顶部全局控制栏：保持分组页实面圆角卡片风格，提供「全部开始」与「全部暂停」。
     private var globalControlBar: some View {
-        let canStart = downloads.hasStartableEpisodes
+        let canStart = canStartAll
         let canPause = downloads.hasActiveEpisodes
         let accent = KazumiPalette.accent(for: colorScheme)
         let rowFill = KazumiPalette.groupedRow(for: colorScheme)
 
         return HStack(spacing: 10) {
             Button {
+                guard canStartAll else { return }
                 downloads.startAll()
             } label: {
                 HStack(spacing: 6) {
@@ -456,18 +471,45 @@ struct DownloadScreen: View {
 /// 单集下载行：只订阅该集独立的 `EpisodeProgressState`，避免单集高频进度刷新触发整页 `DownloadScreen` 重绘。
 struct DownloadEpisodeRowView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let episode: DownloadEpisode
     let progressState: DownloadCenter.EpisodeProgressState
+    let isPausing: Bool
     let isSelecting: Bool
     let isSelected: Bool
     let onTap: () -> Void
     let onLongPress: () -> Void
     let onDelete: () -> Void
     let onRetryOrResume: () -> Void
-    let onCancel: () -> Void
+    let onPause: () -> Void
 
     var body: some View {
+        HStack(spacing: 10) {
+            rowContent
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+                .onTapGesture(perform: onTap)
+                .onLongPressGesture(minimumDuration: 0.35, perform: onLongPress)
+
+            // 只给左侧内容绑播放/选择手势，行尾按钮有独立的点击区域。
+            if !isSelecting {
+                trailingAction
+            }
+        }
+        .padding(.vertical, 2)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isSelecting {
+                Button(role: .destructive, action: onDelete) {
+                    Label("删除", systemImage: "trash")
+                }
+                // LP 5189：删除用系统删的红，不要跟主题色。
+                .tint(.red)
+            }
+        }
+    }
+
+    private var rowContent: some View {
         HStack(spacing: 10) {
             if isSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -484,43 +526,7 @@ struct DownloadEpisodeRowView: View {
                 Text(statusText)
                     .font(.caption)
                     .foregroundStyle(episode.status == .failed ? Color.red : .secondary)
-                    .lineLimit(2)
-                if episode.status == .downloading || episode.status == .resolving {
-                    if episode.status == .downloading,
-                       progressState.totalBytes <= 0,
-                       progressState.progress <= 0,
-                       progressState.downloadedBytes > 0 {
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .tint(KazumiPalette.accent(for: colorScheme))
-                            .padding(.top, 1)
-                    } else {
-                        ProgressView(value: max(0, min(1, progressState.progress)))
-                            .tint(KazumiPalette.accent(for: colorScheme))
-                            .padding(.top, 1)
-                    }
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            // 多选时行尾动作全隐藏，免得跟勾选打架（Colo 5176）。
-            // 已下载那行不放播放按钮：点整行就是播（Colo v3），行尾只留下载相关的动作。
-            if !isSelecting {
-                trailingAction
-            }
-        }
-        .padding(.vertical, 2)
-        .contentShape(.rect)
-        .onTapGesture(perform: onTap)
-        .onLongPressGesture(minimumDuration: 0.35, perform: onLongPress)
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !isSelecting {
-                Button(role: .destructive, action: onDelete) {
-                    Label("删除", systemImage: "trash")
-                }
-                // LP 5189：删除用系统删的红，不要跟主题色。
-                .tint(.red)
+                    .lineLimit(2, reservesSpace: true)
             }
         }
     }
@@ -554,7 +560,7 @@ struct DownloadEpisodeRowView: View {
         case .resolving:
             return String(localized: "正在解析播放地址")
         case .downloading:
-            let progress = progressState.progress
+            let progress = progressFraction
             let totalBytes = progressState.totalBytes
             let downloadedBytes = progressState.downloadedBytes
             let percent = Int((progress * 100).rounded())
@@ -566,15 +572,17 @@ struct DownloadEpisodeRowView: View {
                 }
                 return String(localized: "下载中 \(String(describing: percent))% · \(String(describing: totalSize))")
             }
+            if progress == 0 {
+                let downloadedSize = DownloadByteFormatter.string(fromByteCount: downloadedBytes)
+                return String(localized: "下载中 · \(String(describing: downloadedSize))")
+            }
             if downloadedBytes > 0 {
                 let downloadedSize = DownloadByteFormatter.string(fromByteCount: downloadedBytes)
-                return percent > 0
-                    ? String(localized: "下载中 \(String(describing: percent))% · \(String(describing: downloadedSize))")
-                    : String(localized: "下载中 · 已下 \(String(describing: downloadedSize))")
+                return String(localized: "下载中 \(String(describing: percent))% · \(String(describing: downloadedSize))")
             }
             return String(localized: "下载中 \(String(describing: percent))%")
         case .paused:
-            let percent = Int((progressState.progress * 100).rounded())
+            let percent = Int((progressFraction * 100).rounded())
             return percent > 0
                 ? String(localized: "已暂停 · \(String(describing: percent))%")
                 : String(localized: "已暂停")
@@ -588,35 +596,109 @@ struct DownloadEpisodeRowView: View {
         }
     }
 
-    /// 一集能做的事：失败了重试、跑着暂停、暂停继续。删除在左滑里。
-    @ViewBuilder
+    /// 行尾状态共用同一空间；下载完成时播放按钮接替圆环的点击位置。
     private var trailingAction: some View {
+        downloadAction
+            .font(.footnote.weight(.medium))
+            .labelStyle(.titleAndIcon)
+            .lineLimit(1)
+            .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+            .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var downloadAction: some View {
         switch episode.status {
         case .failed:
-            Button("重试", action: onRetryOrResume)
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.plain)
-                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-        case .downloading, .resolving, .pending:
-            Button(action: onCancel) {
-                Image(systemName: "stop.circle")
-                    .foregroundStyle(.secondary)
+            Button(action: onRetryOrResume) { actionHitTarget { Text("重试") } }
+        case .downloading, .resolving, .pending, .paused:
+            progressAction
+        case .completed where episode.isPlayableOffline:
+            Button(action: onTap) {
+                actionHitTarget {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                }
             }
-            .buttonStyle(.plain)
-        case .paused:
-            Button(action: onRetryOrResume) {
-                Image(systemName: "play.circle")
-                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-            }
-            .buttonStyle(.plain)
-        case .completed where episode.fileName == nil:
-            // 文件不在了：给一条重下的路，不然这集只能看着、既放不了也重下不了。
-            Button("重下", action: onRetryOrResume)
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.plain)
-                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+            .accessibilityLabel("播放")
         case .completed:
-            EmptyView()
+            // 文件不在了，仍然可以重下。
+            Button(action: onRetryOrResume) { actionHitTarget { Text("重下") } }
         }
+    }
+
+    private var progressAction: some View {
+        let isPaused = episode.status == .paused
+        return Button(action: isPaused ? onRetryOrResume : onPause) {
+            actionHitTarget {
+                if isPaused {
+                    Label("继续", systemImage: "icloud.and.arrow.down")
+                } else {
+                    progressRing
+                }
+            }
+        }
+        .accessibilityLabel(isPaused ? Text("继续") : Text("暂停"))
+        .accessibilityValue(Text(verbatim: statusText))
+        // 旧任务可能还在写断点；等它退出后才允许同一集重新入队。
+        .disabled(isPausing)
+        .opacity(isPausing ? 0.5 : 1)
+    }
+
+    private func actionHitTarget<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ZStack(alignment: .trailing) {
+            // 用同字号的实际标签测量，不写死宽度；留白也是按钮点击区。
+            ZStack {
+                Label("继续", systemImage: "icloud.and.arrow.down")
+                Text("重试")
+                Text("重下")
+            }
+            .hidden()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+
+            content()
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+        .contentShape(.rect)
+    }
+
+    private var progressFraction: Double {
+        let progress = progressState.progress
+        return progress.isFinite ? min(max(progress, 0), 1) : 0
+    }
+
+    private var progressRing: some View {
+        let tint = KazumiPalette.accent(for: colorScheme)
+        let fraction = progressFraction
+        let isIndeterminate = episode.status == .resolving
+            || (episode.status == .downloading && progressState.totalBytes <= 0 && fraction == 0)
+
+        return ZStack {
+            Circle().strokeBorder(tint.opacity(0.22), lineWidth: 2.5)
+            if isIndeterminate {
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+                    let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                    progressArc(0.24, tint: tint)
+                        .rotationEffect(.degrees(360 * phase))
+                }
+            } else if fraction > 0 {
+                progressArc(fraction, tint: tint)
+            }
+            Image(systemName: "pause")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: 24, height: 24)
+    }
+
+    private func progressArc(_ fraction: Double, tint: Color) -> some View {
+        Circle()
+            .inset(by: 1.25)
+            .trim(from: 0, to: fraction)
+            .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .rotationEffect(.degrees(-90))
     }
 }

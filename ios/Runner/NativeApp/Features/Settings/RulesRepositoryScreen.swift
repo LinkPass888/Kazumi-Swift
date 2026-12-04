@@ -181,12 +181,30 @@ struct RulesRepositoryScreen: View {
         .background(groupBackground)
     }
 
-    @ViewBuilder
     private var previewCard: some View {
+        // 用本地化后的四态内容量同一个空间，窄屏和大字号也给换行留足高度。
+        ZStack {
+            previewContent(for: .empty)
+            previewContent(for: .loading)
+            previewContent(for: .ready(name: "", ruleCount: 0))
+            previewContent(for: .failed)
+        }
+        .frame(maxWidth: .infinity, minHeight: 120)
+        .hidden()
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+        .overlay {
+            previewContent(for: preview)
+        }
+        .background(previewBackground)
+    }
+
+    @ViewBuilder
+    private func previewContent(for state: PreviewState) -> some View {
         let accent = KazumiPalette.accent(for: colorScheme)
         let secondary = KazumiPalette.secondaryText(for: colorScheme)
 
-        switch preview {
+        switch state {
         case .empty:
             HStack(spacing: 8) {
                 Image(systemName: "square.dashed")
@@ -196,8 +214,6 @@ struct RulesRepositoryScreen: View {
                     .font(.footnote)
                     .foregroundStyle(secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(previewBackground)
 
         case .loading:
             HStack(spacing: 8) {
@@ -206,8 +222,6 @@ struct RulesRepositoryScreen: View {
                     .font(.footnote)
                     .foregroundStyle(secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(previewBackground)
 
         case .ready(let name, let ruleCount):
             HStack(spacing: 10) {
@@ -226,8 +240,6 @@ struct RulesRepositoryScreen: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
-            .background(previewBackground)
 
         case .failed:
             VStack(spacing: 8) {
@@ -247,8 +259,6 @@ struct RulesRepositoryScreen: View {
                     .overlay { Capsule().strokeBorder(accent, lineWidth: 1) }
                     .buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, minHeight: 120)
-            .background(previewBackground)
         }
     }
 
