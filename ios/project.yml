@@ -264,12 +264,6 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: RunnerTests
-        excludes:
-          - Fixtures
-          - Fixtures/**
-      - path: RunnerTests/Fixtures
-        type: folder
-        buildPhase: resources
     dependencies:
       - target: Runner
     settings:
