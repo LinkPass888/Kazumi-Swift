@@ -5746,29 +5746,6 @@ private struct PlayerScrubberView: View {
     }
 }
 
-private struct PlayerTimeLabelSlot: View {
-    // 两位小时 + 分秒；用实际标签的等宽数字字体量槽宽，不让时长变化挤动进度条。
-    static let referenceTime = "88:88:88"
-
-    let time: Text?
-    let alignment: Alignment
-    var reference = Text(verbatim: PlayerTimeLabelSlot.referenceTime)
-
-    var body: some View {
-        reference
-            .fixedSize()
-            .hidden()
-            .accessibilityHidden(true)
-            .overlay(alignment: alignment) {
-                if let time {
-                    time
-                }
-            }
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .lineLimit(1)
-    }
-}
-
 private struct PlayerCompactTimeLabelView: View {
     let surface: PlayerSurfaceModel
     let isVisible: Bool
@@ -5777,15 +5754,19 @@ private struct PlayerCompactTimeLabelView: View {
     let formatTime: (Double) -> String
 
     var body: some View {
-        let referenceTime = PlayerTimeLabelSlot.referenceTime
-        PlayerTimeLabelSlot(
-            time: isVisible
-                ? Text("\(formatTime(isScrubbing ? scrubValue : surface.currentTime)) / \(formatTime(surface.duration))")
-                : nil,
-            alignment: .trailing,
-            reference: Text("\(referenceTime) / \(referenceTime)")
-        )
-        .foregroundStyle(.white)
+        if isVisible {
+            Text("\(formatTime(isScrubbing ? scrubValue : surface.currentTime)) / \(formatTime(surface.duration))")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
+        } else {
+            Text("00:00 / 00:00")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .hidden()
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 }
 
@@ -5802,12 +5783,15 @@ private struct PlayerLandscapeProgressRowView: View {
 
     var body: some View {
         if isVisible {
+            let hasHours = surface.duration >= 3600
+            let timeMinWidth: CGFloat = hasHours ? 54 : 38
+
             HStack(spacing: 10) {
-                PlayerTimeLabelSlot(
-                    time: Text(formatTime(isScrubbing ? scrubValue : surface.currentTime)),
-                    alignment: .leading
-                )
-                .foregroundStyle(.white.opacity(0.92))
+                Text(formatTime(isScrubbing ? scrubValue : surface.currentTime))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .frame(minWidth: timeMinWidth, alignment: .leading)
 
                 PlayerScrubberView(
                     surface: surface,
@@ -5822,11 +5806,11 @@ private struct PlayerLandscapeProgressRowView: View {
                     formatTime: formatTime
                 )
 
-                PlayerTimeLabelSlot(
-                    time: Text(formatTime(surface.duration)),
-                    alignment: .trailing
-                )
-                .foregroundStyle(.white.opacity(0.75))
+                Text(formatTime(surface.duration))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+                    .frame(minWidth: timeMinWidth, alignment: .trailing)
             }
         } else {
             Color.clear
