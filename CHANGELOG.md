@@ -1,5 +1,20 @@
 # Kazumi 更新日志
 
+## 3.1.6 (2026-12-05)
+
+**交流群：** <https://t.me/kazumiswift>
+
+### 优化
+
+- 播放器时间标签恢复按实际文字宽度排列，短视频不再在进度条旁留出大段空档；横屏进度条两侧仍按是否满一小时保留最小宽度
+- 第三方许可证页同步移除已不再随包分发的许可条目
+
+### 已知问题
+
+- 番剧详情页的侧滑退出无法打断。这是 SwiftUI 原生转场机制的限制，暂时没有优化计划
+
+**安装：** 在 AltStore / SideStore / Feather 中添加软件源 `https://linkpass888.github.io/Sideload/source.json`，即可直接安装与更新，无需手动下载 IPA。入口页 <https://linkpass888.github.io/Sideload/>
+
 ## 3.1.5 (2026-12-04)
 
 ### 新增

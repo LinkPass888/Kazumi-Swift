@@ -1,8 +1,0 @@
-{
-    "search.exclude": {
-        "**/.cache": true,
-        "**/build": true,
-        "**/DerivedData": true,
-        "**/SourcePackages": true
-    }
-}

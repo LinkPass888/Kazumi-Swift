@@ -90,7 +90,6 @@ ios/Runner/NativeApp/
                   # Collect、Timeline、Player、Danmaku、Download、
                   # History、Settings、Plugins、Profile、Info、WebView
 ios/RunnerTests/  # 单元测试
-testdata/         # 规则与解析样例数据
 licenses/         # 第三方许可证文本
 static/           # 文档、例图与规则说明
 ```

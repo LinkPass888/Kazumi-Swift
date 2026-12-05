@@ -18,9 +18,7 @@ Kazumi/
 ├── static/                 # 文档和截图，不参与构建
 │   ├── doc/                # CONTRIBUTING.md、STRUCTURE.md
 │   └── screenshot/         # README 引用的界面截图
-├── testdata/               # 规则样例 JSON，手工导入用，代码与构建都不引用
 ├── .github/                # CI 工作流、Issue / PR 模板
-├── .vscode/                # 共享的编辑器搜索排除项
 ├── CHANGELOG.md            # 按发行版排列的更新日志
 ├── README.md
 ├── LICENSE
@@ -45,7 +43,7 @@ ios/
 ```
 
 `Runner` scheme 的测试动作包含 `RunnerTests`。当前 CI 只构建、打包应用，
-**不运行测试，也不编译测试 bundle**；旧的 `MPVRendererTests.swift` 被 `project.yml` 显式排除。
+**不运行测试，也不编译测试 bundle**。
 
 Mac Catalyst 使用同一套 UIKit / SwiftUI 界面与 mpv 内核，没有 `macos/` 目录。
 需要区分 iOS 与 Catalyst 的 API 时使用 `#if targetEnvironment(macCatalyst)`；
