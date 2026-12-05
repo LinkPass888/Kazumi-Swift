@@ -11020,16 +11020,6 @@
         }
       }
     },
-    "网络库 ech_http 的依赖": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "網路庫 ech_http 的相依性"
-          }
-        }
-      }
-    },
     "网络异常": {
       "localizations": {
         "zh-Hant": {

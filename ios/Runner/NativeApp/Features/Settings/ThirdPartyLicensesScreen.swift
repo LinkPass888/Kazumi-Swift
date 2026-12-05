@@ -6,7 +6,7 @@
 //  LicenseRegistry 的条目，见 lib/services/network/bangumi_data_licenses.dart）。
 //
 //  此页直接展示仓库 licenses/ 下随包一起打进 App 的许可文本：
-//  bangumi-data 的署名、ech_http 的依赖许可、m3e 的分词库等。
+//  bangumi-data 的署名等。
 //  文件在 project.yml 里以 folder reference 打进 bundle，运行时按目录枚举。
 //
 
@@ -15,7 +15,7 @@ import SwiftUI
 /// 一份许可文本：标题、所属目录、正文。
 struct LicenseDocument: Identifiable, Hashable {
     let id: String
-    /// 分组用的目录名（bangumi-data / ech_http …），空串表示根目录。
+    /// 分组用的目录名（bangumi-data 等），空串表示根目录。
     let group: String
     /// 文件名，界面上的标题。
     let title: String
@@ -76,7 +76,6 @@ struct ThirdPartyLicensesScreen: View {
         let titled = Dictionary(grouping: documents, by: \.group)
         let names: [String: String] = [
             "bangumi-data": String(localized: "bangumi-data 数据署名"),
-            "ech_http": String(localized: "网络库 ech_http 的依赖"),
             "": "其他"
         ]
         return titled
