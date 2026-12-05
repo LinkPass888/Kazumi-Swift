@@ -267,8 +267,6 @@ targets:
         excludes:
           - Fixtures
           - Fixtures/**
-          # 旧测试直接驱动 GLKView / mpv_render_context，与 Metal 窗口输出管线不兼容。
-          - MPVRendererTests.swift
       - path: RunnerTests/Fixtures
         type: folder
         buildPhase: resources
