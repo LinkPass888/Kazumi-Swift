@@ -618,7 +618,6 @@ struct PlayerScreen: View {
                         enabled: settings.aniSkipLookup
                     )
                     skipPill.segments = settings.aniSkipLookup ? controller.skipSegments : .empty
-                    skipPill.hasNextEpisode = controller.currentEpisode < controller.episodes.count
                 }
                 skipPill.isPlaybackReady = surface.hasStartedPlayback
                 skipPill.position = surface.currentTime
@@ -636,9 +635,6 @@ struct PlayerScreen: View {
                 }
                 if let target = skipPill.consumeSeekTarget() {
                     surface.seek(to: target)
-                }
-                if skipPill.consumeNextEpisodeRequest() {
-                    nextEpisode()
                 }
             }
         }

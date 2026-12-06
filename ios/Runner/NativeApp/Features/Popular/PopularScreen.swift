@@ -10,6 +10,10 @@ struct PopularScreen: View {
     @State private var visibleFeedTarget: FeedTarget?
     @State private var windowMetrics = PopularWindowProbe.Metrics()
     @State private var usesVerticalToolbar = false
+    @State private var settledViewport: CGSize?
+    @State private var latestViewportSize: CGSize = .zero
+    @State private var isSettlingPopTransition = false
+    @State private var popSettleTask: Task<Void, Never>?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
@@ -34,6 +38,15 @@ struct PopularScreen: View {
             GeometryReader { feedViewport in
                 let insets = feedViewport.safeAreaInsets
                 let rawSize = feedViewport.size
+                let isRootActive = router.selectedDestination == .popular && router.popularPath.isEmpty
+                let settledHeight: CGFloat = {
+                    if let settled = settledViewport,
+                       abs(settled.width - rawSize.width) <= 0.5,
+                       (!isRootActive || isSettlingPopTransition) {
+                        return settled.height
+                    }
+                    return rawSize.height
+                }()
                 let viewport = FeedLayout.horizontalViewport(
                     width: rawSize.width,
                     leftInset: layoutDirection == .leftToRight ? insets.leading : insets.trailing,
@@ -41,7 +54,7 @@ struct PopularScreen: View {
                     localSafeX: windowMetrics.safeX(for: rawSize.width),
                     respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
                 )
-                let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
+                let viewportSize = CGSize(width: viewport.contentWidth, height: settledHeight)
                 feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
                                 posterViewportOffsetX: viewport.posterOffsetX,
                                 usesVerticalToolbar: usesVerticalToolbar))
@@ -52,12 +65,47 @@ struct PopularScreen: View {
                     .background {
                         // 探针量未补偿的视口；仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
                         PopularWindowProbe(
-                            isActive: router.selectedDestination == .popular && router.popularPath.isEmpty,
+                            isActive: isRootActive,
                             layoutSize: rawSize,
                             safeAreaInsets: insets
                         ) { windowMetrics = $0 }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
+                    }
+                    .onChange(of: router.popularPath.isEmpty, initial: true) { wasEmpty, isEmpty in
+                        popSettleTask?.cancel()
+                        if !wasEmpty && isEmpty {
+                            isSettlingPopTransition = true
+                            popSettleTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(380))
+                                guard !Task.isCancelled else { return }
+                                isSettlingPopTransition = false
+                                if latestViewportSize.width > 0, latestViewportSize.height > 0 {
+                                    settledViewport = latestViewportSize
+                                }
+                            }
+                        } else if isEmpty {
+                            isSettlingPopTransition = false
+                            if rawSize.width > 0, rawSize.height > 0 {
+                                settledViewport = rawSize
+                            }
+                        }
+                    }
+                    .onChange(of: rawSize, initial: true) { _, newSize in
+                        latestViewportSize = newSize
+                        guard router.selectedDestination == .popular, router.popularPath.isEmpty else { return }
+                        if isSettlingPopTransition,
+                           let settled = settledViewport,
+                           abs(settled.width - newSize.width) <= 0.5 {
+                            // 返回过渡期间高度缩回正常范围后提前解除锁定。
+                            if newSize.height <= settled.height + 1 {
+                                popSettleTask?.cancel()
+                                isSettlingPopTransition = false
+                                settledViewport = newSize
+                            }
+                            return
+                        }
+                        settledViewport = newSize
                     }
             }
             .safeAreaInset(edge: .top, spacing: 0) {

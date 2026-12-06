@@ -3,21 +3,18 @@
 //  Kazumi
 //
 //  即将进入片头 / 片尾时浮出的倒计时弹窗，原生实现，对应
-//  lib/pages/player/skip_segment_pill.dart（行为照搬，Colo 2026-10-27 定的一套）：
+//  lib/pages/player/skip_segment_pill.dart：
 //
 //  * 提前 5 秒弹出，圆环倒数 5..0，倒数到 0 自动 seek 到区间结束；
 //  * 弹窗上「跳过」立刻跳，「取消」本段不再自动跳；
 //  * 跳完给 5 秒「撤销」窗口，撤销跳回区间开头；
-//  * 片尾结束到全集结尾 ≤5 秒时（ED 就是本集结尾）换成「下一集 / 取消」，
-//    倒数到 0 用户无操作就取消——不自动切集，把决定权留给用户；
-//  * 同一段片尾如果没有下一集可切，就整段不提示；只有片尾后还剩
-//    >5 秒时才给「即将跳过片尾」。
+//  * 片头与片尾统一走「跳过 + 撤销」，不再弹窗提示下一集或判断片尾剩余时长。
 //
 //  时间轴来自 AniSkip，是按在线片源测的，不同压制版本会有偏差，
 //  所以默认走「提示 + 倒数」而不是闷头跳。
 //
 //  状态机自己跑（250ms 一跳，跟 main 一致），PlayerScreen 只负责喂位置 /
-//  时长、接 seek 和切集。
+//  时长和接 seek。
 //
 
 import SwiftUI
@@ -28,7 +25,6 @@ import SwiftUI
 final class SkipSegmentPillModel {
     enum Mode: Equatable {
         case countdown
-        case nextEpisode
         case undo
     }
 
@@ -36,11 +32,6 @@ final class SkipSegmentPillModel {
     static let countdownSeconds: Double = 5
     /// 跳完后的撤销窗口时长。
     static let undoSeconds: Double = 5
-    /// 片尾结束到全集结尾的「短」阈值：≤ 该值时认为 ED 就是本集结尾。
-    ///
-    /// 原来是 3 秒，片尾和正片结尾贴得太近时会误判成「ED 就是本集结尾」
-    /// 弹出「下一集」（LP 2026-10-29 4798），放宽到 5 秒。
-    static let postCreditsThreshold: Double = 5
 
     /// 这一集的片头片尾。换集 / 重新查询时由外面推进来（纯轮询输入，不直接触发 SwiftUI 刷新）。
     @ObservationIgnored var segments: SkipSegments = .empty
@@ -55,9 +46,6 @@ final class SkipSegmentPillModel {
     /// 片头，会在起播前就 seek，随后播放头又被拉回 0（「进度还没出来就跳片头，
     /// 然后从头播」）。所以首帧稳定前只记时间轴，不判区间、不自动跳。
     @ObservationIgnored var isPlaybackReady = false
-    /// 当前集后面还有没有下一集。末集在片尾贴结尾时不提示；片尾后还剩
-    /// >5 秒才提示「跳过片尾」，有下一集才换成「下一集」倒数。
-    @ObservationIgnored var hasNextEpisode = false
 
     private(set) var kind: SkipKind?
     private(set) var range: SkipRange?
@@ -66,14 +54,9 @@ final class SkipSegmentPillModel {
 
     /// 要 seek 到哪儿（秒）。外面消费掉就清。
     @ObservationIgnored private(set) var seekTarget: Double?
-    /// 点了「下一集」：外面按计数消费。
-    @ObservationIgnored private(set) var nextEpisodeRequest = 0
 
     /// 弹窗现在有没有内容。
     var isVisible: Bool { kind != nil }
-
-    /// 符号中间要不要写秒数：片尾贴结尾（`nextEpisode`）不倒数，数字位就空着。
-    var showsCountdownNumber: Bool { mode == .countdown }
 
     /// 圆环进度：0..1，1 是满环。
     var countdownFraction: Double {
@@ -90,12 +73,6 @@ final class SkipSegmentPillModel {
     func consumeSeekTarget() -> Double? {
         defer { seekTarget = nil }
         return seekTarget
-    }
-
-    /// 取走「下一集」请求，取完就清。
-    func consumeNextEpisodeRequest() -> Bool {
-        defer { nextEpisodeRequest = 0 }
-        return nextEpisodeRequest > 0
     }
 
     // MARK: - 动作
@@ -117,13 +94,6 @@ final class SkipSegmentPillModel {
         guard let range else { return }
         cancelled = range
         seekTarget = range.start
-        hide()
-    }
-
-    /// 下一集。
-    func nextEpisode() {
-        if let range { cancelled = range }
-        nextEpisodeRequest += 1
         hide()
     }
 
@@ -161,18 +131,7 @@ final class SkipSegmentPillModel {
             return
         }
 
-        // 片尾结束到结尾 ≤5 秒、又没有下一集：这就是本集结尾，不弹任何提示。
-        if let kind, let range, suppressesEndingPrompt(kind, range) {
-            hide()
-            return
-        }
-
         if let kind, let range {
-            // 片长 / 下一集信息可能在弹窗已经浮出来之后才补齐：按最新判定
-            // 重算一次，别让「下一集」和「跳过片尾」停在旧结论上。
-            let expectedMode: Mode = endsEpisode(kind, range) ? .nextEpisode : .countdown
-            if mode != expectedMode { mode = expectedMode }
-
             // 倒数进行中：只在仍盯着同一片段时倒数。
             let active = segments.activeAt(position)
             if active?.range.isSame(range) != true {
@@ -184,9 +143,7 @@ final class SkipSegmentPillModel {
             }
             // 已经进区间：跳过，不再等倒数。
             if position >= range.start {
-                if mode == .nextEpisode {
-                    cancel()
-                } else if skipped?.isSame(range) != true && cancelled?.isSame(range) != true {
+                if skipped?.isSame(range) != true && cancelled?.isSame(range) != true {
                     performSkip(kind: kind, range: range, auto: true)
                 }
                 return
@@ -217,14 +174,9 @@ final class SkipSegmentPillModel {
     }
 
     private func show(_ kind: SkipKind, _ range: SkipRange) {
-        // 没有下一集、片尾又贴着本集结尾：这段已经没什么可跳的，别弹窗。
-        guard !suppressesEndingPrompt(kind, range) else {
-            hide()
-            return
-        }
         self.kind = kind
         self.range = range
-        mode = endsEpisode(kind, range) ? .nextEpisode : .countdown
+        mode = .countdown
         shownAt = Date()
         countdownRemaining = Self.countdownSeconds
     }
@@ -252,26 +204,11 @@ final class SkipSegmentPillModel {
             hide()
         }
     }
-
-    /// 片尾结束到全集结尾 ≤5 秒：这时 ED 就是本集结尾，换成「下一集 / 取消」。
-    private func endsEpisode(_ kind: SkipKind, _ range: SkipRange) -> Bool {
-        hasNextEpisode
-            && kind == .ending
-            && duration > 0
-            && duration - range.end <= Self.postCreditsThreshold
-    }
-
-    /// 片尾结束到结尾 ≤5 秒、却没有下一集：既没有「下一集」可切，也没有
-    /// 足够的片尾可跳，按需求整段不提示。>5 秒才走「即将跳过片尾」。
-    private func suppressesEndingPrompt(_ kind: SkipKind, _ range: SkipRange) -> Bool {
-        guard kind == .ending, duration > 0, !hasNextEpisode else { return false }
-        return duration - range.end <= Self.postCreditsThreshold
-    }
 }
 
 // MARK: - 弹窗
 
-/// 画面右下角那片弹窗。三种形态共用一张玻璃卡，只有内容换。
+/// 画面右下角那片弹窗。倒计时与撤销两种形态共用一张玻璃卡。
 struct SkipSegmentPillView: View {
     let model: SkipSegmentPillModel
 
@@ -285,8 +222,6 @@ struct SkipSegmentPillView: View {
                 switch model.mode {
                 case .countdown:
                     countdownPill(kind: kind)
-                case .nextEpisode:
-                    nextEpisodePill()
                 case .undo:
                     undoPill(kind: kind)
                 }
@@ -312,26 +247,6 @@ struct SkipSegmentPillView: View {
                 }
                 HStack(spacing: 12) {
                     pillAction(String(localized: "跳过"), prominent: true) { model.skipNow() }
-                    pillAction("取消") { model.cancel() }
-                }
-            }
-        }
-    }
-
-    private func nextEpisodePill() -> some View {
-        pillCard {
-            VStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Self.foreground)
-                    Text("即将到结尾")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(Self.foreground)
-                    countdownRing
-                }
-                HStack(spacing: 12) {
-                    pillAction("下一集", prominent: true) { model.nextEpisode() }
                     pillAction("取消") { model.cancel() }
                 }
             }
@@ -381,20 +296,15 @@ struct SkipSegmentPillView: View {
         .buttonStyle(PlayerPressStyle())
     }
 
-    /// 圆环，不显示数字（跟 main 的 `_CountdownRing` 一致）。
-    /// 倒数：快进那颗符号，秒数写在符号正中（Colo 2026-10-28）。
-    /// 以前是旁边一颗圆环，跟栏里的符号对不上；现在整颗就是符号本身。
-    /// 片尾贴结尾（`nextEpisode`）不倒数，就把数字位空着。
+    /// 倒数：快进那颗符号，秒数写在符号正中。
     private var countdownRing: some View {
         ZStack {
             Image(systemName: "goforward")
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(Self.foreground)
-            if model.showsCountdownNumber {
-                Text("\(Int(model.countdownRemaining.rounded(.up)))")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Self.foreground)
-            }
+            Text("\(Int(model.countdownRemaining.rounded(.up)))")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Self.foreground)
         }
         .frame(width: 26, height: 26)
     }

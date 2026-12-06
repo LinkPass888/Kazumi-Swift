@@ -344,16 +344,13 @@ final class MPVEngine {
         // 3x 播放时默认窗口会很快耗尽，表现成频繁 core-idle。
         setOption("cache-secs", cacheSeconds())
         setOption("demuxer-readahead-secs", readAheadSeconds(for: cacheBytes))
-        // 源站对 HLS keepalive 复用会回 400 / EOF。断连后 FFmpeg 虽会
-        // 「retrying with new connection」，但默认 60 秒超时和持久连接
-        // 会让内核长时间停在 core-idle。每个分片用新连接、短超时并允许重连。
+        // 短超时并允许重连；关闭 FFmpeg 严格分片后缀校验（伪装后缀场景），
+        // 同时恢复默认持久连接，避免多小分片 HLS 频繁新建连接引发卡顿。
         setOption("network-timeout", "10")
-        // `http_persistent` 是 HLS demuxer 选项（默认开，复用服务器回 400 的
-        // keepalive）；`multiple_requests` 等是 HTTP protocol 选项，别混到 demuxer 里。
-        setOption("demuxer-lavf-o", "http_persistent=0")
+        setOption("demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL")
         setOption(
             "stream-lavf-o",
-            "multiple_requests=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7"
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7"
         )
 
         let initStatus = mpv_initialize(mpv)
