@@ -16,6 +16,7 @@
 
 import Foundation
 import Observation
+import UIKit
 
 /// 状态冲突时听谁的。数值与 lib/modules/bangumi/sync_priority.dart 一致。
 enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
@@ -75,13 +76,21 @@ final class BangumiSyncEngine {
     /// 串行队列的替代：同步、推送、连接三种操作不能同时跑。
     @ObservationIgnored private var operations: Task<Void, Never>?
 
+    /// 后台保活：还有排队或进行中的操作时，别让 App 进后台就把它掐掉。
+    /// 计数按「已排队 + 正在跑」算，归零才结束任务，和下载那边的做法一致。
+    @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var pendingOperationCount = 0
+
     private func enqueue<T: Sendable>(
         _ operation: @escaping @MainActor @Sendable () async -> T
     ) async -> T {
         let previous = operations
+        beginBackgroundTaskIfNeeded()
         let task = Task { @MainActor in
             _ = await previous?.value
-            return await operation()
+            let value = await operation()
+            finishBackgroundTaskIfIdle()
+            return value
         }
         operations = Task { @MainActor in
             _ = await task.value
@@ -93,14 +102,39 @@ final class BangumiSyncEngine {
         _ operation: @escaping @MainActor @Sendable () async throws -> T
     ) async throws -> T {
         let previous = operations
+        beginBackgroundTaskIfNeeded()
         let task = Task { @MainActor in
             _ = await previous?.value
+            defer { finishBackgroundTaskIfIdle() }
             return try await operation()
         }
         operations = Task { @MainActor in
             _ = try? await task.value
         }
         return try await task.value
+    }
+
+    private func beginBackgroundTaskIfNeeded() {
+        pendingOperationCount += 1
+        guard backgroundTaskID == .invalid else { return }
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "KazumiBangumiSync") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundTaskIfNeeded()
+            }
+        }
+    }
+
+    private func finishBackgroundTaskIfIdle() {
+        pendingOperationCount = max(0, pendingOperationCount - 1)
+        guard pendingOperationCount == 0 else { return }
+        endBackgroundTaskIfNeeded()
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTaskID != .invalid else { return }
+        let id = backgroundTaskID
+        backgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
     }
 
     init(settings: SettingsStore, library: LibraryStore) {

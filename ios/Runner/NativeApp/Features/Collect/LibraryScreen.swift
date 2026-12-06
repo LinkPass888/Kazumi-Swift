@@ -725,16 +725,13 @@ struct LibraryScreen: View {
     ///   否则整页会跟着动一下。
     private func changeType(_ entry: LibraryEntry, to type: CollectType) {
         guard pendingID == nil else { return }
-        // 「自动同步追番」开着时先把改动推给 Bangumi，推不成功就整次作废
-        // （collect_controller.dart: _syncBangumiCollectIfEnabled）。
-        // 没开就是纯本地改动，和以前一模一样。
-        guard settings.bangumiSyncEnable else {
-            commitType(entry, to: type)
-            return
-        }
+        // 界面先落本地，改动立刻可见；「自动同步追番」开着时再把这次改动放到后台推给 Bangumi，
+        // 推失败就把本地改回去，并给出和以前一样的失败提示。
+        let previousType = entry.collectType
+        commitType(entry, to: type)
+        guard settings.bangumiSyncEnable else { return }
         // Bangumi 接口不支持在 App 内取消追番：本地直接落到未追，不回滚，并提示用户去网站删除。
         if type == .none {
-            commitType(entry, to: .none)
             toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
             return
         }
@@ -744,20 +741,31 @@ struct LibraryScreen: View {
                 bangumiID: entry.id,
                 type: type
             )
-            pendingID = nil
             guard pushed else {
                 let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
+                rollbackType(entry, to: previousType)
+                pendingID = nil
                 toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
                 return
             }
-            commitType(entry, to: type)
+            pendingID = nil
             if settings.bangumiImmediateSyncToastEnable { toastMessage = String(localized: "已同步到 Bangumi") }
         }
     }
 
+    /// 同步失败时把本地状态改回改动之前的样子。
+    private func rollbackType(_ entry: LibraryEntry, to type: CollectType) {
+        if type == .none {
+            library.remove(bangumiID: entry.id)
+            return
+        }
+        var restored = entry
+        restored.type = type.rawValue
+        library.upsert(restored)
+    }
+
     /// 真正落本地的那一半：动画与补位规则只在这里。
     private func commitType(_ entry: LibraryEntry, to type: CollectType) {
-        pendingID = entry.id
         if type == .none {
             withAnimation(removalAnimation) {
                 library.remove(bangumiID: entry.id)
@@ -768,8 +776,6 @@ struct LibraryScreen: View {
             updated.updatedAt = Date()
             library.upsert(updated)
         }
-        // 删掉的那一条已经不在列表里，别把 pendingID 留在它身上。
-        pendingID = nil
     }
 
     /// 出门那一下的曲线：Colo 2026-10-24 定的 `.snappy(0.3)`。

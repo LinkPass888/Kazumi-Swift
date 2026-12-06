@@ -2451,55 +2451,62 @@ struct PlayerScreen: View {
         CollectType(rawValue: environment.library.entry(for: bangumiID)?.type ?? 0) ?? .none
     }
 
-    /// 改收藏状态：先写回 Bangumi，成功了才动本地收藏库；
-    /// 没登录时写不进去，就在画面上说一句，不假装改过。
+    /// 改收藏状态：本地先改，画面立刻跟上；「自动同步追番」开着时再把这次改动
+    /// 放到后台推给 Bangumi，推失败就把本地改回原样，并给出和以前一样的失败提示。
     private func applyCollectType(_ type: CollectType) {
-        guard type != currentCollectType else { return }
+        let previousType = currentCollectType
+        guard type != previousType else { return }
         noteInteraction()
-        // 口径照 collect_controller.dart 的 _syncBangumiCollectIfEnabled：
-        // 只有「自动同步追番」开着才推给 Bangumi；没开就是纯本地改动。
-        // 推失败时这次修改整体作废 —— 本地显示「已看过」而 Bangumi 上还是「在看」，
-        // 比没改更让人糊涂（原版同样是回滚 + 一句失败提示）。
         let syncEnabled = settings.bangumiSyncEnable
         let showToast = settings.bangumiImmediateSyncToastEnable
         Task {
+            // 先落本地。收藏库里没有这部番时，要先把条目建出来才谈得上改状态。
+            if environment.library.entry(for: bangumiID) == nil, type != .none {
+                guard await addToLibrary(type) else {
+                    // 拿不到番剧信息就不假装加过（跟同步失败同一条口径）。
+                    surface.toastMessage = String(localized: "拿不到番剧信息，没能加入收藏")
+                    return
+                }
+            } else {
+                applyLocalCollect(type)
+            }
             if syncEnabled, type != .none {
-                if showToast { surface.toastMessage = String(localized: "正在同步到 Bangumi...") }
                 let pushed = await environment.bangumiSync.pushCollectible(
                     bangumiID: bangumiID,
                     type: type
                 )
                 guard pushed else {
                     let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
+                    applyLocalCollect(previousType)
                     surface.toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
                     return
                 }
             }
-            if var entry = environment.library.entry(for: bangumiID) {
-                entry.type = type.rawValue
-                entry.updatedAt = Date()
-                environment.library.upsert(entry)
-                if syncEnabled, type == .none {
-                    surface.toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
-                }
-            } else if type == .none {
-                // 本来就没收藏，取消追番就什么也不用改。
-            } else if await addToLibrary(type) {
-                // 收藏库里没有这部番：从播放器加进去（见 addToLibrary）。
-            } else {
-                // 拿不到番剧信息就不假装加过（跟同步失败同一条口径）。
-                surface.toastMessage = String(localized: "拿不到番剧信息，没能加入收藏")
-                return
+            if syncEnabled, type == .none {
+                surface.toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
             }
-            if type == .none {
-                BangumiTimelineStore.shared.dropIfNotWatching(bangumiID, collectType: .none)
-            }
-            if syncEnabled, showToast {
+            if syncEnabled, showToast, type != .none {
                 surface.toastMessage = "已同步到 Bangumi"
             }
             // 收藏状态那句只走 HUD 那条线（LP 4668）；顶部那条只留给同步进度 / 结果。
             // 两处都写就会弹两次（LP 4742）。
             surface.hudToastMessage = type == .none ? String(localized: "已取消追番") : String(localized: "已标为\(String(describing: type.title))")
+        }
+    }
+
+    /// 只改本地收藏库里的状态，并同步时间表。
+    private func applyLocalCollect(_ type: CollectType) {
+        if var entry = environment.library.entry(for: bangumiID) {
+            entry.type = type.rawValue
+            entry.updatedAt = Date()
+            environment.library.upsert(entry)
+        } else if type != .none {
+            // 本来就没收藏、要改成的也不是未追：交给 addToLibrary 建条目。
+            return
+        }
+        if type == .none {
+            environment.library.remove(bangumiID: bangumiID)
+            BangumiTimelineStore.shared.dropIfNotWatching(bangumiID, collectType: .none)
         }
     }
 

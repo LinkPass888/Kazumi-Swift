@@ -1076,20 +1076,21 @@ extension BangumiInfoScreen {
     }
 
     private func collect(_ controller: InfoController, _ type: CollectType) {
-        // 口径同 collect_controller.dart 的 _syncBangumiCollectIfEnabled：
-        // 「自动同步追番」开着才推 Bangumi，推不成功就整次作废。
+        // 界面先落本地，改动立刻可见；「自动同步追番」开着时再把这次改动放到后台推给 Bangumi，
+        // 推失败就把本地改回去，并给出和以前一样的失败提示。
+        let previousType = currentType(controller)
+        guard type != previousType else { return }
         let syncEnabled = settings.bangumiSyncEnable
         let showToast = settings.bangumiImmediateSyncToastEnable
-        guard syncEnabled else {
-            applyCollect(controller, type)
-            return
-        }
+        applyCollect(controller, type)
         // Bangumi 接口不支持在 App 内取消追番：本地直接落到未追，不回滚，并提示用户去网站删除。
         if type == .none {
-            applyCollect(controller, .none)
-            toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+            if syncEnabled {
+                toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+            }
             return
         }
+        guard syncEnabled else { return }
         Task {
             let pushed = await environment.bangumiSync.pushCollectible(
                 bangumiID: controller.item.id,
@@ -1097,10 +1098,10 @@ extension BangumiInfoScreen {
             )
             guard pushed else {
                 let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
+                applyCollect(controller, previousType)
                 toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
                 return
             }
-            applyCollect(controller, type)
             if showToast { toastMessage = String(localized: "已同步到 Bangumi") }
         }
     }
