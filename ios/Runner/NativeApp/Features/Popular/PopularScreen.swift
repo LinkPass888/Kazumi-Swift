@@ -11,8 +11,7 @@ struct PopularScreen: View {
     @State private var windowMetrics = PopularWindowProbe.Metrics()
     @State private var usesVerticalToolbar = false
     @State private var settledViewport: CGSize?
-    @State private var latestViewportSize: CGSize = .zero
-    @State private var isSettlingPopTransition = false
+    @State private var isHeightFrozen = false
     @State private var popSettleTask: Task<Void, Never>?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(AppRouter.self) private var router
@@ -40,9 +39,9 @@ struct PopularScreen: View {
                 let rawSize = feedViewport.size
                 let isRootActive = router.selectedDestination == .popular && router.popularPath.isEmpty
                 let settledHeight: CGFloat = {
-                    if let settled = settledViewport,
-                       abs(settled.width - rawSize.width) <= 0.5,
-                       (!isRootActive || isSettlingPopTransition) {
+                    if isHeightFrozen,
+                       let settled = settledViewport,
+                       abs(settled.width - rawSize.width) <= 0.5 {
                         return settled.height
                     }
                     return rawSize.height
@@ -72,35 +71,33 @@ struct PopularScreen: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    .onChange(of: router.popularPath.isEmpty, initial: true) { wasEmpty, isEmpty in
+                    .onChange(of: isRootActive) { _, active in
                         popSettleTask?.cancel()
-                        if !wasEmpty && isEmpty {
-                            isSettlingPopTransition = true
+                        if !active {
+                            // 推入播放页时立即冻结当前根页高度，确保返回第一帧直接命中冻结值。
+                            isHeightFrozen = true
+                            return
+                        }
+                        if let settled = settledViewport,
+                           abs(settled.width - rawSize.width) <= 0.5,
+                           rawSize.height > settled.height + 1 {
                             popSettleTask = Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(380))
                                 guard !Task.isCancelled else { return }
-                                isSettlingPopTransition = false
-                                if latestViewportSize.width > 0, latestViewportSize.height > 0 {
-                                    settledViewport = latestViewportSize
-                                }
-                            }
-                        } else if isEmpty {
-                            isSettlingPopTransition = false
-                            if rawSize.width > 0, rawSize.height > 0 {
+                                isHeightFrozen = false
                                 settledViewport = rawSize
                             }
+                        } else {
+                            isHeightFrozen = false
+                            settledViewport = rawSize
                         }
                     }
                     .onChange(of: rawSize, initial: true) { _, newSize in
-                        latestViewportSize = newSize
-                        guard router.selectedDestination == .popular, router.popularPath.isEmpty else { return }
-                        if isSettlingPopTransition,
-                           let settled = settledViewport,
-                           abs(settled.width - newSize.width) <= 0.5 {
-                            // 返回过渡期间高度缩回正常范围后提前解除锁定。
+                        guard isRootActive else { return }
+                        if isHeightFrozen, let settled = settledViewport, abs(settled.width - newSize.width) <= 0.5 {
                             if newSize.height <= settled.height + 1 {
                                 popSettleTask?.cancel()
-                                isSettlingPopTransition = false
+                                isHeightFrozen = false
                                 settledViewport = newSize
                             }
                             return
