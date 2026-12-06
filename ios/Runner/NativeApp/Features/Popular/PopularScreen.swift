@@ -10,9 +10,6 @@ struct PopularScreen: View {
     @State private var visibleFeedTarget: FeedTarget?
     @State private var windowMetrics = PopularWindowProbe.Metrics()
     @State private var usesVerticalToolbar = false
-    @State private var settledViewport: CGSize?
-    @State private var isHeightFrozen = false
-    @State private var popSettleTask: Task<Void, Never>?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
@@ -37,15 +34,6 @@ struct PopularScreen: View {
             GeometryReader { feedViewport in
                 let insets = feedViewport.safeAreaInsets
                 let rawSize = feedViewport.size
-                let isRootActive = router.selectedDestination == .popular && router.popularPath.isEmpty
-                let settledHeight: CGFloat = {
-                    if isHeightFrozen,
-                       let settled = settledViewport,
-                       abs(settled.width - rawSize.width) <= 0.5 {
-                        return settled.height
-                    }
-                    return rawSize.height
-                }()
                 let viewport = FeedLayout.horizontalViewport(
                     width: rawSize.width,
                     leftInset: layoutDirection == .leftToRight ? insets.leading : insets.trailing,
@@ -53,10 +41,19 @@ struct PopularScreen: View {
                     localSafeX: windowMetrics.safeX(for: rawSize.width),
                     respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
                 )
-                let viewportSize = CGSize(width: viewport.contentWidth, height: settledHeight)
+                let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
+                let topReserve: CGFloat = showsTextTabs ? 88 : (windowMetrics.usesPadTabs ? 50 : 44)
+                let bottomReserve: CGFloat = (horizontalSizeClass == .compact && !usesVerticalToolbar) ? 49 : 0
+                let heroBudgetHeight = windowMetrics.heroBudgetHeight(
+                    for: rawSize.width,
+                    fallback: rawSize.height,
+                    topReserve: topReserve,
+                    bottomReserve: bottomReserve
+                )
                 feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
                                 posterViewportOffsetX: viewport.posterOffsetX,
-                                usesVerticalToolbar: usesVerticalToolbar))
+                                usesVerticalToolbar: usesVerticalToolbar,
+                                heroBudgetHeight: heroBudgetHeight))
                     // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
                     .frame(width: viewportSize.width, height: viewportSize.height)
                     .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
@@ -64,45 +61,12 @@ struct PopularScreen: View {
                     .background {
                         // 探针量未补偿的视口；仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
                         PopularWindowProbe(
-                            isActive: isRootActive,
+                            isActive: router.selectedDestination == .popular && router.popularPath.isEmpty,
                             layoutSize: rawSize,
                             safeAreaInsets: insets
                         ) { windowMetrics = $0 }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
-                    }
-                    .onChange(of: isRootActive) { _, active in
-                        popSettleTask?.cancel()
-                        if !active {
-                            // 推入播放页时立即冻结当前根页高度，确保返回第一帧直接命中冻结值。
-                            isHeightFrozen = true
-                            return
-                        }
-                        if let settled = settledViewport,
-                           abs(settled.width - rawSize.width) <= 0.5,
-                           rawSize.height > settled.height + 1 {
-                            popSettleTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(380))
-                                guard !Task.isCancelled else { return }
-                                isHeightFrozen = false
-                                settledViewport = rawSize
-                            }
-                        } else {
-                            isHeightFrozen = false
-                            settledViewport = rawSize
-                        }
-                    }
-                    .onChange(of: rawSize, initial: true) { _, newSize in
-                        guard isRootActive else { return }
-                        if isHeightFrozen, let settled = settledViewport, abs(settled.width - newSize.width) <= 0.5 {
-                            if newSize.height <= settled.height + 1 {
-                                popSettleTask?.cancel()
-                                isHeightFrozen = false
-                                settledViewport = newSize
-                            }
-                            return
-                        }
-                        settledViewport = newSize
                     }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -386,13 +350,16 @@ struct PopularScreen: View {
         let posterViewportOffsetX: CGFloat
         /// 系统把工具栏放在侧边竖栏（如 iPhone Duo 合起/展开）时，轮播视口有硬边界。
         let usesVerticalToolbar: Bool
+        /// 仅用于计算 Hero 高度预算，与系统栏动态 safeAreaInsets 解耦。
+        let heroBudgetHeight: CGFloat?
 
         init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0,
-             usesVerticalToolbar: Bool = false) {
+             usesVerticalToolbar: Bool = false, heroBudgetHeight: CGFloat? = nil) {
             self.size = size
             self.posterViewportWidth = posterViewportWidth ?? size.width
             self.posterViewportOffsetX = posterViewportOffsetX
             self.usesVerticalToolbar = usesVerticalToolbar
+            self.heroBudgetHeight = heroBudgetHeight
         }
 
         struct HorizontalViewport {
@@ -465,7 +432,7 @@ struct PopularScreen: View {
             // 纵向滚动容器不会为子视图提议高度：用首页安全区内的高度给整卡定预算。
             // 分栏的按钮已贴到简介上方、外层仅按标题对齐扣除顶部间距，其余高度留给内容。
             let topInset = mode == .columns ? columnsHeroTopInset : 12
-            let available = max(1, size.height - topInset)
+            let available = max(1, (heroBudgetHeight ?? size.height) - topInset)
             if mode == .columns { return CGSize(width: cardWidth, height: available) }
             let fullShelfPreview = defaultTileWidth * 1.5 + 14 + 44 + 4
             // Duo 合起等带侧边竖栏的紧凑屏高度较矮，优先保住主封面不过度缩小，同时仍露出下方首行货架。
@@ -526,10 +493,19 @@ private struct PopularWindowProbe: UIViewRepresentable {
         var usesPadTabs = false
         var viewportWidth: CGFloat = 0
         var localSafeX: ClosedRange<CGFloat>? = nil
+        var windowSafeHeight: CGFloat = 0
 
         func safeX(for width: CGFloat) -> ClosedRange<CGFloat>? {
             // 转屏时 SwiftUI 可能先收到新尺寸；旧视口的测量不能用来扣新视口。
             abs(viewportWidth - width) <= 0.5 ? localSafeX : nil
+        }
+
+        func heroBudgetHeight(for width: CGFloat, fallback: CGFloat,
+                              topReserve: CGFloat, bottomReserve: CGFloat) -> CGFloat {
+            guard windowSafeHeight > 0, abs(viewportWidth - width) <= 0.5 else {
+                return fallback
+            }
+            return max(1, windowSafeHeight - topReserve - bottomReserve)
         }
     }
 
@@ -604,7 +580,8 @@ private struct PopularWindowProbe: UIViewRepresentable {
             let value = Metrics(
                 usesPadTabs: traitCollection.userInterfaceIdiom == .pad,
                 viewportWidth: viewportInWindow.width,
-                localSafeX: PopularScreen.FeedLayout.localWindowSafeX(safe, viewportInWindow: viewportInWindow)
+                localSafeX: PopularScreen.FeedLayout.localWindowSafeX(safe, viewportInWindow: viewportInWindow),
+                windowSafeHeight: safe.height
             )
             guard value != lastValue else { return }
             lastValue = value
