@@ -630,12 +630,12 @@ final class PlayerSurfaceModel {
         }
     }
 
-    /// 就绪后恢复一次待续播位置；太短或落在结尾 5 秒内（视为已看完）就丢掉。
+    /// 就绪后恢复一次待续播位置；等有效总时长就绪后再消费，太短或落在结尾 5 秒内（视为已看完）就丢掉。
     private func applyPendingResume() {
         guard let resume = pendingResumeTime else { return }
+        guard duration > 0 else { return }
         pendingResumeTime = nil
-        guard resume > 1 else { return }
-        if duration > 0, resume >= duration - 5 { return }
+        guard resume > 1, resume < duration - 5 else { return }
         seek(to: resume)
     }
 }

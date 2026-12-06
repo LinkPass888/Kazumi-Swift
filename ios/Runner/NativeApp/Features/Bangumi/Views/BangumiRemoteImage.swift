@@ -33,7 +33,8 @@ struct BangumiRemoteImage: View {
         contentMode: ContentMode = .fill,
         networkLoadEnabled: Bool = true,
         reloadToken: Int = 0,
-        maxPixelSize: Int? = nil
+        maxPixelSize: Int? = nil,
+        targetSize: CGSize? = nil
     ) {
         self.url = url
         self.contentMode = contentMode
@@ -41,7 +42,7 @@ struct BangumiRemoteImage: View {
         self.reloadToken = reloadToken
         self.maxPixelSize = maxPixelSize
         // 命中内存缓存时直接出图，不经历「占位 → 图片」这一帧。
-        let defaultSize = KazumiImageLoader.pixelSize(for: CGSize(width: 200, height: 300))
+        let defaultSize = KazumiImageLoader.pixelSize(for: targetSize ?? CGSize(width: 200, height: 300))
         let size = maxPixelSize.map { min(defaultSize, max(64, $0)) } ?? defaultSize
         _pixelSize = State(initialValue: size)
         let initial = KazumiImageLoader.shared.cachedImage(for: url, pixelSize: size)

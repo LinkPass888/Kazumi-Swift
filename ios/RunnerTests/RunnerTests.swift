@@ -114,25 +114,9 @@ struct RunnerTests {
         #expect(model.mode == .countdown)
     }
 
-    @Test("片尾贴结尾且没有下一集时不弹 AniSkip")
+    @Test("片尾统一走跳过 ED 倒计时，不再判断 ED 后剩余秒数")
     @MainActor
-    func aniSkipSuppressesShortEndingWithoutNextEpisode() {
-        let model = SkipSegmentPillModel()
-        model.segments = SkipSegments(
-            opening: nil,
-            ending: SkipRange(start: 100, end: 110, source: .aniskip)
-        )
-        model.duration = 113
-        model.position = 96
-        model.hasNextEpisode = false
-        model.isPlaybackReady = true
-        model.update()
-        #expect(!model.isVisible)
-    }
-
-    @Test("片尾贴结尾时按有没有下一集决定弹窗")
-    @MainActor
-    func aniSkipEndingPromptMatchesNextEpisodeAvailability() {
+    func aniSkipEndingAlwaysUsesCountdownAndSkipsED() {
         let model = SkipSegmentPillModel()
         model.segments = SkipSegments(
             opening: nil,
@@ -141,15 +125,14 @@ struct RunnerTests {
         model.duration = 113
         model.position = 96
         model.isPlaybackReady = true
-
-        model.hasNextEpisode = true
         model.update()
         #expect(model.isVisible)
-        #expect(model.mode == .nextEpisode)
-
-        model.duration = 120
-        model.update()
-        #expect(model.isVisible)
+        #expect(model.kind == .ending)
         #expect(model.mode == .countdown)
+
+        model.position = 100
+        model.update()
+        #expect(model.consumeSeekTarget() == 110)
+        #expect(model.mode == .undo)
     }
 }
