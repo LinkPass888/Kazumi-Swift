@@ -28,11 +28,10 @@ final class KazumiImageLoader: @unchecked Sendable {
 
     /// 磁盘缓存上限（字节）。
     ///
-    /// LP 3442：首启就要缓存 200 多 M，原版（main）才一百多。除了这里给的额度，
-    /// 更主要的原因是同一张图被存了两份——我们自己按 URL 落盘一份，URLSession
-    /// 的 URLCache 又按 HTTP 缓存落一份（下面磁盘 256MB 那层）。那一层已经去掉，
-    /// 这里也从 300MB 收到 120MB，比原版略宽。
-    private static let maxDiskBytes = 120 * 1024 * 1024
+    /// LP 3442 当时从 300MB 收到 120MB，是因为同一张图被存了两份——我们自己按
+    /// URL 落盘一份，URLSession 的 URLCache 又按 HTTP 缓存落一份（下面磁盘
+    /// 256MB 那层）。那一层去掉之后，这里按需放宽回 300MB。
+    private static let maxDiskBytes = 300 * 1024 * 1024
     /// 没量到尺寸时按这个像素解码（约等于一张列表封面的两倍）。
     private static let defaultPixelSize = 600
 

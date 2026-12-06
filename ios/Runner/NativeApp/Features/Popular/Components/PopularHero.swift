@@ -192,11 +192,12 @@ struct PopularHero: View {
             }
             .background {
                 if initialImage == nil {
-                    ForEach(urls, id: \.self) { url in
-                        Color.clear.task(id: pixelSize) { await loadCover(url, pixelSize: pixelSize) }
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    Color.clear
+                        .task(id: "\(pixelSize)|\(currentID ?? -1)|\(urls.count)") {
+                            await loadCoversPrioritized(pixelSize: pixelSize)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .onChange(of: urls) { _, urls in
@@ -361,6 +362,57 @@ struct PopularHero: View {
         let loader = KazumiImageLoader.shared
         return loader.cachedImage(for: key, pixelSize: pixelSize) ?? loadedImages[key]
             ?? loader.cachedImage(for: key, pixelSize: 120)
+    }
+
+    private var prioritizedCoverGroups: (priority: [String], rest: [String]) {
+        guard !items.isEmpty else { return ([], []) }
+        let base = pageIndex ?? firstRealPage
+        var priorityOffsets = [0]
+        if items.count > 1 {
+            priorityOffsets.append(contentsOf: [-1, 1])
+        }
+        var seen = Set<String>()
+        var priority: [String] = []
+        for offset in priorityOffsets {
+            let pageIdx = base + offset
+            let rawURL: String? = if pages.indices.contains(pageIdx) {
+                items[pages[pageIdx].posterIndex].imageURL
+            } else if items.indices.contains(offset) {
+                items[offset].imageURL
+            } else {
+                nil
+            }
+            if let rawURL {
+                let key = KazumiImageLoader.cacheKey(for: rawURL)
+                if !key.isEmpty, seen.insert(key).inserted {
+                    priority.append(key)
+                }
+            }
+        }
+        var rest: [String] = []
+        for item in items {
+            let key = KazumiImageLoader.cacheKey(for: item.imageURL)
+            if !key.isEmpty, seen.insert(key).inserted {
+                rest.append(key)
+            }
+        }
+        return (priority, rest)
+    }
+
+    private func loadCoversPrioritized(pixelSize: Int) async {
+        let groups = prioritizedCoverGroups
+        guard !groups.priority.isEmpty || !groups.rest.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for url in groups.priority {
+                group.addTask {
+                    await self.loadCover(url, pixelSize: pixelSize)
+                }
+            }
+        }
+        for url in groups.rest {
+            if Task.isCancelled { return }
+            await loadCover(url, pixelSize: pixelSize)
+        }
     }
 
     private func loadCover(_ url: String, pixelSize: Int) async {

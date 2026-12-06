@@ -17,7 +17,7 @@ struct PopularPosterTile: View {
     var body: some View {
         NavigationLink(value: AppRoute.bangumiInfo(bangumiID: poster.id)) {
             VStack(spacing: 6) {
-                BangumiRemoteImage(url: poster.imageURL)
+                BangumiRemoteImage(url: poster.imageURL, targetSize: CGSize(width: tileWidth, height: tileWidth * 1.5))
                     .frame(width: tileWidth, height: tileWidth * 1.5)
                     .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
                     .transaction { transaction in
