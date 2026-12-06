@@ -6,33 +6,14 @@ struct PopularHeroPlayButton: View {
     var expanded = false
 
     @Environment(AppRouter.self) private var router: AppRouter?
-    @Environment(LibraryStore.self) private var library: LibraryStore?
-    @Environment(AppEnvironment.self) private var environment: AppEnvironment?
     @Environment(\.colorScheme) private var colorScheme
 
-    private var canResume: Bool {
-        guard let library, let environment else { return false }
-        return PopularHeroPlayback.resumableRecord(
-            for: poster,
-            history: library.history,
-            isRuleInstalled: { environment.plugins.isInstalled($0) },
-            hasLocalEpisode: { record in
-                environment.downloads.localURL(
-                    bangumiID: record.bangumiID,
-                    pluginName: record.sourceRuleName,
-                    number: record.episodeNumber
-                ) != nil
-            }
-        ) != nil
-    }
-
     var body: some View {
-        let title: LocalizedStringKey = canResume ? "继续观看" : "开始观看"
+        let title: LocalizedStringKey = "开始观看"
         Self.styledButton(title: title, expanded: expanded, colorScheme: colorScheme, action: play)
             .accessibilityLabel(Text(title))
             .accessibilityValue(poster.displayName.isEmpty ? Text("未知番剧") : Text(verbatim: poster.displayName))
-            // 独立布局宿主无需构造真实 AppEnvironment 或 LibraryStore。
-            .disabled(router == nil || library == nil || environment == nil || poster.id <= 0)
+            .disabled(router == nil || poster.id <= 0)
     }
 
     /// 外观可以独立渲染，不需要加载播放或用户存储依赖。
@@ -61,27 +42,13 @@ struct PopularHeroPlayButton: View {
         .buttonStyle(.plain)
     }
 
+    /// 与点轮播封面同样进详情页，区别是这一页进入后直接弹出选源面板。
     private func play() {
-        guard let router, let library, let environment else { return }
-        PopularHeroPlayback.push(
-            poster, history: library.history, router: router,
-            isRuleInstalled: { environment.plugins.isInstalled($0) },
-            hasLocalEpisode: { record in
-                environment.downloads.localURL(
-                    bangumiID: record.bangumiID,
-                    pluginName: record.sourceRuleName,
-                    number: record.episodeNumber
-                ) != nil
-            },
-            openSources: {
-                PopularHeroPlayback.presentSources(
-                    for: poster,
-                    router: router,
-                    library: library,
-                    plugins: environment.plugins
-                )
-            }
-        )
+        guard let router, poster.id > 0,
+              router.selectedDestination == .popular,
+              router.popularPath.isEmpty,
+              router.pendingExternalLink == nil else { return }
+        router.push(.bangumiSources(bangumiID: poster.id))
     }
 }
 
