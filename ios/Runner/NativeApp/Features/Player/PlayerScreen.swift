@@ -424,14 +424,7 @@ struct PlayerScreen: View {
         // 「上滑退 app 要两下」改在手势那侧：画面最底下那条起手让给系统。
         .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
         .navigationBarTitleDisplayMode(.inline)
-        // 顶栏改原生导航栏：控制栏收起或画面锁定时一起藏，其他时候由系统排按钮。
-        .toolbar(
-            (controlsShown && !isSurfaceLocked) ? Visibility.visible : Visibility.hidden,
-            for: .navigationBar
-        )
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbar { playerToolbarContent }
-        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .background {
             KazumiSwipeBackEnabler(
@@ -1605,6 +1598,7 @@ struct PlayerScreen: View {
         ZStack {
             if !isSurfaceLocked {
                 VStack(spacing: 0) {
+                    topBar(controller)
                     Spacer(minLength: 0)
                     transportBar(controller, width: width)
                 }
@@ -1840,7 +1834,7 @@ struct PlayerScreen: View {
 
     /// 顶栏跳过片头按钮图标：外圈 17pt .medium 圆弧箭头，内部整数秒数统一 8pt .regular。
     private func skipButton(seconds: Int, isForward: Bool) -> some View {
-        PlayerIconButton(hitSize: toolbarHitSize, showsGlassBackground: false) {
+        PlayerIconButton(hitSize: toolbarHitSize) {
             ZStack {
                 Image(systemName: isForward ? "goforward" : "gobackward")
                     .playerIcon(pointSize: 17, weight: .medium, optical: .detailed)
@@ -2324,125 +2318,84 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 原生导航栏的内容：返回、两行标题、右侧各自独立成组的按钮。
-    /// 按钮之间插 `ToolbarSpacer(.fixed)`，避免相邻的液态玻璃底融成一整条。
-    @ToolbarContentBuilder
-    private var playerToolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            playerToolbarBackButton
-        }
-
-        ToolbarItem(placement: .topBarLeading) {
-            playerToolbarTitle
-        }
-        .sharedBackgroundVisibility(.hidden)
-
-        if !isFullscreen {
-            ToolbarItem(placement: .topBarTrailing) {
-                danmakuButton(showsGlassBackground: false)
+    /// 顶栏：
+    /// - 非全屏：返回、弹幕开关、片头跳过、定时关闭、更多；
+    /// - 全屏：返回 ＋ 番剧标题·集数，右侧片头跳过、追番状态、定时关闭、更多。
+    private func topBar(_ controller: PlayerController) -> some View {
+        HStack(spacing: 6) {
+            PlayerIconButton(hitSize: 44) {
+                logLifecycleSnapshot("returnButton.tapped")
+                if isPlaybackFailed {
+                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                }
+                dismiss()
+            } content: {
+                Image(systemName: "chevron.left")
+                    .playerIcon(pointSize: l2SymbolSize, weight: .semibold)
+                    .foregroundStyle(.white)
             }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-        }
+            .accessibilityLabel(String(localized: "返回"))
 
-        if SyncplayManager.shared.isConnected {
-            ToolbarItem(placement: .topBarTrailing) {
-                syncplayStatusButton
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-        }
-
-        ToolbarItem(placement: .topBarTrailing) {
-            skipForwardButton
-        }
-        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-
-        if isFullscreen {
-            ToolbarItem(placement: .topBarTrailing) {
-                collectButton
-            }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-        }
-
-        ToolbarItem(placement: .topBarTrailing) {
-            sleepTimerButton
-        }
-        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-
-        ToolbarItem(placement: .topBarTrailing) {
-            moreMenu
-        }
-    }
-
-    /// 顶栏返回：动作与旧自绘顶栏完全一致，玻璃底交给系统工具栏。
-    private var playerToolbarBackButton: some View {
-        PlayerIconButton(hitSize: 44, showsGlassBackground: false) {
-            logLifecycleSnapshot("returnButton.tapped")
-            if isPlaybackFailed {
-                SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
-            }
-            dismiss()
-        } content: {
-            Image(systemName: "chevron.left")
-                .playerIcon(pointSize: l2SymbolSize, weight: .semibold)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(String(localized: "返回"))
-    }
-
-    /// 顶栏标题：第一行番剧名，第二行集数；两行在 44pt 内居中，整体与右侧按钮同轴。
-    @ViewBuilder
-    private var playerToolbarTitle: some View {
-        if let controller {
-            let meta = nowPlayingMeta(controller)
-            let episodeNumber = max(1, controller.currentEpisode)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(meta.title)
-                    .font(.system(size: 14, weight: .semibold))
+            if isFullscreen {
+                let meta = nowPlayingMeta(controller)
+                let episodeNumber = max(1, controller.currentEpisode)
+                Text("\(meta.title) · \(String(format: "%02d", episodeNumber))")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text("第\(episodeNumber)集")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: 240, alignment: .leading)
-            .frame(height: 44, alignment: .center)
-        }
-    }
 
-    /// 一起看状态胶囊：独立成组，玻璃底自己画，不跟系统工具栏那层叠在一起。
-    private var syncplayStatusButton: some View {
-        Button {
-            openSheet(.syncPlay)
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: 6, height: 6)
-                Image(systemName: "person.2.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                if SyncplayManager.shared.rttMs > 0 {
-                    Text("\(SyncplayManager.shared.rttMs)ms")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                }
+            if !isFullscreen {
+                danmakuButton
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .playerGlass(in: Capsule())
+
+            HStack(spacing: 4) {
+                if SyncplayManager.shared.isConnected {
+                    Button {
+                        openSheet(.syncPlay)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 6, height: 6)
+                            Image(systemName: "person.2.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            if SyncplayManager.shared.rttMs > 0 {
+                                Text("\(SyncplayManager.shared.rttMs)ms")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "一起看状态"))
+                }
+                skipForwardButton
+                if isFullscreen {
+                    collectButton
+                }
+                sleepTimerButton
+                moreMenu
+            }
+            .fixedSize()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "一起看状态"))
+        .padding(.leading, controlLeadingPadding)
+        .padding(.trailing, controlTrailingPadding)
+        .padding(.top, effectiveTopBarPadding)
     }
 
     /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
     /// `timer` 符号采用 `17.4pt`（`scale: .medium`），取此前偏大与偏小两档的视觉中间值。
     private var sleepTimerButton: some View {
         let isRunning = sleepTimerRemaining != nil
-        return PlayerIconButton(hitSize: toolbarHitSize, showsGlassBackground: false) {
+        return PlayerIconButton(hitSize: toolbarHitSize) {
             SystemMenuButton(
                 selection: .init(options: [SystemMenuButton.Selection.Option(
                     title: String(localized: "不开启"),
@@ -2472,7 +2425,7 @@ struct PlayerScreen: View {
 
     /// 收藏钮（L2 常驻工具栏层级）。
     private var collectButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize, showsGlassBackground: false) {
+        PlayerIconButton(hitSize: toolbarHitSize) {
             SystemMenuButton(
                 items: collectMenuItems,
                 title: nil,
@@ -2861,11 +2814,8 @@ struct PlayerScreen: View {
     }
 
     /// 弹幕开关（L2 常驻工具栏层级）。
-    private func danmakuButton(showsGlassBackground: Bool = true) -> some View {
-        PlayerIconButton(
-            hitSize: toolbarHitSize,
-            showsGlassBackground: showsGlassBackground
-        ) {
+    private var danmakuButton: some View {
+        PlayerIconButton(hitSize: toolbarHitSize) {
             noteInteraction()
             handleDanmakuButton()
         } content: {
@@ -2968,7 +2918,7 @@ struct PlayerScreen: View {
     /// 「更多」菜单（L2 常驻工具栏层级，§5 / §6）：
     /// 统一收纳弹幕设置、弹幕检索、片头快进（及秒数设置）、视频比例、定时关闭、播放信息、投屏、外部播放与一起看。
     private var moreMenu: some View {
-        PlayerIconButton(hitSize: toolbarHitSize, showsGlassBackground: false) {
+        PlayerIconButton(hitSize: toolbarHitSize) {
             SystemMenuButton(
                 items: moreMenuItems,
                 title: nil,
@@ -3253,7 +3203,7 @@ struct PlayerScreen: View {
                 if showsDesktopVolume {
                     desktopVolumeControl
                 }
-                danmakuButton()
+                danmakuButton
                 if isFullscreen {
                     danmakuSettingsButton
                 }

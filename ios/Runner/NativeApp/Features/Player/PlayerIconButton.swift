@@ -86,39 +86,27 @@ extension View {
 ///
 /// - 有 action 时生成 SwiftUI Button，沿用 PlayerPressStyle 的按压反馈；
 /// - 没有 action 时只当容器用，用来包 SystemMenuButton 这类 UIViewRepresentable；
-/// - 视觉图标与触控热区解耦：外层热区按 `hitSize × hitSize`（紧凑栏 40、宽栏/主控/返回 44），内容居中；
-/// - 默认给图标垫一圈深色玻璃（36 / 38），放进原生工具栏的按钮传 `showsGlassBackground: false`，
-///   由系统工具栏提供那一层玻璃，避免叠成两层。
+/// - 视觉图标与触控热区解耦：外层热区按 `hitSize × hitSize`（紧凑栏 40、宽栏/主控/返回 44），内容居中。
 struct PlayerIconButton<Content: View>: View {
     private let hitSize: CGFloat
-    private let glassSize: CGFloat
-    private let showsGlassBackground: Bool
     private let content: Content
     private let action: (() -> Void)?
 
     init(
         hitSize: CGFloat = 40,
-        glassSize: CGFloat? = nil,
-        showsGlassBackground: Bool = true,
         action: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) {
         self.hitSize = hitSize
-        self.glassSize = glassSize ?? (hitSize >= 44 ? 38 : 36)
-        self.showsGlassBackground = showsGlassBackground
         self.action = action
         self.content = content()
     }
 
     init(
         hitSize: CGFloat = 40,
-        glassSize: CGFloat? = nil,
-        showsGlassBackground: Bool = true,
         @ViewBuilder content: () -> Content
     ) {
         self.hitSize = hitSize
-        self.glassSize = glassSize ?? (hitSize >= 44 ? 38 : 36)
-        self.showsGlassBackground = showsGlassBackground
         self.action = nil
         self.content = content()
     }
@@ -126,24 +114,13 @@ struct PlayerIconButton<Content: View>: View {
     var body: some View {
         Group {
             if let action {
-                Button(action: action) { decoratedContent }
+                Button(action: action) { content }
                     .buttonStyle(PlayerPressStyle())
             } else {
-                decoratedContent
+                content
             }
         }
         .frame(width: hitSize, height: hitSize)
         .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var decoratedContent: some View {
-        if showsGlassBackground {
-            content
-                .frame(width: glassSize, height: glassSize)
-                .playerGlass(in: Circle())
-        } else {
-            content
-        }
     }
 }
