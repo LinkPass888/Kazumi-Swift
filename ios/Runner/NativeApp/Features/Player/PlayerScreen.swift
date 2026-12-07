@@ -1302,7 +1302,7 @@ struct PlayerScreen: View {
             GeometryReader { proxy in
                 let maskFades = Self.maskFadeLengths(
                     videoHeight: proxy.size.height,
-                    topBarHeight: topBarTopPadding + 44,
+                    topBarHeight: effectiveTopBarPadding + 44,
                     isFullscreen: isFullscreen,
                     usesWideTransport: proxy.size.width >= 600 || (isFullscreen && !usesInlineFullscreen)
                 )
@@ -1598,6 +1598,12 @@ struct PlayerScreen: View {
         ZStack {
             if !isSurfaceLocked {
                 VStack(spacing: 0) {
+                    // 全屏时钟独占标题上方原来那段顶部内衬：标题行位置不变。
+                    if isFullscreen {
+                        currentTimeLabel
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .frame(height: effectiveTopBarPadding, alignment: .center)
+                    }
                     topBar(controller)
                     Spacer(minLength: 0)
                     transportBar(controller, width: width)
@@ -2396,29 +2402,17 @@ struct PlayerScreen: View {
         }
         .padding(.leading, controlLeadingPadding)
         .padding(.trailing, controlTrailingPadding)
-        .padding(.top, topBarTopPadding)
-        // 时钟放在标题上方：占据顶部内衬，水平居中，内衬内上下居中。
-        .overlay(alignment: .top) {
-            if isFullscreen {
-                currentTimeLabel
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: topBarTopPadding, alignment: .center)
-            }
-        }
-    }
-
-    /// 全屏顶栏给时钟留出的顶部内衬；非全屏沿用原来的顶部留白。
-    private var topBarTopPadding: CGFloat {
-        guard isFullscreen else { return effectiveTopBarPadding }
-        return max(effectiveTopBarPadding, 24)
+        // 全屏时顶部内衬已由上方时钟行占用，标题行不再重复留白。
+        .padding(.top, isFullscreen ? 0 : effectiveTopBarPadding)
     }
 
     /// 全屏顶栏的当前时间：标题上方、播放器水平居中，按分钟刷新。
     private var currentTimeLabel: some View {
         TimelineView(.everyMinute) { context in
             Text(KazumiTimeText.paddedClock(context.date))
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
                 .fixedSize()
         }
         .accessibilityLabel(String(localized: "当前时间"))
