@@ -1302,7 +1302,7 @@ struct PlayerScreen: View {
             GeometryReader { proxy in
                 let maskFades = Self.maskFadeLengths(
                     videoHeight: proxy.size.height,
-                    topBarHeight: effectiveTopBarPadding + 44,
+                    topBarHeight: topBarTopPadding + 44,
                     isFullscreen: isFullscreen,
                     usesWideTransport: proxy.size.width >= 600 || (isFullscreen && !usesInlineFullscreen)
                 )
@@ -2385,9 +2385,6 @@ struct PlayerScreen: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(String(localized: "一起看状态"))
                 }
-                if isFullscreen {
-                    currentTimeLabel
-                }
                 skipForwardButton
                 if isFullscreen {
                     collectButton
@@ -2399,10 +2396,24 @@ struct PlayerScreen: View {
         }
         .padding(.leading, controlLeadingPadding)
         .padding(.trailing, controlTrailingPadding)
-        .padding(.top, effectiveTopBarPadding)
+        .padding(.top, topBarTopPadding)
+        // 时钟放在标题上方：占据顶部内衬，水平居中，内衬内上下居中。
+        .overlay(alignment: .top) {
+            if isFullscreen {
+                currentTimeLabel
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(height: topBarTopPadding, alignment: .center)
+            }
+        }
     }
 
-    /// 全屏顶栏的当前时间：放在跳过按钮左侧，按分钟刷新。
+    /// 全屏顶栏给时钟留出的顶部内衬；非全屏沿用原来的顶部留白。
+    private var topBarTopPadding: CGFloat {
+        guard isFullscreen else { return effectiveTopBarPadding }
+        return max(effectiveTopBarPadding, 24)
+    }
+
+    /// 全屏顶栏的当前时间：标题上方、播放器水平居中，按分钟刷新。
     private var currentTimeLabel: some View {
         TimelineView(.everyMinute) { context in
             Text(KazumiTimeText.paddedClock(context.date))
@@ -2410,8 +2421,6 @@ struct PlayerScreen: View {
                 .foregroundStyle(.white)
                 .fixedSize()
         }
-        // 和左侧「· 01」拉开距离，避免集数与时间看混。
-        .padding(.leading, 12)
         .accessibilityLabel(String(localized: "当前时间"))
     }
 
