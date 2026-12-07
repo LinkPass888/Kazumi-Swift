@@ -28,8 +28,10 @@ struct BangumiMirrorRoutingTests {
                 acceleration: .mirror
             )
             #expect(routed.host == "api.kazumi.fyi")
-            #expect(routed.percentEncodedPath == source.percentEncodedPath)
-            #expect(routed.percentEncodedQuery == source.percentEncodedQuery)
+            let routedComponents = URLComponents(url: routed, resolvingAgainstBaseURL: false)
+            let sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false)
+            #expect(routedComponents?.percentEncodedPath == sourceComponents?.percentEncodedPath)
+            #expect(routedComponents?.percentEncodedQuery == sourceComponents?.percentEncodedQuery)
         }
     }
 

@@ -921,10 +921,13 @@ enum BangumiAPI {
               let host = url.host,
               BangumiEndpoints.publicHosts.contains(host),
               !requiresKazumiAppID(method: method, path: url.path),
+              let source = URLComponents(url: url, resolvingAgainstBaseURL: false),
               var mirror = URLComponents(string: BangumiEndpoints.mirrorDomain)
         else { return url }
-        mirror.percentEncodedPath = url.percentEncodedPath
-        mirror.percentEncodedQuery = url.percentEncodedQuery
+        // `URL` 本身没有 `percentEncodedPath` / `percentEncodedQuery`；
+        // 从 `URLComponents` 取，才能把已编码的路径与查询原样搬过去。
+        mirror.percentEncodedPath = source.percentEncodedPath
+        mirror.percentEncodedQuery = source.percentEncodedQuery
         return mirror.url ?? url
     }
 
