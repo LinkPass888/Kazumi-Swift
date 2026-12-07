@@ -2339,12 +2339,20 @@ struct PlayerScreen: View {
             if isFullscreen {
                 let meta = nowPlayingMeta(controller)
                 let episodeNumber = max(1, controller.currentEpisode)
-                Text("\(meta.title) · \(String(format: "%02d", episodeNumber))")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // 标题先截断，集数固定保留：长标题不能把「· 01」挤没。
+                HStack(spacing: 4) {
+                    Text(meta.title)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                    Text("· \(String(format: "%02d", episodeNumber))")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Spacer(minLength: 0)
             }
@@ -2377,6 +2385,9 @@ struct PlayerScreen: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(String(localized: "一起看状态"))
                 }
+                if isFullscreen {
+                    currentTimeLabel
+                }
                 skipForwardButton
                 if isFullscreen {
                     collectButton
@@ -2389,6 +2400,19 @@ struct PlayerScreen: View {
         .padding(.leading, controlLeadingPadding)
         .padding(.trailing, controlTrailingPadding)
         .padding(.top, effectiveTopBarPadding)
+    }
+
+    /// 全屏顶栏的当前时间：放在跳过按钮左侧，按分钟刷新。
+    private var currentTimeLabel: some View {
+        TimelineView(.everyMinute) { context in
+            Text(KazumiTimeText.paddedClock(context.date))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .fixedSize()
+        }
+        // 和左侧「· 01」拉开距离，避免集数与时间看混。
+        .padding(.leading, 12)
+        .accessibilityLabel(String(localized: "当前时间"))
     }
 
     /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。

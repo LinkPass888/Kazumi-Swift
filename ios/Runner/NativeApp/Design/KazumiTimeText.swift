@@ -17,6 +17,11 @@ enum KazumiTimeText {
         clockFormatter.string(from: date)
     }
 
+    /// `18:00` / `08:05`。两位小时，宽度稳定，适合播放器顶栏这类需要对齐的地方。
+    static func paddedClock(_ date: Date) -> String {
+        paddedClockFormatter.string(from: date)
+    }
+
     /// `今天 18:00` / `昨天 18:00` / `10/30`。
     static func relative(_ date: Date) -> String {
         let calendar = Calendar.current
@@ -30,6 +35,13 @@ enum KazumiTimeText {
         formatter.locale = Locale(identifier: "zh_Hans_CN")
         // 24 小时制写死（LP 6118：时间不跟系统，跟了会出现「6:00 PM」那种，排版放不下）。
         formatter.dateFormat = "H:mm"
+        return formatter
+    }()
+
+    private static let paddedClockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "HH:mm"
         return formatter
     }()
 }
