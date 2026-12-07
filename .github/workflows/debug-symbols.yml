@@ -1,0 +1,97 @@
+---
+name: "Debug symbols (temporary)"
+
+on:
+  push:
+    branches:
+      - debug/symbol-map
+  workflow_dispatch:
+
+env:
+  SCHEME: Runner
+  PROJECT: ios/Runner.xcodeproj
+
+jobs:
+  symbols:
+    runs-on: "xcode-27"
+    permissions:
+      contents: read
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen xcbeautify
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+
+      - name: Cache Swift Packages
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/spm
+          key: ${{ runner.os }}-spm-ios-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ios-
+
+      - name: Resolve Swift Packages
+        run: |
+          set -o pipefail
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" | xcbeautify
+
+      - name: Build with dSYM and link map
+        env:
+          DANDAN_APP_ID: ${{ secrets.DANDANAPI_APPID }}
+          DANDAN_APP_SECRET: ${{ secrets.DANDANAPI_KEY }}
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
+            OTHER_LDFLAGS='$(inherited) -Wl,-map,'"$RUNNER_TEMP"'/Kazumi.map' \
+            DANDAN_APP_ID="${DANDAN_APP_ID:-}" \
+            DANDAN_APP_SECRET="${DANDAN_APP_SECRET:-}" \
+            | xcbeautify
+
+      - name: Collect symbols
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Runner.app"
+          DSYM_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Runner.app.dSYM"
+          ls -la "$APP_PATH"
+          ls -la "$DSYM_PATH"
+          test -f "$RUNNER_TEMP/Kazumi.map"
+          ditto -c -k --keepParent "$DSYM_PATH" "$RUNNER_TEMP/Runner.app.dSYM.zip"
+          cp "$RUNNER_TEMP/Kazumi.map" "$RUNNER_TEMP/Kazumi.map"
+          cp "$APP_PATH/Kazumi" "$RUNNER_TEMP/Kazumi.bin"
+          shasum -a 256 "$RUNNER_TEMP/Kazumi.bin" "$RUNNER_TEMP/Kazumi.map"
+          xcrun dwarfdump --uuid "$APP_PATH/Kazumi"
+          wc -l "$RUNNER_TEMP/Kazumi.map"
+
+      - name: Upload symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug_symbols
+          path: |
+            ${{ runner.temp }}/Kazumi.map
+            ${{ runner.temp }}/Runner.app.dSYM.zip
+            ${{ runner.temp }}/Kazumi.bin
+          if-no-files-found: error
