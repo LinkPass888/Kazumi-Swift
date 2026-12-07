@@ -20,12 +20,20 @@ struct RunnerTests {
     @Test("Anime4K 着色器随包分发")
     func anime4kShadersBundled() {
         let host = Bundle.main
-        let shader = host.url(
-            forResource: "Anime4K_Upscale_CNN_x2_M",
-            withExtension: "glsl",
-            subdirectory: "shaders"
-        )
-        #expect(shader != nil)
+        let names = [
+            "Anime4K_Upscale_CNN_x2_M",
+            "Anime4K_Restore_CNN_S_Compute",
+            "Anime4K_Restore_CNN_M_Compute",
+            "Anime4K_Restore_CNN_VL_Compute",
+        ]
+        for name in names {
+            let shader = host.url(
+                forResource: name,
+                withExtension: "glsl",
+                subdirectory: "shaders"
+            )
+            #expect(shader != nil)
+        }
     }
 
     @Test("DLNA 重连地址会保留描述端口")

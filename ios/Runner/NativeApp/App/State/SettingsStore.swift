@@ -70,9 +70,28 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
     /// `shaders/Anime4K_*.glsl`；真机上找不到就返回空数组，等于不超分，
     /// 不至于让 mpv 因为路径错而报错。
     var shaderPaths: [String] {
+        shaderPaths(using: .fragment)
+    }
+
+    func shaderPaths(using shaderType: SuperResolutionShader) -> [String] {
         guard self != .off else { return [] }
-        let names: [String] = self == .quality
-            ? [
+        let names: [String]
+        switch (self, shaderType) {
+        case (.off, _):
+            return []
+        case (.quality, .compute):
+            names = [
+                "Anime4K_Clamp_Highlights",
+                "Anime4K_Restore_CNN_VL_Compute"
+            ]
+        case (.efficiency, .compute):
+            names = [
+                "Anime4K_Clamp_Highlights",
+                "Anime4K_Restore_CNN_M_Compute",
+                "Anime4K_Restore_CNN_S_Compute"
+            ]
+        case (.quality, .fragment):
+            names = [
                 "Anime4K_Clamp_Highlights",
                 "Anime4K_Restore_CNN_VL",
                 "Anime4K_Upscale_CNN_x2_VL",
@@ -80,7 +99,8 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
                 "Anime4K_AutoDownscalePre_x4",
                 "Anime4K_Upscale_CNN_x2_M"
             ]
-            : [
+        case (.efficiency, .fragment):
+            names = [
                 "Anime4K_Clamp_Highlights",
                 "Anime4K_Restore_CNN_M",
                 "Anime4K_Upscale_CNN_x2_M",
@@ -88,12 +108,28 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
                 "Anime4K_AutoDownscalePre_x4",
                 "Anime4K_Upscale_CNN_x2_S"
             ]
+        }
         return names.compactMap { name in
             Bundle.main.path(forResource: name, ofType: "glsl", inDirectory: "shaders")
                 ?? Bundle.main.path(forResource: name, ofType: "glsl")
         }
     }
 
+}
+
+/// 超分辨率着色器管线：标准（片段着色器）/ 计算（Compute Shader）。
+enum SuperResolutionShader: Int, CaseIterable, Identifiable, Sendable {
+    case fragment = 0
+    case compute = 1
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .fragment: String(localized: "标准着色器")
+        case .compute: String(localized: "计算着色器")
+        }
+    }
 }
 
 /// 播放倍速档位：0.5 → 3.0 共九档，具体见 `all`。原版 `lib/utils/constants.dart` 的
@@ -141,6 +177,7 @@ enum SettingsKey {
     static let playerQuality = "playerQuality"
     static let hardwareDecoder = "hardwareDecoder"
     static let anime4kMode = "anime4kMode"
+    static let superResolutionShader = "superResolutionShader"
     static let autoPlayNext = "autoPlayNext"
     static let autoSkipOpEd = "autoSkipOpEd"
     static let playSpeed = "playSpeed"
@@ -354,6 +391,11 @@ final class SettingsStore {
     var playbackSuperResolutionMode: SuperResolutionMode {
         get { superResolutionOverride ?? superResolutionMode }
         set { superResolutionOverride = newValue }
+    }
+
+    /// 超分辨率着色器管线（片段 / 计算着色器，默认启用计算着色器）。
+    var superResolutionShader: SuperResolutionShader {
+        didSet { persist(superResolutionShader.rawValue, SettingsKey.superResolutionShader) }
     }
 
     /// 进入播放器时的初始画面比例。播放器里改只影响这一次，不写回这里。
@@ -906,6 +948,9 @@ final class SettingsStore {
         superResolutionMode = SuperResolutionMode(
             rawValue: Self.read(defaults, SettingsKey.anime4kMode, 1)
         ) ?? .off
+        superResolutionShader = SuperResolutionShader(
+            rawValue: Self.read(defaults, SettingsKey.superResolutionShader, SuperResolutionShader.compute.rawValue)
+        ) ?? .compute
         defaultAspectRatio = PlayerAspectRatioMode(
             rawValue: Self.read(defaults, SettingsKey.playerAspectRatio, "automatic")
         ) ?? .automatic
@@ -1087,6 +1132,7 @@ final class SettingsStore {
         longPressSpeed = 2.0
         playerControllerLayerDisappearTime = 4000
         superResolutionMode = .off
+        superResolutionShader = .compute
         defaultAspectRatio = .automatic
         screenshotKeywordsEnabled = true
     }
