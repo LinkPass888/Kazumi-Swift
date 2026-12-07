@@ -8,7 +8,6 @@ import UIKit
 
 struct SurfaceTouchGesturesModifier<Drag: Gesture>: ViewModifier {
     let isEnabled: Bool
-    let allowsDrag: Bool
     let isSurfaceLocked: Bool
     let width: CGFloat
     let onDoubleTap: (CGFloat) -> Void
@@ -22,22 +21,23 @@ struct SurfaceTouchGesturesModifier<Drag: Gesture>: ViewModifier {
         if !isEnabled {
             content
         } else {
+            let tapGesture = ExclusiveGesture(
+                SpatialTapGesture(count: 2),
+                SpatialTapGesture(count: 1)
+            )
+            .onEnded { value in
+                switch value {
+                case .first(let tap):
+                    onDoubleTap(tap.location.x)
+                case .second:
+                    onSingleTap()
+                }
+            }
+
+            // 拖动优先于点击：拖动起手先识别，单击 / 双击不会再被并行的 DragGesture
+            // 抢走（原来 simultaneousGesture 会让轻微移动误触发快进或亮度 / 音量）。
             content
-                .gesture(
-                    ExclusiveGesture(SpatialTapGesture(count: 2), SpatialTapGesture(count: 1))
-                        .onEnded { value in
-                            switch value {
-                            case .first(let tap):
-                                onDoubleTap(tap.location.x)
-                            case .second:
-                                onSingleTap()
-                            }
-                        }
-                )
-                .simultaneousGesture(
-                    dragGesture,
-                    including: allowsDrag ? .all : .none
-                )
+                .gesture(ExclusiveGesture(dragGesture, tapGesture))
                 .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
                     onLongPressTriggered()
                 } onPressingChanged: { pressing in
