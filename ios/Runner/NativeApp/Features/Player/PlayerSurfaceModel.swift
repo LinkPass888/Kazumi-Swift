@@ -62,6 +62,8 @@ final class PlayerSurfaceModel {
     /// 上一帧内核报的 `pause` / `core-idle`：只在真的变了的时候写一行日志。
     private var lastCorePaused = false
     private var lastCoreIdle = false
+    /// 缓冲段刷新的节拍：状态快照 4Hz，这里 1Hz 就够。
+    private var bufferedRefreshTick = 0
     /// 这次加载走到哪一步（由 mpv 事件推，见 `MPVLoadPhase`）。
     private(set) var loadPhase: MPVLoadPhase = .idle
 
@@ -294,6 +296,14 @@ final class PlayerSurfaceModel {
         seek(to: target)
     }
 
+    /// 从内核读一次已缓冲位置（进度条的缓冲段用）；读不到就保持原值。
+    func refreshBufferedTime() {
+        guard let engine else { return }
+        let value = engine.playableTime
+        guard value.isFinite, value > 0 else { return }
+        bufferedTime = value
+    }
+
     /// 当前文件的编码规格（「播放信息」半屏页用）。引擎还没建好时返回 nil。
     func playbackInfo() -> PlaybackInfo? {
         engine?.playbackInfo()
@@ -335,6 +345,7 @@ final class PlayerSurfaceModel {
     func handle(snapshot: MPVSnapshot) {
         if snapshot.loadID != activeLoadID {
             activeLoadID = snapshot.loadID
+            bufferedRefreshTick = 0
             setIfChanged(\.hasFirstFrame, to: false)
             setIfChanged(\.hasStartedPlayback, to: false)
             didReportPlaybackStarted = false
@@ -434,6 +445,12 @@ final class PlayerSurfaceModel {
         if snapshot.videoWidth > 0, snapshot.videoHeight > 0 {
             let size = CGSize(width: snapshot.videoWidth, height: snapshot.videoHeight)
             if videoSize != size { videoSize = size }
+        }
+        // 缓冲段不需要跟着 4Hz 的状态快照走：每 4 拍读一次 mpv 属性就够，
+        // 少一次主线程的同步属性查询，播放中更不容易被 UI 抢时间。
+        bufferedRefreshTick &+= 1
+        if bufferedRefreshTick % 4 == 0 {
+            refreshBufferedTime()
         }
         // 只有当前 loadID 的新文件视频参数才允许把界面置为就绪、补一次 play()。
         // 旧文件残留的 hasVideo 不能消耗 autoPlayPending，也不能把缓存提前拉到 36000 秒。
@@ -585,6 +602,7 @@ final class PlayerSurfaceModel {
         currentTime = 0
         duration = 0
         bufferedTime = 0
+        bufferedRefreshTick = 0
         isReady = false
         hasFirstFrame = false
         hasStartedPlayback = false

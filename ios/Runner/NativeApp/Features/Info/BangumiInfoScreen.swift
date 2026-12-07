@@ -1275,7 +1275,10 @@ extension BangumiInfoScreen {
         }
         Task { @MainActor in
             do {
-                let (data, _) = try await KazumiNetworkPolicy.requestSession.session.data(from: url)
+                // 与列表 / 详情页的封面加载同一条网络设置：图片加速为「镜像」时
+                // 保存也走 wsrv.nl，直连时保持原图地址。
+                let remote = BangumiImageRewriter.rewritten(url)
+                let (data, _) = try await KazumiNetworkPolicy.requestSession.session.data(from: remote)
                 // 交给 PlayerScreenshot 那条 nonisolated 的路（LP 4688 / Fuck 4696）：
                 // 这里原来是 Task { @MainActor } 里套 continuation，闭包照样被染成主线程隔离，
                 // PhotoKit 在自己队列上回调就撞断言直接崩。两个页面同一条路，不再各写一份。

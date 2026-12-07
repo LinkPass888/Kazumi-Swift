@@ -210,6 +210,9 @@ struct PlayerScreen: View {
     /// 横滑起手时这一集的进度，以及滑到哪儿（松手才真 seek）。
     @State private var seekDragStart: Double?
     @State private var seekDragTarget: Double?
+    /// 方向锁定那一刻手指已经走过的距离：算进度 / 亮度 / 音量时从 0 起算，
+    /// 不把跨过死区的那 24pt 直接算成进度或亮度。
+    @State private var dragOriginOffset: CGFloat = 0
     /// 浮层淡出的定时器，下一次滑动会把它作废重排。
     @State private var hudHideTask: Task<Void, Never>?
     /// 画面 1/4 处那句话的重排序号：同一句文案连着来两次（比如连着标两集）
@@ -1403,6 +1406,7 @@ struct PlayerScreen: View {
             let videoBoxSize = proxy.size
             let gestureWidth = max(1, proxy.size.width)
             let gestureHeight = max(1, proxy.size.height)
+            let allowsSurfaceDrag = settings.brightnessVolumeGesture && !isSurfaceLocked
 
             ZStack {
                 Color.black
@@ -1418,12 +1422,15 @@ struct PlayerScreen: View {
             .modifier(
                 SurfaceTouchGesturesModifier(
                     isEnabled: controller.playbackURL != nil,
-                    allowsDrag: settings.brightnessVolumeGesture && !isSurfaceLocked,
                     isSurfaceLocked: isSurfaceLocked,
                     width: gestureWidth,
                     onDoubleTap: { x in handleSurfaceDoubleTap(at: x, width: gestureWidth) },
                     onSingleTap: { handleSurfaceTap() },
-                    dragGesture: surfaceDragGesture(width: gestureWidth, height: gestureHeight),
+                    dragGesture: surfaceDragGesture(
+                        width: gestureWidth,
+                        height: gestureHeight,
+                        allowsDrag: allowsSurfaceDrag
+                    ),
                     onLongPressTriggered: { lastLongPressAt = Date() },
                     onPressingChanged: { pressing in
                         surfacePressTask?.cancel()
@@ -1444,33 +1451,49 @@ struct PlayerScreen: View {
         }
     }
 
-    private func surfaceDragGesture(width: CGFloat, height: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: Self.directionLockThreshold, coordinateSpace: .global)
+    private func surfaceDragGesture(
+        width: CGFloat,
+        height: CGFloat,
+        allowsDrag: Bool
+    ) -> some Gesture {
+        DragGesture(
+            // 拖动被禁用时把起手距离设成不可达：手势类型不变，不会重建画面里的 mpv。
+            minimumDistance: allowsDrag ? Self.directionLockThreshold : .greatestFiniteMagnitude,
+            coordinateSpace: .global
+        )
             .onChanged { value in
                 let window = hostWindowSize(fallback: CGSize(width: width, height: height))
                 if isTemporarySpeed {
                     dragAxis = .ignored
+                    dragOriginOffset = 0
                     return
                 }
                 if dragAxis == nil {
                     guard value.startLocation.y > Self.gestureEdgeGuard,
                           value.startLocation.y < window.height - Self.gestureEdgeGuard else {
                         dragAxis = .ignored
+                        dragOriginOffset = 0
                         return
                     }
-                    if abs(value.translation.width) > abs(value.translation.height) {
+                    let absW = abs(value.translation.width)
+                    let absH = abs(value.translation.height)
+                    if absW > absH * 1.35 {
                         // 全屏下贴系统左边缘起手预留给系统边缘手势；非全屏侧滑返回已避开播放器区域，画面内全宽可拖进度。
                         if isFullscreen, value.startLocation.x < 16, value.translation.width > 0 {
                             dragAxis = .ignored
+                            dragOriginOffset = 0
                             return
                         }
                         dragAxis = .seek
+                        dragOriginOffset = value.translation.width
                         seekDragStart = surface.currentTime
                         seekDragTarget = surface.currentTime
-                    } else if isFullscreen, value.startLocation.y > window.height - Self.bottomSystemStrip {
-                        dragAxis = .ignored
-                        return
-                    } else {
+                    } else if absH > absW * 1.35 {
+                        if isFullscreen, value.startLocation.y > window.height - Self.bottomSystemStrip {
+                            dragAxis = .ignored
+                            dragOriginOffset = 0
+                            return
+                        }
                         // 宽形态两栏时按左栏局部半宽划分亮度/音量，不拿右侧选集栏宽度掺算（§1）。
                         let splitMidX = isWideSplitLayout
                             ? (containerInsets.leading + width / 2)
@@ -1482,6 +1505,12 @@ struct PlayerScreen: View {
                             dragAxis = .volume
                             dragValueStart = currentEffectiveVolume
                         }
+                        dragOriginOffset = value.translation.height
+                    } else {
+                        // 主方向不明确（斜着滑）：整段忽略，不猜用户想调什么。
+                        dragAxis = .ignored
+                        dragOriginOffset = 0
+                        return
                     }
                 }
                 if dragAxis != nil, dragAxis != .ignored {
@@ -1494,16 +1523,21 @@ struct PlayerScreen: View {
                 switch dragAxis {
                 case .seek:
                     guard let start = seekDragStart else { return }
-                    let seconds = Double(value.translation.width) / Double(max(1, width)) * 180
+                    let moved = value.translation.width - dragOriginOffset
+                    let seconds = Double(moved) / Double(max(1, width)) * 180
                     let limit = max(0, surface.duration - 0.5)
                     let target = min(max(0, start + seconds), limit)
                     seekDragTarget = target
                     seekHUD = Int((target - start).rounded())
+                    if controlsVisible {
+                        noteInteraction()
+                    }
                 case .brightness, .volume:
                     guard let start = dragValueStart else { return }
                     let windowHeight = Double(max(1, window.height))
                     let level = dragAxis == .brightness ? windowHeight * 2 : windowHeight * 3
-                    let delta = Double(-value.translation.height) / level
+                    let moved = value.translation.height - dragOriginOffset
+                    let delta = Double(-moved) / level
                     let target = min(1, max(0, start + delta))
                     if dragAxis == .brightness {
                         Self.hostScreen?.brightness = CGFloat(target)
@@ -1517,13 +1551,17 @@ struct PlayerScreen: View {
             }
             .onEnded { _ in
                 let wasSeeking = dragAxis == .seek
-                if wasSeeking, let target = seekDragTarget {
+                if wasSeeking,
+                   let start = seekDragStart,
+                   let target = seekDragTarget,
+                   abs(target - start) >= 1 {
                     surface.seek(to: target)
                 }
                 dragAxis = nil
                 dragValueStart = nil
                 seekDragStart = nil
                 seekDragTarget = nil
+                dragOriginOffset = 0
                 scheduleHUDHide(after: wasSeeking ? 1.2 : 0.6)
             }
     }
@@ -1620,7 +1658,8 @@ struct PlayerScreen: View {
     private static let gestureEdgeGuard: CGFloat = 40
 
     /// 方向锁定的死区：手指先走这么多点，才决定这一路是调进度还是调亮度/音量。
-    private static let directionLockThreshold: CGFloat = 10
+    /// 10pt 太小，单击时手指的自然抖动就会起手成拖动；24pt 与长按的位移容差一致。
+    private static let directionLockThreshold: CGFloat = 24
 
     private static func maskFadeLengths(
         videoHeight: CGFloat,
@@ -2300,12 +2339,20 @@ struct PlayerScreen: View {
             if isFullscreen {
                 let meta = nowPlayingMeta(controller)
                 let episodeNumber = max(1, controller.currentEpisode)
-                Text("\(meta.title) · \(String(format: "%02d", episodeNumber))")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // 标题先截断，集数固定保留：长标题不能把「· 01」挤没。
+                HStack(spacing: 4) {
+                    Text(meta.title)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                    Text("· \(String(format: "%02d", episodeNumber))")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Spacer(minLength: 0)
             }
@@ -2350,6 +2397,17 @@ struct PlayerScreen: View {
         .padding(.leading, controlLeadingPadding)
         .padding(.trailing, controlTrailingPadding)
         .padding(.top, effectiveTopBarPadding)
+        .overlay(alignment: .top) {
+            if isFullscreen {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(context.date, format: .dateTime.hour().minute())
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.top, 6)
+                .allowsHitTesting(false)
+            }
+        }
     }
 
     /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
@@ -3145,6 +3203,7 @@ struct PlayerScreen: View {
             PlayerLandscapeProgressRowView(
                 surface: surface,
                 isVisible: controlsShown,
+                externalSeekTarget: seekDragTarget,
                 skipSegments: activeSegments,
                 markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
                 isScrubbing: $isScrubbing,
@@ -3190,6 +3249,7 @@ struct PlayerScreen: View {
         PlayerCompactTimeLabelView(
             surface: surface,
             isVisible: controlsShown,
+            externalSeekTarget: seekDragTarget,
             isScrubbing: isScrubbing,
             scrubValue: scrubValue,
             formatTime: timeText
@@ -3223,12 +3283,17 @@ struct PlayerScreen: View {
                 GeometryReader { proxy in
                     let trackWidth = max(1, proxy.size.width)
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(.white.opacity(0.3))
-                            .frame(height: 4)
-                        Capsule()
-                            .fill(.white)
-                            .frame(width: trackWidth * level, height: 4)
+                        ZStack(alignment: .leading) {
+                            Rectangle()
+                                .fill(.white.opacity(0.3))
+                                .frame(height: 4)
+                            Rectangle()
+                                .fill(.white)
+                                .frame(width: trackWidth * level, height: 4)
+                        }
+                        .frame(width: trackWidth, height: 4, alignment: .leading)
+                        .clipShape(Capsule())
+
                         Circle()
                             .fill(.white)
                             .frame(width: 10, height: 10)
@@ -3527,6 +3592,7 @@ struct PlayerScreen: View {
         PlayerScrubberView(
             surface: surface,
             isVisible: controlsShown,
+            externalSeekTarget: seekDragTarget,
             height: height,
             skipSegments: skipSegments,
             markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
@@ -3859,13 +3925,14 @@ struct PlayerScreen: View {
                 .contentTransition(.symbolEffect(.replace))
 
             ZStack(alignment: .leading) {
-                Capsule()
+                Rectangle()
                     .fill(.white.opacity(0.3))
-                Capsule()
+                Rectangle()
                     .fill(.white)
                     .frame(width: 120 * value)
             }
             .frame(width: 120, height: 8)
+            .clipShape(Capsule())
 
             Text("\(Int((value * 100).rounded()))")
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -5662,6 +5729,7 @@ private func persistWatchProgress(
 private struct PlayerScrubberView: View {
     let surface: PlayerSurfaceModel
     let isVisible: Bool
+    let externalSeekTarget: Double?
     let height: CGFloat
     let skipSegments: SkipSegments
     let markerColor: Color
@@ -5674,8 +5742,10 @@ private struct PlayerScrubberView: View {
     var body: some View {
         if isVisible {
             let total = max(surface.duration, 0.001)
-            let current = min(max(isScrubbing ? scrubValue : surface.currentTime, 0), total)
+            let current = min(max(isScrubbing ? scrubValue : (externalSeekTarget ?? surface.currentTime), 0), total)
             let progress = total > 0 ? min(max(current / total, 0), 1) : 0
+            let buffered = min(max(surface.bufferedTime, 0), total)
+            let bufferedProgress = total > 0 ? min(max(buffered / total, 0), 1) : 0
             let markerRanges = [skipSegments.opening, skipSegments.ending].compactMap { $0 }
 
             GeometryReader { proxy in
@@ -5683,28 +5753,42 @@ private struct PlayerScrubberView: View {
                 let bubbleWidth: CGFloat = 72
                 let bubbleX = min(max(scrubFingerX - bubbleWidth / 2, 0), max(width - bubbleWidth, 0))
                 ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.3))
-                        .frame(height: 4)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(.white.opacity(0.3))
+                            .frame(height: 4)
 
-                    // AniSkip 区间放在主进度条下方：未播到的区间可预判位置，已播过的部分由纯白主进度条完整覆盖，避免截断或遮挡。
-                    if surface.duration > 0, !markerRanges.isEmpty {
-                        ForEach(Array(markerRanges.enumerated()), id: \.offset) { _, range in
-                            let startRatio = min(max(range.start / total, 0), 1)
-                            let endRatio = min(max(range.end / total, startRatio), 1)
-                            let markerX = width * startRatio
-                            let markerWidth = max(6, min(width - markerX, width * (endRatio - startRatio)))
-                            Capsule()
-                                .fill(markerColor)
-                                .frame(width: markerWidth, height: 4)
-                                .offset(x: markerX)
-                                .allowsHitTesting(false)
+                        // 缓存段：比轨道亮、比已播段暗，夹在两者之间；AniSkip 标记仍画在它上面。
+                        Rectangle()
+                            .fill(.white.opacity(0.55))
+                            .frame(width: width * bufferedProgress, height: 4)
+
+                        // AniSkip 区间放在主进度条下方：未播到的区间可预判位置，已播过的部分由纯白主进度条完整覆盖，避免截断或遮挡。
+                        if surface.duration > 0, !markerRanges.isEmpty {
+                            ForEach(Array(markerRanges.enumerated()), id: \.offset) { _, range in
+                                let startRatio = min(max(range.start / total, 0), 1)
+                                let endRatio = min(max(range.end / total, startRatio), 1)
+                                let markerX = width * startRatio
+                                let markerWidth = min(
+                                    max(0, width - markerX),
+                                    max(6, width * (endRatio - startRatio))
+                                )
+                                if markerWidth > 0 {
+                                    Rectangle()
+                                        .fill(markerColor)
+                                        .frame(width: markerWidth, height: 4)
+                                        .offset(x: markerX)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                         }
-                    }
 
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: width * progress, height: 4)
+                        Rectangle()
+                            .fill(.white)
+                            .frame(width: width * progress, height: 4)
+                    }
+                    .frame(width: width, height: 4, alignment: .leading)
+                    .clipShape(Capsule())
 
                     Color.clear
                         .contentShape(Rectangle())
@@ -5752,13 +5836,14 @@ private struct PlayerScrubberView: View {
 private struct PlayerCompactTimeLabelView: View {
     let surface: PlayerSurfaceModel
     let isVisible: Bool
+    let externalSeekTarget: Double?
     let isScrubbing: Bool
     let scrubValue: Double
     let formatTime: (Double) -> String
 
     var body: some View {
         if isVisible {
-            Text("\(formatTime(isScrubbing ? scrubValue : surface.currentTime)) / \(formatTime(surface.duration))")
+            Text("\(formatTime(isScrubbing ? scrubValue : (externalSeekTarget ?? surface.currentTime))) / \(formatTime(surface.duration))")
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -5776,6 +5861,7 @@ private struct PlayerCompactTimeLabelView: View {
 private struct PlayerLandscapeProgressRowView: View {
     let surface: PlayerSurfaceModel
     let isVisible: Bool
+    let externalSeekTarget: Double?
     let skipSegments: SkipSegments
     let markerColor: Color
     @Binding var isScrubbing: Bool
@@ -5790,7 +5876,7 @@ private struct PlayerLandscapeProgressRowView: View {
             let timeMinWidth: CGFloat = hasHours ? 54 : 38
 
             HStack(spacing: 10) {
-                Text(formatTime(isScrubbing ? scrubValue : surface.currentTime))
+                Text(formatTime(isScrubbing ? scrubValue : (externalSeekTarget ?? surface.currentTime)))
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
@@ -5799,6 +5885,7 @@ private struct PlayerLandscapeProgressRowView: View {
                 PlayerScrubberView(
                     surface: surface,
                     isVisible: true,
+                    externalSeekTarget: externalSeekTarget,
                     height: 36,
                     skipSegments: skipSegments,
                     markerColor: markerColor,

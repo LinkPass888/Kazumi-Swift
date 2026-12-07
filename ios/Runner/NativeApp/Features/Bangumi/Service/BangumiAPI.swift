@@ -8,7 +8,9 @@
 //  * UA 固定为 Bangumi 文档要求的 `Predidit/Kazumi/<版本> (Android) (...)`；
 //  * 超时沿用 NetworkConfig 默认值：连接 12s / 接收 12s；
 //  * 首页与搜索失败时不抛错，返回空结果（原实现 catch 后记日志）；
-//  * 开启 Bangumi 镜像加速时，热门列表改走 api.kazumi.fyi 的缓存榜单。
+//  * 开启 Bangumi 镜像加速时，公开接口（详情 / 关联 / 角色 / 制作人员 / 剧集 /
+//    日历等）以及热门、季度榜单都改走 api.kazumi.fyi；带令牌的请求，和镜像端
+//    要求 Kazumi AppId 签名的搜索与评论接口保持直连（本应用没有内置凭据）。
 //
 
 import Foundation
@@ -19,6 +21,9 @@ enum BangumiEndpoints {
     static let apiDomain = "https://api.bgm.tv"
     static let apiNextDomain = "https://next.bgm.tv"
     static let mirrorDomain = "https://api.kazumi.fyi"
+
+    /// 镜像可以接管的官方公开接口域（对应上游 `bangumiPublicApiHosts`）。
+    static let publicHosts: Set<String> = ["api.bgm.tv", "next.bgm.tv"]
 
     /// 番剧信息（next 版本带 info 与 metaTags）。
     static let infoByIDNext = "/p1/subjects/{0}"
@@ -894,6 +899,48 @@ enum BangumiAPI {
         }
     }
 
+    // MARK: - 镜像路由
+
+    /// 对应上游 `BangumiClient._route` 与 `_request` 里的地址改写：
+    /// 网络设置为「镜像」时，公开的 `api.bgm.tv` / `next.bgm.tv` 接口改走
+    /// `api.kazumi.fyi`（详情、关联、角色、制作人员、剧集、日历等都在其中）。
+    ///
+    /// 两类请求保持直连：
+    /// * `requiresAuth`：带用户令牌的请求（收藏、单集进度、`/v0/me` 等），
+    ///   上游同样走官方域，不交给镜像；
+    /// * 镜像端要求 Kazumi AppId / 签名的接口（见 `requiresKazumiAppID`）——
+    ///   本应用没有内置 `KAZUMI_APPID` / `KAZUMI_KEY`，改写过去只会拿到 401/403。
+    static func mirrorRoutedURL(
+        _ url: URL,
+        method: String,
+        requiresAuth: Bool,
+        acceleration: BangumiAcceleration = BangumiAcceleration.mode
+    ) -> URL {
+        guard acceleration == .mirror,
+              !requiresAuth,
+              let host = url.host,
+              BangumiEndpoints.publicHosts.contains(host),
+              !requiresKazumiAppID(method: method, path: url.path),
+              let source = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              var mirror = URLComponents(string: BangumiEndpoints.mirrorDomain)
+        else { return url }
+        // `URL` 本身没有 `percentEncodedPath` / `percentEncodedQuery`；
+        // 从 `URLComponents` 取，才能把已编码的路径与查询原样搬过去。
+        mirror.percentEncodedPath = source.percentEncodedPath
+        mirror.percentEncodedQuery = source.percentEncodedQuery
+        return mirror.url ?? url
+    }
+
+    /// 镜像端需要 Kazumi AppId / 签名才能访问的接口。
+    /// 逐条对应上游 `_isProtectedMirrorPath`：搜索 POST 与三类评论 GET。
+    static func requiresKazumiAppID(method: String, path: String) -> Bool {
+        if method == "POST", path == "/v0/search/subjects" { return true }
+        guard method == "GET" else { return false }
+        return (path.hasPrefix("/p1/subjects/") && path.hasSuffix("/comments"))
+            || (path.hasPrefix("/p1/episodes/") && path.hasSuffix("/comments"))
+            || (path.hasPrefix("/p1/characters/") && path.hasSuffix("/comments"))
+    }
+
     // MARK: - HTTP
 
     /// 对应 BangumiClient.get。
@@ -940,8 +987,10 @@ enum BangumiAPI {
         guard let finalURL = components.url else {
             throw NetworkError.transport(String(localized: "Bangumi 接口地址无效: \(String(describing: url))"))
         }
+        // 镜像开关在请求层统一生效：详情页各分标签与首页 / 时间表走同一套规则。
+        let routedURL = mirrorRoutedURL(finalURL, method: method, requiresAuth: requiresAuth)
 
-        var request = URLRequest(url: finalURL)
+        var request = URLRequest(url: routedURL)
         request.httpMethod = method
         request.timeoutInterval = receiveTimeout
         // 头名与顺序对齐 http_headers.dart 的 bangumiHTTPHeader。
@@ -959,7 +1008,7 @@ enum BangumiAPI {
         }
 
         // notice 级而不是 debug：debug 不落盘，出问题时抓不到；这一行只有方法、地址和「带没带令牌」，不含令牌本身。
-        KazumiLog.network.notice("\(method, privacy: .public) \(finalURL.absoluteString, privacy: .public) auth=\(Self.authState, privacy: .public)")
+        KazumiLog.network.notice("\(method, privacy: .public) \(routedURL.absoluteString, privacy: .public) auth=\(Self.authState, privacy: .public)")
 
         let data: Data
         let response: URLResponse
