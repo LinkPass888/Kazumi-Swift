@@ -1598,12 +1598,6 @@ struct PlayerScreen: View {
         ZStack {
             if !isSurfaceLocked {
                 VStack(spacing: 0) {
-                    // 全屏时钟独占标题上方原来那段顶部内衬：标题行位置不变。
-                    if isFullscreen {
-                        currentTimeLabel
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .frame(height: effectiveTopBarPadding, alignment: .center)
-                    }
                     topBar(controller)
                     Spacer(minLength: 0)
                     transportBar(controller, width: width)
@@ -2402,20 +2396,18 @@ struct PlayerScreen: View {
         }
         .padding(.leading, controlLeadingPadding)
         .padding(.trailing, controlTrailingPadding)
-        // 全屏时顶部内衬已由上方时钟行占用，标题行不再重复留白。
-        .padding(.top, isFullscreen ? 0 : effectiveTopBarPadding)
-    }
-
-    /// 全屏顶栏的当前时间：标题上方、播放器水平居中，按分钟刷新。
-    private var currentTimeLabel: some View {
-        TimelineView(.everyMinute) { context in
-            Text(KazumiTimeText.paddedClock(context.date))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .fixedSize()
+        .padding(.top, effectiveTopBarPadding)
+        .overlay(alignment: .top) {
+            if isFullscreen {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(context.date, format: .dateTime.hour().minute())
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.top, 6)
+                .allowsHitTesting(false)
+            }
         }
-        .accessibilityLabel(String(localized: "当前时间"))
     }
 
     /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
