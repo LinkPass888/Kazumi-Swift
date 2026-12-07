@@ -5662,8 +5662,8 @@ struct PlayerScreen: View {
 ///
 /// 抽成文件内自由函数是为了让 `surface.onFinish` 那个长期存活的开包
 /// 也能直接写进度，而不必把整个 View 捕进去。
-/// 距离结尾 5 秒以内视为已看完，进度归零保存，下次从头播（对应原版
-/// `nearEndWatchedThreshold`）。
+/// 保留真实观看进度写入历史（含结尾 5 秒内，保证历史页进度条与 `isFinished` 状态准确）；
+/// 下次起播时由恢复逻辑跳过最后 5 秒的续播定位，直接从头播。
 @MainActor
 private func persistWatchProgress(
     library: LibraryStore,
@@ -5677,10 +5677,7 @@ private func persistWatchProgress(
     // 没真播过就不进历史（LP 2026-10-25）：「剧集查询失败」那种一次都没起播的，
     // 位置停在 0、时长也拿不到，写进去就是一条 0 进度的空记录。
     guard position.isFinite, duration.isFinite, duration > 0, position >= 1 else { return }
-    var progress = position
-    if duration > 0, progress >= duration - 5 {
-        progress = 0
-    }
+    let progress = min(position, duration)
     // 离线从历史进来时播放源可能一直没重建出来：规则名按卡片上那条算，
     // 剧名退回已经存过的记录。用空串去写会新建一条空白历史，本次离线进度
     // 就回不到原来那张卡片上（#27）。

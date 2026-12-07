@@ -264,6 +264,7 @@ final class DanmakuOverlayView: UIView {
     private var lastNow: Double = 0
     /// PLL 平滑时钟。内核每 250ms 才送来一个播放时间采样；新采样只更新锚点，
     /// 输出时间用本机时钟推进并小幅收敛，避免每次采样到达时回跳 1~2px。
+    private var lastSample: Double = 0
     private var sampleTime: Double = 0
     private var sampleStamp: CFTimeInterval = 0
     private var smoothTime: Double = 0
@@ -348,9 +349,15 @@ final class DanmakuOverlayView: UIView {
         lastFilterSignature = newStyle.filterSignature
         let newRate = max(0.1, rate)
         if abs(newRate - playbackRate) > 0.0001 {
-            sampleFilled = false
+            if sampleFilled {
+                // 速率切换时以当前平滑时间为新锚点，避免退回 250ms 轮询的旧采样造成弹幕回跳抽搐。
+                let stamp = CACurrentMediaTime()
+                sampleTime = smoothTime
+                sampleStamp = stamp
+                lastFrameStamp = stamp
+            }
+            playbackRate = newRate
         }
-        playbackRate = newRate
         if !newStyle.enabled {
             clearLabels()
         }
@@ -438,6 +445,7 @@ final class DanmakuOverlayView: UIView {
         // 缓冲时内核仍可能报 isPlaying；必须单独看 isStalled，否则弹幕会继续走、
         // 数据恢复后再被绝对时间拽回去，看起来就是左右晃动。
         if !sampleFilled || !clock.isPlayingNow || clock.isStalledNow {
+            lastSample = sample
             sampleTime = sample
             sampleStamp = stamp
             smoothTime = sample
@@ -446,7 +454,8 @@ final class DanmakuOverlayView: UIView {
             return sample
         }
 
-        if abs(sample - sampleTime) > 0.0001 {
+        if abs(sample - lastSample) > 0.0001 {
+            lastSample = sample
             sampleTime = sample
             sampleStamp = stamp
         }
