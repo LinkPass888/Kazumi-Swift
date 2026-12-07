@@ -5,7 +5,7 @@
 //  恢复系统原生的侧滑返回手势（从左缘右滑 `interactivePopGestureRecognizer`，
 //  以及 iOS 26+ 内容区右滑 `interactiveContentPopGestureRecognizer`），并支持按需避开指定窗口区域（如播放器画面区）。
 //
-//  播放页使用了 `.toolbar(.hidden, for: .navigationBar)` 自绘顶栏：
+//  播放页的控制层收起时会隐藏导航栏（原生导航栏也走同一套显隐）：
 //  1. push 转场完成那一拍，UINavigationController 会因为导航栏隐藏而把两个交互返回手势的
 //     `isEnabled` 静默置回 `false`（且该内部标志位不触发 KVO）；
 //  2. 这里使用透明无拦截的 `UIView` 探针（`point(inside:with:)` 恒返回 `false`，绝不吞任何触摸），

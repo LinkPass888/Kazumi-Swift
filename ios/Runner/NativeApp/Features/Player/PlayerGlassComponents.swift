@@ -145,7 +145,11 @@ struct PlayerGlassShapeModifier<S: Shape>: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(true), in: shape)
+            // 播放器底下永远是画面：玻璃一律压一层深色 tint，白图标才立得住。
+            content.glassEffect(
+                .regular.tint(.black.opacity(0.35)).interactive(true),
+                in: shape
+            )
         } else {
             content.background {
                 GlassBackdrop()
