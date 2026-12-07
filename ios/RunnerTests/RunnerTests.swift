@@ -21,7 +21,7 @@ struct RunnerTests {
     func anime4kShadersBundled() {
         let host = Bundle.main
         let names = [
-            "Anime4K_Upscale_CNN_x2_M",
+            "Anime4K_Clamp_Highlights",
             "Anime4K_Restore_CNN_S_Compute",
             "Anime4K_Restore_CNN_M_Compute",
             "Anime4K_Restore_CNN_VL_Compute",

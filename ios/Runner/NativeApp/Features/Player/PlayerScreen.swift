@@ -2298,7 +2298,7 @@ struct PlayerScreen: View {
                     userAgent: controller.userAgent,
                     cookie: controller.playbackCookieHeader(for: text),
                     proxyURL: proxyURL,
-                    shaderPaths: settings.playbackSuperResolutionMode.shaderPaths(using: settings.superResolutionShader),
+                    shaderPaths: settings.playbackSuperResolutionMode.shaderPaths,
                     fillMode: aspectRatioMode.fillMode,
                     videoAspectOverride: aspectRatioMode.videoAspectOverride,
                     danmaku: controller.danmakuComments,

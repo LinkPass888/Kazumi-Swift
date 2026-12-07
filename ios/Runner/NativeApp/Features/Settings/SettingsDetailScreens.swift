@@ -77,12 +77,6 @@ struct PlayerSettingsScreen: View {
                             Text(mode.title).tag(mode)
                         }
                     }
-                    Picker("超分辨率着色器", selection: superResolutionShaderBinding) {
-                        ForEach(SuperResolutionShader.allCases) { shader in
-                            Text(shader.title).tag(shader)
-                        }
-                    }
-                    .disabled(settings.superResolutionMode == .off)
                     // main 的「低内存模式」三档（LP 5547）。开着就把解复用缓存从
                     // 1500 MiB 降到 2 MiB，省内存和流量，代价是慢速源更容易缓冲。
                     Picker("低内存模式", selection: lowMemoryModeBinding) {
@@ -360,13 +354,6 @@ struct PlayerSettingsScreen: View {
         Binding(
             get: { settings.superResolutionMode },
             set: { settings.superResolutionMode = $0 }
-        )
-    }
-
-    private var superResolutionShaderBinding: Binding<SuperResolutionShader> {
-        Binding(
-            get: { settings.superResolutionShader },
-            set: { settings.superResolutionShader = $0 }
         )
     }
 

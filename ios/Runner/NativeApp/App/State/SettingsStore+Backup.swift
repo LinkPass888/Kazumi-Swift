@@ -186,7 +186,6 @@ extension SettingsStore {
             (SettingsKey.autoSkipOpEd, .bool(autoSkipOpEd)),
             (SettingsKey.screenshotKeywordsEnabled, .bool(screenshotKeywordsEnabled)),
             (SettingsKey.anime4kMode, .int(superResolutionMode.rawValue)),
-            (SettingsKey.superResolutionShader, .int(superResolutionShader.rawValue)),
             (SettingsKey.playSpeed, .double(playSpeed)),
             (SettingsKey.playResume, .bool(playResume)),
             (SettingsKey.backgroundPlayback, .bool(backgroundPlayback)),
@@ -483,11 +482,6 @@ extension SettingsStore {
         if let raw = value(SettingsKey.anime4kMode)?.intValue,
            let mode = SuperResolutionMode(rawValue: raw) {
             superResolutionMode = mode
-            restored += 1
-        }
-        if let raw = value(SettingsKey.superResolutionShader)?.intValue,
-           let shader = SuperResolutionShader(rawValue: raw) {
-            superResolutionShader = shader
             restored += 1
         }
         if let number = value(SettingsKey.downloadParallelEpisodes)?.intValue {

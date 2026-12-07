@@ -42,8 +42,8 @@ enum KazumiThemeMode: String, CaseIterable, Codable, Identifiable, Sendable {
 /// 数值沿用原版 Anime4K 设置的存储值（1=关闭，2=效率，3=质量），
 /// 这样老用户的设置备份还能直接读回来。
 ///
-/// 效果就是给 mpv 挂 Anime4K v4.0.1 的官方 preset：效率档 = Fast 的 Mode A，
-/// 质量档 = HQ 的 Mode A，关闭就不挂任何着色器。
+/// 效果同步上游 Kazumi 的精简计算着色器管线：效率档 = Clamp + Restore M/S Compute，
+/// 质量档 = Clamp + Restore VL Compute，关闭就不挂任何着色器。
 enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
     case off = 1
     case efficiency = 2
@@ -59,77 +59,29 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 交给 mpv 的 GLSL 着色器文件路径（Anime4K v4.0.1，官方 preset）。
-    ///
-    /// 两档都取官方 Mode A：效率档用 Fast 那一套（小模型，省电），
-    /// 质量档用 HQ 那一套（VL 模型，线条修得更细、更吃 GPU）。
-    /// 顺序就是官方的顺序，不要打乱：Clamp 先压高光，Restore 修线条，
-    /// Upscale 放大，AutoDownscalePre 在放大后又把超过屏幕的部分缩回去。
+    /// 交给 mpv 的 GLSL 计算着色器文件路径（同步上游 Clamp + Restore_Compute 预设）。
     ///
     /// 文件在包里是 folder reference（`shaders/`），所以拼出来的路径是
     /// `shaders/Anime4K_*.glsl`；真机上找不到就返回空数组，等于不超分，
     /// 不至于让 mpv 因为路径错而报错。
     var shaderPaths: [String] {
-        shaderPaths(using: .fragment)
-    }
-
-    func shaderPaths(using shaderType: SuperResolutionShader) -> [String] {
         guard self != .off else { return [] }
-        let names: [String]
-        switch (self, shaderType) {
-        case (.off, _):
-            return []
-        case (.quality, .compute):
-            names = [
+        let names: [String] = self == .quality
+            ? [
                 "Anime4K_Clamp_Highlights",
                 "Anime4K_Restore_CNN_VL_Compute"
             ]
-        case (.efficiency, .compute):
-            names = [
+            : [
                 "Anime4K_Clamp_Highlights",
                 "Anime4K_Restore_CNN_M_Compute",
                 "Anime4K_Restore_CNN_S_Compute"
             ]
-        case (.quality, .fragment):
-            names = [
-                "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_VL",
-                "Anime4K_Upscale_CNN_x2_VL",
-                "Anime4K_AutoDownscalePre_x2",
-                "Anime4K_AutoDownscalePre_x4",
-                "Anime4K_Upscale_CNN_x2_M"
-            ]
-        case (.efficiency, .fragment):
-            names = [
-                "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_M",
-                "Anime4K_Upscale_CNN_x2_M",
-                "Anime4K_AutoDownscalePre_x2",
-                "Anime4K_AutoDownscalePre_x4",
-                "Anime4K_Upscale_CNN_x2_S"
-            ]
-        }
         return names.compactMap { name in
             Bundle.main.path(forResource: name, ofType: "glsl", inDirectory: "shaders")
                 ?? Bundle.main.path(forResource: name, ofType: "glsl")
         }
     }
 
-}
-
-/// 超分辨率着色器管线：标准（片段着色器）/ 计算（Compute Shader）。
-enum SuperResolutionShader: Int, CaseIterable, Identifiable, Sendable {
-    case fragment = 0
-    case compute = 1
-
-    var id: Int { rawValue }
-
-    var title: String {
-        switch self {
-        case .fragment: String(localized: "标准着色器")
-        case .compute: String(localized: "计算着色器")
-        }
-    }
 }
 
 /// 播放倍速档位：0.5 → 3.0 共九档，具体见 `all`。原版 `lib/utils/constants.dart` 的
@@ -177,7 +129,6 @@ enum SettingsKey {
     static let playerQuality = "playerQuality"
     static let hardwareDecoder = "hardwareDecoder"
     static let anime4kMode = "anime4kMode"
-    static let superResolutionShader = "superResolutionShader"
     static let autoPlayNext = "autoPlayNext"
     static let autoSkipOpEd = "autoSkipOpEd"
     static let playSpeed = "playSpeed"
@@ -391,11 +342,6 @@ final class SettingsStore {
     var playbackSuperResolutionMode: SuperResolutionMode {
         get { superResolutionOverride ?? superResolutionMode }
         set { superResolutionOverride = newValue }
-    }
-
-    /// 超分辨率着色器管线（片段 / 计算着色器，默认启用计算着色器）。
-    var superResolutionShader: SuperResolutionShader {
-        didSet { persist(superResolutionShader.rawValue, SettingsKey.superResolutionShader) }
     }
 
     /// 进入播放器时的初始画面比例。播放器里改只影响这一次，不写回这里。
@@ -948,9 +894,6 @@ final class SettingsStore {
         superResolutionMode = SuperResolutionMode(
             rawValue: Self.read(defaults, SettingsKey.anime4kMode, 1)
         ) ?? .off
-        superResolutionShader = SuperResolutionShader(
-            rawValue: Self.read(defaults, SettingsKey.superResolutionShader, SuperResolutionShader.compute.rawValue)
-        ) ?? .compute
         defaultAspectRatio = PlayerAspectRatioMode(
             rawValue: Self.read(defaults, SettingsKey.playerAspectRatio, "automatic")
         ) ?? .automatic
@@ -1132,7 +1075,6 @@ final class SettingsStore {
         longPressSpeed = 2.0
         playerControllerLayerDisappearTime = 4000
         superResolutionMode = .off
-        superResolutionShader = .compute
         defaultAspectRatio = .automatic
         screenshotKeywordsEnabled = true
     }
