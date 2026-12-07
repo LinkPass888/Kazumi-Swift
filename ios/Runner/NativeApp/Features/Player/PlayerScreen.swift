@@ -5775,6 +5775,8 @@ private struct PlayerScrubberView: View {
             let total = max(surface.duration, 0.001)
             let current = min(max(isScrubbing ? scrubValue : (externalSeekTarget ?? surface.currentTime), 0), total)
             let progress = total > 0 ? min(max(current / total, 0), 1) : 0
+            let buffered = min(max(surface.bufferedTime, 0), total)
+            let bufferedProgress = total > 0 ? min(max(buffered / total, 0), 1) : 0
             let markerRanges = [skipSegments.opening, skipSegments.ending].compactMap { $0 }
 
             GeometryReader { proxy in
@@ -5786,6 +5788,11 @@ private struct PlayerScrubberView: View {
                         Rectangle()
                             .fill(.white.opacity(0.3))
                             .frame(height: 4)
+
+                        // 缓存段：比轨道亮、比已播段暗，夹在两者之间；AniSkip 标记仍画在它上面。
+                        Rectangle()
+                            .fill(.white.opacity(0.55))
+                            .frame(width: width * bufferedProgress, height: 4)
 
                         // AniSkip 区间放在主进度条下方：未播到的区间可预判位置，已播过的部分由纯白主进度条完整覆盖，避免截断或遮挡。
                         if surface.duration > 0, !markerRanges.isEmpty {
