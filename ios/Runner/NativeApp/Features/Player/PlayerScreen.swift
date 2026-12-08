@@ -185,10 +185,6 @@ struct PlayerScreen: View {
     @State private var isFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
-    /// 进全屏前界面是不是横的：退出时照原样还回去。
-    /// 手机本来就横着拿时别硬转竖屏——转了也会被设备方向拽回来，
-    /// 看起来就是「先竖一下再转回横」的抖动。
-    @State private var wasLandscapeBeforeFullscreen = false
     /// 亮度 / 音量的横条浮层：左半边调亮度、右半边调音量，都自己画。
     @State private var gestureHUD: GestureHUDValue?
     /// 音量键的监听：它只当触发，画的是手势那条浮层（LP 2026-11-06）。
@@ -805,11 +801,11 @@ struct PlayerScreen: View {
             endTemporarySpeed()
             // 横屏直接离开时先明确请求竖屏；只放开方向集合不会触发旋转，
             // 开着系统竖屏锁时其它页面会继续停在横屏。
-            // 但进全屏前就是横的（手机横着拿）时不用转：放开方向保持横屏即可。
-            let wasFullscreen = isFullscreen
+            // 但手机本来就横着拿时不用转：放开方向保持横屏即可，
+            // 转了也会被设备方向拽回来（先竖后横的抖动）。
             isFullscreen = false
             sawLandscape = false
-            if !usesInlineFullscreen, wasFullscreen, !wasLandscapeBeforeFullscreen {
+            if !usesInlineFullscreen, isWindowLandscape, needsPortraitOnExit {
                 requestOrientation(.portrait, releaseAfterSuccess: true)
             } else {
                 releaseOrientation()
@@ -1907,8 +1903,6 @@ struct PlayerScreen: View {
     /// 现在改成：发请求，然后每 100 毫秒看一眼，最多等 3 秒；中途还没转就再请求一次
     /// （有些机型第二次请求才认）；3 秒还没转，才算系统真的拒绝，退回竖屏。
     private func enterLandscape() {
-        // 记下进全屏前的界面方向：退出时按它决定要不要转回竖屏。
-        wasLandscapeBeforeFullscreen = isWindowLandscape
         // 只发一次请求，重试和收尾都在 requestOrientation 那一条链里
         // （原来这里自己又数 30 次、第 10 次再发一遍，是最早那批并发来源之一）。
         requestOrientation(.landscapeRight)
@@ -1922,6 +1916,23 @@ struct PlayerScreen: View {
         guard let scene else { return false }
         // `UIWindowScene.interfaceOrientation` 在 iOS 26 弃用，改看有效几何里的那一个。
         return scene.effectiveGeometry.interfaceOrientation.isLandscape
+    }
+
+    /// 退出全屏 / 离开播放页时，要不要把界面显式转回竖屏。
+    ///
+    /// 手机本来就横着拿（或平放着看不出方向）时不要：强制转竖之后系统会跟着
+    /// 设备方向再转回横屏，看起来就是「先竖一下再转回横」的抖动。
+    /// 只有设备明确竖着时，全屏锁出来的横屏才需要显式转回去
+    /// （只放开方向集合不会触发旋转，其它页面会停在横屏）。
+    ///
+    /// 不看「进全屏前的界面方向」：全屏期间用户可能转动机身、开关方向锁定，
+    /// 进全屏那一刻的快照到退出时已经不成立了。设备方向不受方向锁定影响，
+    /// 锁定时它照样报物理方向（锁定只禁自动旋转，不拦 `requestGeometryUpdate`）。
+    private var needsPortraitOnExit: Bool {
+        switch UIDevice.current.orientation {
+        case .portrait, .portraitUpsideDown: return true
+        default: return false
+        }
     }
 
     /// 本场景的窗口。手势坐标是 `.global`（窗口坐标），安全区和尺寸都按它算：
@@ -1952,12 +1963,11 @@ struct PlayerScreen: View {
         isFullscreen = false
         sawLandscape = false
         if !usesInlineFullscreen {
-            if wasLandscapeBeforeFullscreen {
-                // 进全屏前就是横的（手机横着拿）：放开方向保持横屏即可，
-                // 别再请求竖屏——转了也会被设备方向拽回来（先竖后横的抖动）。
-                releaseOrientation()
-            } else {
+            if needsPortraitOnExit {
                 requestOrientation(.portrait, releaseAfterSuccess: true)
+            } else {
+                // 手机横着拿（或平放）：放开方向保持横屏即可，别再请求竖屏。
+                releaseOrientation()
             }
         }
         showControls()
