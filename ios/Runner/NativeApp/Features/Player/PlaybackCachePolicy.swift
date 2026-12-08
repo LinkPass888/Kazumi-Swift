@@ -1,21 +1,22 @@
 //  Kazumi
 //
-//  解复用缓存大小（对齐 main 的 `lib/services/player/playback_cache_policy.dart`）。
+//  解复用缓存大小（档位规则沿用原版 Flutter 的 `lib/services/player/playback_cache_policy.dart`，
+//  数值不同：iOS 受 Jetsam 内存上限约束，比原版 Flutter 的 1500 MiB / 2 MiB 小）。
 //
-//  main 的规则：常规 1500 MiB，进低内存模式就降到 2 MiB。低内存模式三档
-//  （自动 / 始终开启 / 始终关闭），「自动」只在按流量计费的网络下开、Wi-Fi 下关，
-//  本地文件永远不算（LP 5547：照 main 搬）。
+//  前向与后向拆开给：常规档前向 192 MiB、后向 64 MiB，进低内存模式降到前向 16 MiB、
+//  后向 4 MiB。低内存模式三档（自动 / 始终开启 / 始终关闭），「自动」只在按流量计费
+//  的网络下开、Wi-Fi 下关，本地文件永远不算（LP 5547：照原版 Flutter 搬）。
 //
-//  之前我们一个缓存参数都没设，跑的是内核默认值，比这个小数倍。慢速源上缓存
+//  之前我们一个缓存参数都没设，跑的是内核默认值。慢速源上缓存
 //  很快被抽空，表现就是「一会儿停一下」（LP 5536 日志里「暂停=否 空闲=是」）。
 //
 
 import Foundation
 import Network
 
-/// 低内存模式（main 的 `LowMemoryMode`）。
+/// 低内存模式（原版 Flutter 的 `LowMemoryMode`）。
 ///
-/// 存的是字符串而不是布尔：main 那边老的 `lowMemoryMode` 是 Bool，后来改成三档，
+/// 存的是字符串而不是布尔：原版 Flutter 那边老的 `lowMemoryMode` 是 Bool，后来改成三档，
 /// 用 `lowMemoryPolicy` 存字符串；这里直接沿用同一个键与同一套取值，
 /// 老用户的设置能被认出来。
 enum LowMemoryMode: String, CaseIterable, Identifiable {
@@ -41,7 +42,7 @@ enum LowMemoryMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 设置页那一行右侧的状态话术（main 的 `statusDescription`）。
+    /// 设置页那一行右侧的状态话术（原版 Flutter 的 `statusDescription`）。
     func status(isMetered: Bool) -> String {
         switch self {
         case .auto:
@@ -53,7 +54,7 @@ enum LowMemoryMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 这一档在当前网络下到底开不开（main 的 `isEnabled`）。
+    /// 这一档在当前网络下到底开不开（原版 Flutter 的 `isEnabled`）。
     func isEnabled(isMetered: Bool, isLocalPlayback: Bool) -> Bool {
         switch self {
         case .auto: isMetered && !isLocalPlayback
@@ -93,16 +94,27 @@ final class MeteredNetworkMonitor {
 }
 
 /// 按当前档位与网络算出解复用缓存该给多少字节。
+///
+/// iOS 受 Jetsam 内存上限约束，前向与后向缓存拆开配置：
+/// 常规档前向 192 MiB + 后向 64 MiB（合计 256 MiB），低内存档前向 16 MiB + 后向 4 MiB（合计 20 MiB）。
 enum PlaybackCachePolicy {
-    /// main 的 `_defaultBufferSize`。
-    static let fullBytes = 1500 * 1024 * 1024
-    /// main 的 `_lowMemoryBufferSize`。
-    static let lowMemoryBytes = 2 * 1024 * 1024
+    /// 常规前向缓存上限（192 MiB）。
+    static let fullBytes = 192 * 1024 * 1024
+    /// 常规后向缓存上限（64 MiB）。
+    static let fullBackBytes = 64 * 1024 * 1024
+    /// 低内存模式前向缓存上限（16 MiB）。
+    static let lowMemoryBytes = 16 * 1024 * 1024
+    /// 低内存模式后向缓存上限（4 MiB）。
+    static let lowMemoryBackBytes = 4 * 1024 * 1024
 
-    /// 本地文件不受流量限制，低内存模式对它们没意义（与 main 的 `isLocalPlayback` 一致）。
+    /// 本地文件不受流量限制，低内存模式对它们没意义（与原版 Flutter 的 `isLocalPlayback` 一致）。
     static func bytes(mode: LowMemoryMode, isMetered: Bool, isLocalPlayback: Bool) -> Int {
         mode.isEnabled(isMetered: isMetered, isLocalPlayback: isLocalPlayback)
             ? lowMemoryBytes
             : fullBytes
+    }
+
+    static func backBytes(forForwardBytes forwardBytes: Int) -> Int {
+        forwardBytes <= lowMemoryBytes ? lowMemoryBackBytes : fullBackBytes
     }
 }

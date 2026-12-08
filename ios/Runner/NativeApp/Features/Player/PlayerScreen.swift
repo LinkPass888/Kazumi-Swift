@@ -801,9 +801,11 @@ struct PlayerScreen: View {
             endTemporarySpeed()
             // 横屏直接离开时先明确请求竖屏；只放开方向集合不会触发旋转，
             // 开着系统竖屏锁时其它页面会继续停在横屏。
+            // 但手机本来就横着拿时不用转：放开方向保持横屏即可，
+            // 转了也会被设备方向拽回来（先竖后横的抖动）。
             isFullscreen = false
             sawLandscape = false
-            if !usesInlineFullscreen, isWindowLandscape {
+            if !usesInlineFullscreen, isWindowLandscape, needsPortraitOnExit {
                 requestOrientation(.portrait, releaseAfterSuccess: true)
             } else {
                 releaseOrientation()
@@ -960,9 +962,8 @@ struct PlayerScreen: View {
         // 回调等于永远是空的（2026-10-30 模拟器上就是这么一次都没释放）。
         surface.onPlaybackStarted = { [weak created] in
             created?.releaseSourceWebView()
-            // mpv 的 `ao_audiounit` 在音频流初始化那一刻会把会话重设一遍
-            // （真机日志里 `模式=AVAudioSessionModeMoviePlayback` 就是它盖的，LP 4993）。
-            // 所以起播一稳定就立刻掰回 `.default`，不等 2 秒那一次轮询。
+            // mpv 的 `ao_audiounit` 在音频流初始化那一刻可能会重设会话，
+            // 起播稳定后立即校准一次（确认 `.playback` / `.moviePlayback` 与多声道设置）。
             PlayerAudioSession.shared.reapplyIfNeeded()
             updateIdleTimer()
             if let ep = created?.currentEpisode, surface.duration > 0 {
@@ -1917,6 +1918,23 @@ struct PlayerScreen: View {
         return scene.effectiveGeometry.interfaceOrientation.isLandscape
     }
 
+    /// 退出全屏 / 离开播放页时，要不要把界面显式转回竖屏。
+    ///
+    /// 手机本来就横着拿（或平放着看不出方向）时不要：强制转竖之后系统会跟着
+    /// 设备方向再转回横屏，看起来就是「先竖一下再转回横」的抖动。
+    /// 只有设备明确竖着时，全屏锁出来的横屏才需要显式转回去
+    /// （只放开方向集合不会触发旋转，其它页面会停在横屏）。
+    ///
+    /// 不看「进全屏前的界面方向」：全屏期间用户可能转动机身、开关方向锁定，
+    /// 进全屏那一刻的快照到退出时已经不成立了。设备方向不受方向锁定影响，
+    /// 锁定时它照样报物理方向（锁定只禁自动旋转，不拦 `requestGeometryUpdate`）。
+    private var needsPortraitOnExit: Bool {
+        switch UIDevice.current.orientation {
+        case .portrait, .portraitUpsideDown: return true
+        default: return false
+        }
+    }
+
     /// 本场景的窗口。手势坐标是 `.global`（窗口坐标），安全区和尺寸都按它算：
     /// iOS 26 起 `UIScreen.main` 弃用，而分屏 / 镜像 / 外接屏里窗口比主屏小。
     private var hostWindow: UIWindow? {
@@ -1944,7 +1962,14 @@ struct PlayerScreen: View {
         guard isFullscreen else { return }
         isFullscreen = false
         sawLandscape = false
-        if !usesInlineFullscreen { requestOrientation(.portrait, releaseAfterSuccess: true) }
+        if !usesInlineFullscreen {
+            if needsPortraitOnExit {
+                requestOrientation(.portrait, releaseAfterSuccess: true)
+            } else {
+                // 手机横着拿（或平放）：放开方向保持横屏即可，别再请求竖屏。
+                releaseOrientation()
+            }
+        }
         showControls()
     }
 
@@ -5662,8 +5687,8 @@ struct PlayerScreen: View {
 ///
 /// 抽成文件内自由函数是为了让 `surface.onFinish` 那个长期存活的开包
 /// 也能直接写进度，而不必把整个 View 捕进去。
-/// 距离结尾 5 秒以内视为已看完，进度归零保存，下次从头播（对应原版
-/// `nearEndWatchedThreshold`）。
+/// 保留真实观看进度写入历史（含结尾 5 秒内，保证历史页进度条与 `isFinished` 状态准确）；
+/// 下次起播时由恢复逻辑跳过最后 5 秒的续播定位，直接从头播。
 @MainActor
 private func persistWatchProgress(
     library: LibraryStore,
@@ -5677,10 +5702,7 @@ private func persistWatchProgress(
     // 没真播过就不进历史（LP 2026-10-25）：「剧集查询失败」那种一次都没起播的，
     // 位置停在 0、时长也拿不到，写进去就是一条 0 进度的空记录。
     guard position.isFinite, duration.isFinite, duration > 0, position >= 1 else { return }
-    var progress = position
-    if duration > 0, progress >= duration - 5 {
-        progress = 0
-    }
+    let progress = min(position, duration)
     // 离线从历史进来时播放源可能一直没重建出来：规则名按卡片上那条算，
     // 剧名退回已经存过的记录。用空串去写会新建一条空白历史，本次离线进度
     // 就回不到原来那张卡片上（#27）。

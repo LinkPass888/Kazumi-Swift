@@ -42,8 +42,8 @@ enum KazumiThemeMode: String, CaseIterable, Codable, Identifiable, Sendable {
 /// 数值沿用原版 Anime4K 设置的存储值（1=关闭，2=效率，3=质量），
 /// 这样老用户的设置备份还能直接读回来。
 ///
-/// 效果就是给 mpv 挂 Anime4K v4.0.1 的官方 preset：效率档 = Fast 的 Mode A，
-/// 质量档 = HQ 的 Mode A，关闭就不挂任何着色器。
+/// 效果同步上游 Kazumi 的精简计算着色器管线：效率档 = Clamp + Restore M/S Compute，
+/// 质量档 = Clamp + Restore VL Compute，关闭就不挂任何着色器。
 enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
     case off = 1
     case efficiency = 2
@@ -59,12 +59,7 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 交给 mpv 的 GLSL 着色器文件路径（Anime4K v4.0.1，官方 preset）。
-    ///
-    /// 两档都取官方 Mode A：效率档用 Fast 那一套（小模型，省电），
-    /// 质量档用 HQ 那一套（VL 模型，线条修得更细、更吃 GPU）。
-    /// 顺序就是官方的顺序，不要打乱：Clamp 先压高光，Restore 修线条，
-    /// Upscale 放大，AutoDownscalePre 在放大后又把超过屏幕的部分缩回去。
+    /// 交给 mpv 的 GLSL 计算着色器文件路径（同步上游 Clamp + Restore_Compute 预设）。
     ///
     /// 文件在包里是 folder reference（`shaders/`），所以拼出来的路径是
     /// `shaders/Anime4K_*.glsl`；真机上找不到就返回空数组，等于不超分，
@@ -74,19 +69,12 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
         let names: [String] = self == .quality
             ? [
                 "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_VL",
-                "Anime4K_Upscale_CNN_x2_VL",
-                "Anime4K_AutoDownscalePre_x2",
-                "Anime4K_AutoDownscalePre_x4",
-                "Anime4K_Upscale_CNN_x2_M"
+                "Anime4K_Restore_CNN_VL_Compute"
             ]
             : [
                 "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_M",
-                "Anime4K_Upscale_CNN_x2_M",
-                "Anime4K_AutoDownscalePre_x2",
-                "Anime4K_AutoDownscalePre_x4",
-                "Anime4K_Upscale_CNN_x2_S"
+                "Anime4K_Restore_CNN_M_Compute",
+                "Anime4K_Restore_CNN_S_Compute"
             ]
         return names.compactMap { name in
             Bundle.main.path(forResource: name, ofType: "glsl", inDirectory: "shaders")
@@ -175,7 +163,7 @@ enum SettingsKey {
     static let brightnessVolumeGesture = "brightnessVolumeGesture"
     /// 隐身模式（不保留观看记录），沿用原版 `SettingsKeys.privateMode` 的键名，默认关闭。
     static let privateMode = "privateMode"
-    /// 低内存模式三档（跟随网络 / 始终开启 / 始终关闭），沿用 main 的 `lowMemoryPolicy`。
+    /// 低内存模式三档（跟随网络 / 始终开启 / 始终关闭），沿用原版 Flutter 的 `lowMemoryPolicy`。
     static let lowMemoryPolicy = "lowMemoryPolicy"
     /// 硬件解码开关，与解码模式独立保存。
     static let hardwareDecodeEnabled = "hardwareDecodeEnabled"
@@ -563,7 +551,8 @@ final class SettingsStore {
         didSet { persist(hardwareDecodeMode.rawValue, SettingsKey.hardwareDecodeMode) }
     }
 
-    /// 低内存模式：决定解复用缓存是 1500 MiB 还是 2 MiB（对齐 main，LP 5547）。
+    /// 低内存模式：决定解复用缓存前向是 192 MiB 还是 16 MiB（档位沿用原版 Flutter，LP 5547；
+    /// 数值按 iOS 的 Jetsam 上限调小）。
     ///
     /// 「跟随网络」是默认档，只在按流量计费的网络下开；本地文件永远不降。
     var lowMemoryMode: LowMemoryMode {

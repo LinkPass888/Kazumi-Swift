@@ -64,14 +64,11 @@ final class PlayerAudioSession {
 
     /// 把会话配成「播放中」并激活，不加 mixWithOthers。
     ///
-    /// 两处细节都是为了控制中心那张卡：
+    /// 两处细节：
     /// * 不加 `mixWithOthers`——混音的会话不会被 iOS 当成「正在播放」；
-    /// * **不带视频身份**（LP 4990）：这里以前是 `mode: .moviePlayback` +
-    ///   `policy: .longFormVideo`，等于告诉系统「本 App 放的是长视频」。卡片那边
-    ///   `MPNowPlayingInfoPropertyMediaType` 早就报的是 `.audio`，只剩这一处还带
-    ///   视频味道——而 LP 4720 那次的现象正是「报成视频，点一下只展开、不跳 App」。
-    ///   真机日志里的 `模式=AVAudioSessionModeMoviePlayback` 就是它，换掉以后
-    ///   那行应该变成 `AVAudioSessionModeDefault`。
+    /// * 使用 `mode: .moviePlayback` 并声明支持多声道（`setSupportsMultichannelContent(true)`）：
+    ///   配合 mpv `audio-channels=auto-safe`，让 5.1/7.1 片源在控制中心正常启用多声道空间音频。
+    ///   （之前 LP 4990 曾改用 `.default` 排查锁屏卡片跳转，实测不跳转系侧载签名问题所致，已切回 `.moviePlayback`。）
     /// mpv 的音频输出会在开始出声时自己重设一次类别（会盖掉这里的设置），
     /// 所以起播后要再调一次 `reapplyIfNeeded()`。
     ///
@@ -85,9 +82,11 @@ final class PlayerAudioSession {
         do {
             try session.setCategory(
                 .playback,
-                mode: .default,
+                mode: .moviePlayback,
                 options: []
             )
+            // 告知系统本会话支持多声道输出（避免非多声道路由下抛错影响激活）。
+            try? session.setSupportsMultichannelContent(true)
             try session.setActive(true)
             // 只在旧路径接收远程事件；现代路径由 MediaSession 提供控制。
             Self.declareRemoteControlEventsIfNeeded()
@@ -120,13 +119,8 @@ final class PlayerAudioSession {
         )
     }
 
-    /// 起播后再配一次：mpv 的 audiounit 输出初始化时会把会话重设一遍——
-    /// 它自己设 `mode = .moviePlayback`（真机日志里 `模式=AVAudioSessionModeMoviePlayback`
-    /// 一直在，就是它盖的，LP 4993）。
-    ///
-    /// 只查不写是错的：会话在出声时改类别可能被系统拒绝，那就得退一次再上。
-    /// 所以这里先就地改，读回还是不对就把会话退掉重配一次，并把结果写进日志——
-    /// 成没成都要留证据。
+    /// 起播后再配一次：mpv 的 audiounit 输出初始化时会重设一次会话，
+    /// 若类别、模式或混音选项偏离预期，就地纠正并在必要时退回重配。
     func reapplyIfNeeded() {
         let session = AVAudioSession.sharedInstance()
         guard isOverridden(session) else { return }
@@ -138,19 +132,14 @@ final class PlayerAudioSession {
             applyPlaybackCategory()
         }
         let after = describe(session)
-        logSessionChange("音频会话被重设（含 mode 纠正）：\(before) → \(after)", state: after)
+        logSessionChange("音频会话被重设（含 mode 校准）：\(before) → \(after)", state: after)
     }
 
     /// 会话被 mpv 盖掉了吗。
-    ///
-    /// **`mode` 必须算进来**（LP 4993）：原来这里只看类别和混音，于是 mpv 把
-    /// `mode` 改成 `.moviePlayback`、类别又刚好是 `.playback`、也没混音时，
-    /// 这里直接 return，我们那个 `.default` 永远没机会写回去——真机日志里
-    /// 那行 `模式=AVAudioSessionModeMoviePlayback` 就是这么留下来的。
     private func isOverridden(_ session: AVAudioSession) -> Bool {
         session.categoryOptions.contains(.mixWithOthers)
             || session.category != .playback
-            || session.mode != .default
+            || session.mode != .moviePlayback
     }
 
     private func describe(_ session: AVAudioSession) -> String {

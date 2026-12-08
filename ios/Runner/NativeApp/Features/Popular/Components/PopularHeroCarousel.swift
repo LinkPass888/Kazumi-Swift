@@ -39,7 +39,9 @@ enum PopularHeroCarousel {
     static let wideNeighborGap: CGFloat = 2
     private static let narrowCardFraction: CGFloat = 0.60
     private static let wideCardFraction: CGFloat = 0.72
-    private static let placeholderAspect: CGFloat = 2.0 / 3.0
+    /// 封面解码完之前的占位宽高比。取 Bangumi 海报最常见的 3:4，
+    /// 与真实比例的偏差最小，等真实尺寸到位时卡片几乎不动。
+    private static let placeholderAspect: CGFloat = 3.0 / 4.0
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
     /// 横屏排版由外层真实布局决定；未指定时才按视口宽度回退，避免拿窄列宽度误判。
@@ -59,6 +61,19 @@ enum PopularHeroCarousel {
         viewport >= wideViewportThreshold
     }
 
+    /// 只要还有一张封面没解码完，整组就退回占位比例。
+    ///
+    /// 卡片宽度取的是所有封面里最窄那张的宽高比（`aspects.min()`），而封面是逐张
+    /// 异步解码的：每完成一张就重算一次，卡片宽高和 Hero 槽高会连着跳好几次。
+    /// 整组等齐再一次性采用真实比例，跳变只发生一次，且与最后一张图出现同时。
+    static func resolvedImageSizes(_ imageSizes: [CGSize?]) -> [CGSize?] {
+        let allReady = imageSizes.allSatisfy { size in
+            guard let size else { return false }
+            return size.width > 0 && size.height > 0
+        }
+        return allReady ? imageSizes : Array(repeating: nil, count: imageSizes.count)
+    }
+
     static func spacing(in viewport: CGFloat, mode: LayoutMode = .automatic, reduceMotion: Bool = false) -> CGFloat {
         guard mode.isWide(viewport: viewport) else { return itemSpacing }
         if viewport < wideViewportThreshold {
@@ -70,7 +85,7 @@ enum PopularHeroCarousel {
     static func cardWidth(in viewport: CGFloat, imageSizes: [CGSize?], availableHeight: CGFloat,
                           mode: LayoutMode = .automatic, reduceMotion: Bool = false) -> CGFloat {
         let h = heightLimit(availableHeight)
-        let aspects = imageSizes.map { size -> CGFloat in
+        let aspects = resolvedImageSizes(imageSizes).map { size -> CGFloat in
             guard let size, size.width > 0, size.height > 0 else { return placeholderAspect }
             return size.width / size.height
         }
@@ -187,26 +202,34 @@ enum PopularHeroCarousel {
         let mode: LayoutMode
         var reduceMotion = false
 
+        /// 与卡片宽度同一个口径：封面没全部就绪时按占位比例，
+        /// 免得 Hero 槽高跟着逐张加载反复变化。
+        private var resolvedSizes: [CGSize?] {
+            PopularHeroCarousel.resolvedImageSizes(imageSizes)
+        }
+
         private func resolvedCardWidth(in slot: CGFloat) -> CGFloat {
             cardWidth(in: viewport, imageSizes: imageSizes, availableHeight: slot, mode: mode, reduceMotion: reduceMotion)
         }
 
         func drawnHeight(at index: Int, in slot: CGFloat) -> CGFloat {
-            guard imageSizes.indices.contains(index) else { return 0 }
-            if imageSizes.count == 1 {
-                return fittedSize(imageSize: imageSizes[index], in: CGSize(width: viewport, height: slot)).height
+            let sizes = resolvedSizes
+            guard sizes.indices.contains(index) else { return 0 }
+            if sizes.count == 1 {
+                return fittedSize(imageSize: sizes[index], in: CGSize(width: viewport, height: slot)).height
             }
             let width = resolvedCardWidth(in: slot)
-            return artworkHeight(imageSize: imageSizes[index], width: width, availableHeight: slot)
+            return artworkHeight(imageSize: sizes[index], width: width, availableHeight: slot)
         }
 
         func tightSlotHeight(_ slot: CGFloat) -> CGFloat {
-            guard !imageSizes.isEmpty else { return slot }
-            if imageSizes.count == 1 {
+            let sizes = resolvedSizes
+            guard !sizes.isEmpty else { return slot }
+            if sizes.count == 1 {
                 return min(slot, drawnHeight(at: 0, in: slot) + min(12, slot * 0.2))
             }
             let width = resolvedCardWidth(in: slot)
-            let tallest = imageSizes.map { artworkHeight(imageSize: $0, width: width, availableHeight: slot) }.max() ?? 0
+            let tallest = sizes.map { artworkHeight(imageSize: $0, width: width, availableHeight: slot) }.max() ?? 0
             return min(slot, tallest + min(12, slot * 0.2))
         }
     }

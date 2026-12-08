@@ -204,8 +204,9 @@ final class MPVEngine {
         cacheBytes = bytes
         guard let mpv = handle else { return }
         let value = String(bytes)
+        let backValue = String(PlaybackCachePolicy.backBytes(forForwardBytes: bytes))
         mpv_set_property_string(mpv, "demuxer-max-bytes", value)
-        mpv_set_property_string(mpv, "demuxer-max-back-bytes", value)
+        mpv_set_property_string(mpv, "demuxer-max-back-bytes", backValue)
         mpv_set_property_string(mpv, "demuxer-readahead-secs", readAheadSeconds(for: bytes))
         mpv_set_property_string(mpv, "cache-secs", cacheSeconds())
     }
@@ -326,6 +327,8 @@ final class MPVEngine {
         // 而它默认加的是 `mixWithOthers`——混音的会话不会被 iOS 当成「正在播放」，
         // 控制中心 / 锁屏那张卡就永远不出来。开了这个，它不再加 mixWithOthers。
         setOption("audio-exclusive", "yes")
+        // 保留片源多声道布局（如 5.1/7.1），由系统 AudioUnit / 空间音频决定输出或下混。
+        setOption("audio-channels", "auto-safe")
         setOption("scale", "spline36")
         setOption("cscale", "spline36")
         setOption("dscale", "mitchell")
@@ -335,12 +338,13 @@ final class MPVEngine {
         // 截图走 mpv 的软件取帧路径（LP 5002）：直接拿解码后的整帧，
         // 尺寸是片源分辨率，也不受 gpu-next 窗口输出和 fit/crop/stretch 影响。
         setOption("screenshot-sw", "yes")
-        // 解复用缓存对齐 main（`playback_cache_policy.dart`）：常规 1500 MiB，
-        // 低内存模式降到 2 MiB（LP 5547）。取多少由 `PlaybackCachePolicy` 按档位和
-        // 当前网络算，之后设置或网络变了走 `applyCacheSize()` 立刻改。
+        // 解复用缓存的档位规则沿用原版 Flutter（`playback_cache_policy.dart`），数值按 iOS 的
+        // Jetsam 上限收小：常规前向 192 MiB + 后向 64 MiB，低内存模式降到 16 MiB + 4 MiB
+        // （LP 5547）。取多少由 `PlaybackCachePolicy` 按档位和当前网络算，之后设置或
+        // 网络变了走 `applyCacheSize()` 立刻改。
         setOption("demuxer-max-bytes", String(cacheBytes))
-        setOption("demuxer-max-back-bytes", String(cacheBytes))
-        // main 的网络预取窗口。1500 MiB 只限制内存上限，时间窗口仍要足够长；
+        setOption("demuxer-max-back-bytes", String(PlaybackCachePolicy.backBytes(forForwardBytes: cacheBytes)))
+        // 原版 Flutter 的网络预取窗口。前向缓存上限只限制内存，时间窗口仍要足够长；
         // 3x 播放时默认窗口会很快耗尽，表现成频繁 core-idle。
         setOption("cache-secs", cacheSeconds())
         setOption("demuxer-readahead-secs", readAheadSeconds(for: cacheBytes))

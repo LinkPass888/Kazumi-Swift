@@ -424,6 +424,9 @@ final class PlayerController {
 
     func selectEpisode(_ number: Int) async {
         currentEpisode = max(1, number)
+        // 用户已主动选集，清除历史续播标记，避免章节抓回后被 applyStartPoint 改回原集数。
+        resumeFromHistory = false
+        resumeRoad = nil
         phase = .idle
         playbackURL = nil
         resetDanmaku()

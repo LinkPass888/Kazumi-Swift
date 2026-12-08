@@ -36,6 +36,10 @@ final class KazumiAppDelegate: UIResponder, UIApplicationDelegate {
         // （日志里的 `terminated (exit 141)` 就是 128 + 13）。流媒体解析、换集、
         // 取消加载时连接被对端关掉是常事，不该因此把 App 杀掉。
         signal(SIGPIPE, SIG_IGN)
+        // 开始生成设备方向通知：退出全屏时要靠 `UIDevice.current.orientation` 判断
+        // 手机是不是本来就横着（不能只看进全屏前的界面方向——全屏期间用户可能
+        // 转动机身或开关方向锁定）。不开这个，读到的方向一直是 `.unknown`。
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         UITabBar.appearance().isHidden = false
         UITableView.appearance().backgroundColor = .clear
         // 远程控制事件声明保留在场景窗口创建之后。

@@ -28,32 +28,22 @@ final class DanmakuOverlayView: UIView {
         var lastSnappedX: CGFloat = .nan
         /// 描边宽度（pt）。0 表示不描边。
         var outlineWidth: CGFloat = 0
+        /// spawn 阶段预排好的 CTLine（已改用 `kCTForegroundColorFromContextAttributeName`）。
+        /// 非描边弹幕为 nil，drawText 退回 UILabel 默认绘制。
+        var cachedLine: CTLine?
+        /// 填充那一遍用的颜色；描边那一遍固定黑色。
+        var fillColor: UIColor = .white
 
         override func drawText(in rect: CGRect) {
             guard outlineWidth > 0,
-                  let attributedText,
+                  let line = cachedLine,
                   let context = UIGraphicsGetCurrentContext() else {
                 super.drawText(in: rect)
                 return
             }
 
-            // 只生成一条 CTLine，让描边与填充复用完全相同的字形和位置。
-            // 必须先移除 run 自带的 `.foregroundColor`，否则它会覆盖 CGContext
-            // 的黑色 stroke；实际颜色改由 context 在两次绘制前分别提供。
-            let fillColor = attributedText.attribute(
-                .foregroundColor,
-                at: 0,
-                effectiveRange: nil
-            ) as? UIColor ?? .white
-            let drawString = NSMutableAttributedString(attributedString: attributedText)
-            let fullRange = NSRange(location: 0, length: drawString.length)
-            drawString.removeAttribute(.foregroundColor, range: fullRange)
-            drawString.addAttribute(
-                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String),
-                value: true,
-                range: fullRange
-            )
-            let line = CTLineCreateWithAttributedString(drawString as CFAttributedString)
+            // CTLine 已在 spawn 阶段排好（描边与填充复用同一份字形和位置），
+            // 这里只量一次尺寸、画两遍，不再拷贝整段属性字符串。
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
             var leading: CGFloat = 0
@@ -264,6 +254,7 @@ final class DanmakuOverlayView: UIView {
     private var lastNow: Double = 0
     /// PLL 平滑时钟。内核每 250ms 才送来一个播放时间采样；新采样只更新锚点，
     /// 输出时间用本机时钟推进并小幅收敛，避免每次采样到达时回跳 1~2px。
+    private var lastSample: Double = 0
     private var sampleTime: Double = 0
     private var sampleStamp: CFTimeInterval = 0
     private var smoothTime: Double = 0
@@ -348,9 +339,15 @@ final class DanmakuOverlayView: UIView {
         lastFilterSignature = newStyle.filterSignature
         let newRate = max(0.1, rate)
         if abs(newRate - playbackRate) > 0.0001 {
-            sampleFilled = false
+            if sampleFilled {
+                // 速率切换时以当前平滑时间为新锚点，避免退回 250ms 轮询的旧采样造成弹幕回跳抽搐。
+                let stamp = CACurrentMediaTime()
+                sampleTime = smoothTime
+                sampleStamp = stamp
+                lastFrameStamp = stamp
+            }
+            playbackRate = newRate
         }
-        playbackRate = newRate
         if !newStyle.enabled {
             clearLabels()
         }
@@ -410,6 +407,46 @@ final class DanmakuOverlayView: UIView {
         return cachedFont
     }
 
+    /// spawn 阶段量文本尺寸的缓存键：字号/字重变了就自然失效。
+    private struct TextSizeKey: Hashable {
+        let text: String
+        let fontSize: Double
+        let weight: Int
+    }
+
+    private var textSizeCache: [TextSizeKey: CGSize] = [:]
+    private static let maxTextSizeCacheEntries = 512
+
+    /// 量一条弹幕的排版尺寸；爆发期重复内容（「哈哈」「？」）直接命中缓存。
+    private func textSize(for text: String, font: UIFont) -> CGSize {
+        let key = TextSizeKey(text: text, fontSize: style.fontSize, weight: style.fontWeight)
+        if let cached = textSizeCache[key] {
+            return cached
+        }
+        let measured = (text as NSString).size(withAttributes: [.font: font])
+        // 满了整批清掉，不让它随集数无限增长。
+        if textSizeCache.count >= Self.maxTextSizeCacheEntries {
+            textSizeCache.removeAll(keepingCapacity: true)
+        }
+        textSizeCache[key] = measured
+        return measured
+    }
+
+    /// 描边弹幕的排版：移除 run 自带的 `.foregroundColor`，换成
+    /// `kCTForegroundColorFromContextAttributeName`，让同一个 CTLine 能被
+    /// stroke（黑）与 fill（原色）各画一遍。
+    private static func makeOutlineLine(from attributed: NSAttributedString) -> CTLine {
+        let drawString = NSMutableAttributedString(attributedString: attributed)
+        let fullRange = NSRange(location: 0, length: drawString.length)
+        drawString.removeAttribute(.foregroundColor, range: fullRange)
+        drawString.addAttribute(
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String),
+            value: true,
+            range: fullRange
+        )
+        return CTLineCreateWithAttributedString(drawString as CFAttributedString)
+    }
+
     /// 5 秒内内容完全相同的合并成一条（main: mergeDuplicateDanmakus，窗口 5 秒）。
     /// 调用前 `ordered` 已按 `time` 升序排列，无需重复排序。
     private static func merged(_ ordered: [DanmakuComment]) -> [DanmakuComment] {
@@ -438,6 +475,7 @@ final class DanmakuOverlayView: UIView {
         // 缓冲时内核仍可能报 isPlaying；必须单独看 isStalled，否则弹幕会继续走、
         // 数据恢复后再被绝对时间拽回去，看起来就是左右晃动。
         if !sampleFilled || !clock.isPlayingNow || clock.isStalledNow {
+            lastSample = sample
             sampleTime = sample
             sampleStamp = stamp
             smoothTime = sample
@@ -446,7 +484,8 @@ final class DanmakuOverlayView: UIView {
             return sample
         }
 
-        if abs(sample - sampleTime) > 0.0001 {
+        if abs(sample - lastSample) > 0.0001 {
+            lastSample = sample
             sampleTime = sample
             sampleStamp = stamp
         }
@@ -604,7 +643,7 @@ final class DanmakuOverlayView: UIView {
         let border = style.border ? max(0, min(3, style.borderSize)) : 0
         // 描边会向字形轮廓外扩，按粗细留边，免得笔画被裁掉。
         let edgePadding = max(4, ceil(CGFloat(border) * 2) + 2)
-        let measured = (comment.text as NSString).size(withAttributes: [.font: font])
+        let measured = textSize(for: comment.text, font: font)
         let width = ceil(measured.width) + edgePadding
         let height = ceil(measured.height) + edgePadding
 
@@ -622,10 +661,15 @@ final class DanmakuOverlayView: UIView {
             .foregroundColor: textColor,
             .paragraphStyle: Self.cachedParagraphStyle
         ]
-        label.attributedText = NSAttributedString(string: comment.text, attributes: attributes)
+        let attributed = NSAttributedString(string: comment.text, attributes: attributes)
+        label.attributedText = attributed
         // 直接用 pt，跟 canvas_danmaku 的 `Paint.strokeWidth` 一样；不再折算成
         // NSStrokeWidth 的字体百分比，避免两套排版把描边挤成斜向偏移。
         label.outlineWidth = CGFloat(border)
+        label.fillColor = textColor
+        // 描边弹幕的 CTLine 在这里一次排好：去掉 run 自带的 foregroundColor，
+        // 改由 context 在两次绘制前分别提供颜色。drawText 因此不再逐条拷贝属性串。
+        label.cachedLine = border > 0 ? Self.makeOutlineLine(from: attributed) : nil
         label.textAlignment = .center
         label.numberOfLines = 1
         label.lineBreakMode = .byClipping
@@ -811,6 +855,7 @@ final class DanmakuOverlayView: UIView {
         clearLastItemIfMatching(label)
         label.removeFromSuperview()
         label.attributedText = nil
+        label.cachedLine = nil
         label.transform = .identity
         label.baseY = .nan
         label.lastSnappedX = .nan
