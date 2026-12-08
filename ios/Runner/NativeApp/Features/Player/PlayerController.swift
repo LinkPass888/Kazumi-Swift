@@ -472,9 +472,11 @@ final class PlayerController {
         }
     }
 
-    /// 本地文件（`file://`）不查 AniSkip：时间轴是按在线片源测的。
+    /// 嗅探列表虽然落在临时文件中，分片仍走网络，不能当成离线下载。
     private var isLocalPlayback: Bool {
-        playbackURL?.hasPrefix("file://") ?? false
+        guard let playbackURL, playbackURL.hasPrefix("file://") else { return false }
+        let isSniffedPlaylist = URL(string: playbackURL).map(HLSPlaylist.isSniffedFile) ?? false
+        return !isSniffedPlaylist
     }
 
     func stop() {
@@ -643,10 +645,9 @@ final class PlayerController {
                 source: source.detailURL,
                 cancelToken: cancelToken
             )
-            // 期间换过集、或者已经不在放本地文件了：这份列表就没用了。
+            // 期间换过集、或者已经不在离线播放了：这份列表就没用了。
             guard generation == startGeneration, currentEpisode == episode,
-                  playbackURL?.hasPrefix("file://") ?? false,
-                  !trace.roads.isEmpty else { return }
+                  isLocalPlayback, !trace.roads.isEmpty else { return }
             // 历史里记的那条线路优先，装不下这一集就换一条装得下的：集数一律按
             // 「下标 + 1」对齐，正在放的那一集不会被对到别的集上。
             let preferred = resumeRoad ?? 0

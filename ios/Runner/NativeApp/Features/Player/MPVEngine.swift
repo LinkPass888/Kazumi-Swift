@@ -113,6 +113,8 @@ struct MPVSnapshot: Sendable {
 
 @MainActor
 final class MPVEngine {
+    private static let baseLavfOptions = "extension_picky=0,allowed_extensions=ALL"
+
     private(set) var handle: OpaquePointer?
     /// 每建/销毁一次内核换一个代号。迟到的异步任务光看 `handle != nil` 不够：
     /// 同一个 MPVEngine 实例 stop() 后又 start() 时 handle 又是非 nil，
@@ -351,7 +353,7 @@ final class MPVEngine {
         // 短超时并允许重连；关闭 FFmpeg 严格分片后缀校验（伪装后缀场景），
         // 同时恢复默认持久连接，避免多小分片 HLS 频繁新建连接引发卡顿。
         setOption("network-timeout", "10")
-        setOption("demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL")
+        setOption("demuxer-lavf-o", Self.baseLavfOptions)
         setOption(
             "stream-lavf-o",
             "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7"
@@ -455,6 +457,15 @@ final class MPVEngine {
         guard handle != nil else { return }
         currentSource = request
         applySourceHeaders(request)
+        // FFmpeg 从本地文件继承的白名单只有 file、crypto、data，临时清单的网络分片要显式放行。
+        // 直接设置解复用选项，用引号保住白名单里的逗号，不再套进 loadfile 的另一层键值列表。
+        // 换回普通源时恢复默认，别把 file 协议放给普通网络清单。
+        let lavfOptions = if HLSPlaylist.isSniffedFile(request.url) {
+            "\(Self.baseLavfOptions),protocol_whitelist=\"file,http,https,tcp,tls,httpproxy,crypto,data\""
+        } else {
+            Self.baseLavfOptions
+        }
+        setOptionForPlayback("options/demuxer-lavf-o", lavfOptions)
         beginLoad(at: nil, isRecovery: false)
     }
 
@@ -521,19 +532,9 @@ final class MPVEngine {
         setOptionForPlayback("demuxer-readahead-secs", "1")
         setFlag("pause", false)
         var args: [String?] = [source.url.absoluteString, "replace"]
-        var fileOptions: [String] = []
-        if HLSPlaylist.isSniffedFile(source.url) {
-            // FFmpeg 打开本地列表时默认不允许访问 HTTP(S)。只给这份临时列表放行网络分片，
-            // 不让网页提供的列表引用其它本地文件；GET 和离线播放的选项都不变。
-            let protocols = "file,http,https,tcp,tls,httpproxy,crypto,data"
-            fileOptions.append("demuxer-lavf-o-add=[protocol_whitelist=[\(protocols)],allowed_extensions=]")
-        }
         if let seconds, seconds.isFinite, seconds > 0 {
-            fileOptions.append("start=\(String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), seconds))")
-        }
-        if !fileOptions.isEmpty {
-            // mpv 0.38+ 传第四参数前必须带被忽略的插入位置：-1。
-            args.append(contentsOf: ["-1", fileOptions.joined(separator: ",")])
+            // mpv 0.38+ 的第四参数必须带一个被忽略的 index；-1 表示不用插入位置。
+            args.append(contentsOf: ["-1", "start=\(String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), seconds))"])
         }
         // loadfile 的回执要等文件真正打开（慢源可能十几秒），不能套 20 秒人工超时：
         // 超时会把 FIFO 里的编号撤掉，迟到的 START_FILE 就会领到下一次加载的编号。
