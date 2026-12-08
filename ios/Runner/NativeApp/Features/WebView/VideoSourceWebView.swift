@@ -47,7 +47,7 @@ final class VideoSourceWebView: NSObject {
     ///
     /// `load(url:)` 是 async：调用方要等它返回才拿得到 `loadID`。可它内部要先
     /// 卸旧页、写 Cookie 才 `webView.load`，这段等待里旧页面迟到的回调照样会进
-    /// `resolveVideoSource`，并被贴上**新的**代号——调用方那时手上还是 -1，
+    /// `notifyVideoSourceResolved`，并被贴上**新的**代号——调用方那时手上还是 -1，
     /// 事件就被当成「不是这一次的」丢掉，界面留在「正在解析播放地址」。
     /// 现在代号一生成就通知调用方，先对上号再看事件。
     var onLoadStarted: ((Int) -> Void)?
@@ -297,20 +297,12 @@ final class VideoSourceWebView: NSObject {
         onLog?(message)
     }
 
-    private func resolveVideoSource(_ message: String) {
-        isVideoSourceLoaded = true
-        isLoading = false
-        onVideoLoading?(false)
-        let resolved: String
-        if message.contains("://") {
-            resolved = message
-        } else if let base = webView?.url, let url = URL(string: message, relativeTo: base) {
-            resolved = url.absoluteURL.absoluteString
-        } else {
-            resolved = message
+    private func resolveWebSourceURL(_ message: String) -> String {
+        if message.contains("://") { return message }
+        if let base = webView?.url, let url = URL(string: message, relativeTo: base) {
+            return url.absoluteURL.absoluteString
         }
-        let event = VideoParserEvent(url: resolved, offset: offset, loadID: loadGeneration)
-        onVideoURLParser?(event)
+        return message
     }
 
     /// 旧版解析器：iframe src 可能是中转页，需要还原出真正的媒体地址。
@@ -340,27 +332,64 @@ final class VideoSourceWebView: NSObject {
     }
 
     /// 新版解析器：接受绝对或相对地址，且尚未解析过。
-    private func handleModernMessage(_ message: String) {
-        emit("Callback received: \(message)")
-        guard !message.isEmpty, !isVideoSourceLoaded else { return }
-        emit("Loading video source: \(message)")
+    private func handleModernMessage(_ url: String, method: String? = nil, body: String? = nil) {
+        emit("Callback received: \(url)")
+        guard !url.isEmpty, !isVideoSourceLoaded else { return }
+        emit("Loading video source: \(url)")
+        notifySniffedSource(url, method: method, body: body)
+    }
+
+    private func notifySniffedSource(_ url: String, method: String?, body: String?) {
+        let resolved = resolveWebSourceURL(url)
+        guard let method, !method.isEmpty, method.uppercased() != "GET",
+              let body, !body.isEmpty else {
+            notifyVideoSourceResolved(resolved)
+            return
+        }
+        guard let baseURL = URL(string: resolved),
+              let scheme = baseURL.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              baseURL.host() != nil else {
+            emit("非 GET 播放列表缺少可用的原始地址，无法补全相对 URI")
+            return
+        }
+
+        do {
+            let file = try HLSPlaylist.writeSniffedFile(body, baseURL: baseURL)
+            // 本地绝对路径直接抛出去；只有网页提供的 /path 才按网页地址补全。
+            notifyVideoSourceResolved(file.path, format: .hls)
+        } catch {
+            emit("写入临时播放列表失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func notifyVideoSourceResolved(_ url: String, format: VideoSourceFormat = .auto) {
         isIframeLoaded = true
+        isVideoSourceLoaded = true
+        isLoading = false
         let generation = loadGeneration
         Task { @MainActor [weak self] in
             guard let self, self.loadGeneration == generation else { return }
             await self.unloadPage()
         }
-        resolveVideoSource(message)
+        onVideoLoading?(false)
+        onVideoURLParser?(VideoParserEvent(url: url, offset: offset, format: format, loadID: generation))
     }
 
     // MARK: - JS 资源
 
-    /// 兼容上游 InAppWebView 脚本的 callHandler 名称，实际转发到 WebKit 消息通道，不依赖 Flutter SDK。
+    /// 兼容上游的 callHandler。只有新版媒体桥用结构化消息；日志和旧版 iframe 桥仍收字符串。
     private static let callHandlerShim = """
     window.flutter_inappwebview = window.flutter_inappwebview || {};
     window.flutter_inappwebview.callHandler = function(name, ...args) {
       var value = args.length > 0 && args[0] != null ? String(args[0]) : '';
-      try { window.webkit.messageHandlers[name].postMessage(value); } catch(e) {}
+      try {
+        var payload = name === 'VideoBridgeDebug' ? {
+          url: value,
+          method: args[1] != null ? String(args[1]) : '',
+          body: typeof args[2] === 'string' ? args[2] : ''
+        } : value;
+        window.webkit.messageHandlers[name].postMessage(payload);
+      } catch(e) {}
     };
     """
 
@@ -429,34 +458,65 @@ final class VideoSourceWebView: NSObject {
     """
 
     private static let blobParserScript = """
-    window.flutter_inappwebview.callHandler('LogBridge', 'BlobParser script loaded: ' + window.location.href);
-    const _r_text = window.Response.prototype.text;
-    window.Response.prototype.text = function () {
-        return new Promise((resolve, reject) => {
-            _r_text.call(this).then((text) => {
-                resolve(text);
-                if (typeof text === 'string' && text.slice(0, 64).trimStart().startsWith('#EXTM3U')) {
-                    window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + this.url);
-                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url);
-                }
-            }).catch(reject);
-        });
-    };
+    (function () {
+        window.flutter_inappwebview.callHandler('LogBridge', 'BlobParser script loaded: ' + window.location.href);
+        const fetchMethods = new WeakMap();
+        const fetch = window.fetch;
+        if (fetch) {
+            window.fetch = function (input, init) {
+                const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                return fetch.apply(window, arguments).then((response) => {
+                    fetchMethods.set(response, method);
+                    return response;
+                });
+            };
+        }
 
-    const _open = window.XMLHttpRequest.prototype.open;
-    window.XMLHttpRequest.prototype.open = function (...args) {
-        this.addEventListener("load", () => {
-            try {
-                if (this.responseType !== '' && this.responseType !== 'text') return;
-                let content = this.responseText;
-                if (typeof content === 'string' && content.slice(0, 64).trimStart().startsWith('#EXTM3U')) {
-                    window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + args[1]);
-                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', args[1]);
-                }
-            } catch {}
-        });
-        return _open.apply(this, args);
-    };
+        const clone = window.Response.prototype.clone;
+        window.Response.prototype.clone = function () {
+            const copy = clone.call(this);
+            // 网页可能先克隆再读正文，克隆的响应也要带上原请求的方法。
+            const method = fetchMethods.get(this);
+            if (method) fetchMethods.set(copy, method);
+            return copy;
+        };
+
+        const text = window.Response.prototype.text;
+        window.Response.prototype.text = function () {
+            return new Promise((resolve, reject) => {
+                text.call(this).then((content) => {
+                    resolve(content);
+                    if (typeof content === 'string' && content.slice(0, 64).trimStart().startsWith('#EXTM3U')) {
+                        window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + this.url);
+                        window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url, fetchMethods.get(this) || 'GET', content);
+                    }
+                }).catch(reject);
+            });
+        };
+
+        const xhrRequests = new WeakMap();
+        const open = window.XMLHttpRequest.prototype.open;
+        window.XMLHttpRequest.prototype.open = function (...args) {
+            // XHR 可以复用：只监听一次，避免把这次的正文配给上次 open 的方法和地址。
+            if (!xhrRequests.has(this)) {
+                this.addEventListener('load', () => {
+                    try {
+                        if (this.responseType !== '' && this.responseType !== 'text') return;
+                        const content = this.responseText;
+                        if (typeof content === 'string' && content.slice(0, 64).trimStart().startsWith('#EXTM3U')) {
+                            const { method, url } = xhrRequests.get(this);
+                            // 重定向后要按响应的地址补全 URI；GET 仍交回原来的请求地址。
+                            const source = String(method).toUpperCase() !== 'GET' && this.responseURL ? this.responseURL : url;
+                            window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + source);
+                            window.flutter_inappwebview.callHandler('VideoBridgeDebug', source, method, content);
+                        }
+                    } catch {}
+                });
+            }
+            xhrRequests.set(this, { method: args[0], url: args[1] });
+            return open.apply(this, args);
+        };
+    })();
     """
 
     private static let videoTagParserScript = """
@@ -612,7 +672,11 @@ extension VideoSourceWebView: WKScriptMessageHandler {
         case Self.legacyBridge:
             handleLegacyMessage(payload)
         case Self.modernBridge:
-            handleModernMessage(payload)
+            if let source = message.body as? [String: Any], let url = source["url"] as? String {
+                handleModernMessage(url, method: source["method"] as? String, body: source["body"] as? String)
+            } else {
+                handleModernMessage(payload)
+            }
         default:
             break
         }

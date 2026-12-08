@@ -141,7 +141,15 @@ final class DownloadEngine: @unchecked Sendable {
         cancellation: CancellationFlag,
         onProgress: @escaping @Sendable (DownloadProgress) -> Void
     ) async throws -> URL {
-        guard let url = URL(string: mediaURL) else { throw DownloadEngineError.notMedia }
+        let url: URL
+        if mediaURL.hasPrefix("/"), !mediaURL.hasPrefix("//") {
+            // 嗅探器给的是文件路径，不是 URL 字符串；不能把路径里的字符当成 URL 分隔符。
+            url = URL(filePath: mediaURL)
+        } else if let remoteURL = URL(string: mediaURL) {
+            url = remoteURL
+        } else {
+            throw DownloadEngineError.notMedia
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let cookieProvider = cookieForURL ?? self.cookieForURL
@@ -209,6 +217,10 @@ final class DownloadEngine: @unchecked Sendable {
         cookieForURL: (@Sendable (URL) -> String?)?,
         cancellation: CancellationFlag
     ) async throws -> Probe {
+        // 非 GET 嗅探结果已经是本地 HLS 列表，不用发 Range 请求，由 fetchText 直接读文件。
+        if url.isFileURL {
+            return Probe(kind: .hls(url), prefixText: "", isComplete: false)
+        }
         var request = URLRequest(url: url)
         request.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
         apply(headers: request, referer: referer, userAgent: userAgent)
@@ -735,6 +747,10 @@ final class DownloadEngine: @unchecked Sendable {
         cookieForURL: (@Sendable (URL) -> String?)?,
         cancellation: CancellationFlag
     ) async throws -> String {
+        if url.isFileURL {
+            if cancellation.isCancelled || Task.isCancelled { throw DownloadEngineError.cancelled }
+            return try String(contentsOf: url, encoding: .utf8)
+        }
         var request = URLRequest(url: url)
         apply(headers: request, referer: referer, userAgent: userAgent)
         if let referer, !referer.isEmpty { request.setValue(referer, forHTTPHeaderField: "Referer") }

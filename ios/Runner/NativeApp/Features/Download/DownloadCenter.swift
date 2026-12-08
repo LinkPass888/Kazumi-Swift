@@ -752,7 +752,10 @@ final class DownloadCenter {
                 cancellation: cancellation
             )
             mediaURL = resolved.url
-            update(item) { $0.mediaURL = mediaURL }
+            // 本地嗅探列表只给这次下载用；暂停恢复或失败重试时重新嗅探，不存临时路径。
+            let isLocalPlaylist = (mediaURL.hasPrefix("/") && !mediaURL.hasPrefix("//"))
+                || URL(string: mediaURL)?.isFileURL == true
+            update(item) { $0.mediaURL = isLocalPlaylist ? "" : mediaURL }
             persist()
             if cancellation.isCancelled { throw DownloadError.cancelled }
         }

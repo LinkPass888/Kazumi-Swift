@@ -726,7 +726,12 @@ final class PlayerController {
         parseWatchdog?.cancel()
         parseWatchdog = nil
         isEpisodeIncomplete = false
-        playbackURL = event.url
+        if case .hls = event.format, event.url.hasPrefix("/") {
+            // 嗅探器传的是裸路径；转成 file URL，播放器才会按原样打开本地列表。
+            playbackURL = URL(filePath: event.url).absoluteString
+        } else {
+            playbackURL = event.url
+        }
         phase = .ready
         KazumiLogBuffer.player("解析到媒体地址（\(event.format)）")
         Task { await loadDanmaku() }

@@ -521,9 +521,19 @@ final class MPVEngine {
         setOptionForPlayback("demuxer-readahead-secs", "1")
         setFlag("pause", false)
         var args: [String?] = [source.url.absoluteString, "replace"]
+        var fileOptions: [String] = []
+        if HLSPlaylist.isSniffedFile(source.url) {
+            // FFmpeg 打开本地列表时默认不允许访问 HTTP(S)。只给这份临时列表放行网络分片，
+            // 不让网页提供的列表引用其它本地文件；GET 和离线播放的选项都不变。
+            let protocols = "file,http,https,tcp,tls,httpproxy,crypto,data"
+            fileOptions.append("demuxer-lavf-o-add=[protocol_whitelist=[\(protocols)],allowed_extensions=]")
+        }
         if let seconds, seconds.isFinite, seconds > 0 {
-            // mpv 0.38+ 的第四参数必须带一个被忽略的 index；-1 表示不用插入位置。
-            args.append(contentsOf: ["-1", "start=\(String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), seconds))"])
+            fileOptions.append("start=\(String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), seconds))")
+        }
+        if !fileOptions.isEmpty {
+            // mpv 0.38+ 传第四参数前必须带被忽略的插入位置：-1。
+            args.append(contentsOf: ["-1", fileOptions.joined(separator: ",")])
         }
         // loadfile 的回执要等文件真正打开（慢源可能十几秒），不能套 20 秒人工超时：
         // 超时会把 FIFO 里的编号撤掉，迟到的 START_FILE 就会领到下一次加载的编号。
