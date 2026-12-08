@@ -171,10 +171,15 @@ final class VideoSourceWebView: NSObject {
         if !sessionCookies.isEmpty {
             let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
             let cookies = sessionCookies
-            for cookie in cookies {
-                await withCheckedContinuation { continuation in
-                    cookieStore.setCookie(cookie) { continuation.resume() }
+            // 并发注入：WKHTTPCookieStore 内部自己串行化写入，N 条 Cookie 不必逐条
+            // 等一轮 IPC 往返，整体只等最慢的一条。
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let group = DispatchGroup()
+                for cookie in cookies {
+                    group.enter()
+                    cookieStore.setCookie(cookie) { group.leave() }
                 }
+                group.notify(queue: .main) { continuation.resume() }
             }
             guard loadGeneration == generation else { return generation }
             emit("applied \(cookies.count) login cookies")
