@@ -100,6 +100,7 @@ final class VideoSourceWebView: NSObject {
         if let rules = await WebViewContentRules.ruleList() {
             configuration.userContentController.add(rules)
         }
+        guard webView == nil else { return }
 
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
@@ -135,19 +136,19 @@ final class VideoSourceWebView: NSObject {
 
     @discardableResult
     func load(url: String, useLegacyParser: Bool, offset: Int = 0) async -> Int {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        // 代号在 await initialize() 之前先递增并通知调用方，防止首次初始化挂起期间
+        // 快速切集时旧调用醒来覆盖新集数的页面加载与 activeParseLoadID。
+        onLoadStarted?(generation)
         await initialize()
-        guard let webView else { return loadGeneration }
+        guard loadGeneration == generation, let webView else { return generation }
         retryTask?.cancel()
         retryTask = nil
         // 复用已有 WebView 时直接中断旧导航，省去多余的 about:blank 往返。
         if webView.url != nil {
             webView.stopLoading()
         }
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        // 代号先发出去，调用方马上对上号：下面还要写 Cookie，
-        // 这段等待里旧页面迟到的回调也会被贴上这个代号（见 onLoadStarted 注释）。
-        onLoadStarted?(generation)
         self.useLegacyParser = useLegacyParser
         if injectedLegacyParserMode != useLegacyParser {
             injectScripts(useLegacyParser: useLegacyParser)
