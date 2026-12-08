@@ -214,9 +214,11 @@ struct PopularHero: View {
 
     private func carousel(size: CGSize, artworks: [PopularHeroArtwork]) -> some View {
         let pages = self.pages
+        // 封面没全部解码完时整组按占位比例，卡片尺寸只定形一次，不随逐张加载反复跳。
+        let imageSizes = PopularHeroCarousel.resolvedImageSizes(artworks.map(\.image?.size))
         // Cover Flow 的归一化距离就是一个步长，不需要额外把 contentOffset 换算成索引。
         let layout = PopularHeroCarousel.layout(
-            in: size.width, imageSizes: artworks.map(\.image?.size),
+            in: size.width, imageSizes: imageSizes,
             availableHeight: size.height, mode: coverFlowMode, reduceMotion: reduceMotion
         )
         // 宽档只轻微收拢，窄档保持原有贴边观感。
@@ -227,9 +229,10 @@ struct PopularHero: View {
             // scrollTargetLayout 对槽对齐，吸附中心与海报宽高比、负间距都无关，每页都精确居中。
             LazyHStack(spacing: 0) {
                 ForEach(pages) { page in
-                    carouselCard(page, artworks: artworks, cardWidth: layout.cardWidth,
-                                 step: layout.step, availableHeight: size.height,
-                                 sideOffset: side, slotWidth: layout.slotWidth)
+                    carouselCard(page, artworks: artworks, imageSizes: imageSizes,
+                                 cardWidth: layout.cardWidth, step: layout.step,
+                                 availableHeight: size.height, sideOffset: side,
+                                 slotWidth: layout.slotWidth)
                         .modifier(CarouselDepth(index: depth, page: page.pageIndex))
                 }
             }
@@ -290,12 +293,13 @@ struct PopularHero: View {
 
 
     private func carouselCard(_ page: PopularHeroCarousel.Page, artworks: [PopularHeroArtwork],
-                              cardWidth: CGFloat, step: CGFloat, availableHeight: CGFloat,
-                              sideOffset: CGFloat, slotWidth: CGFloat) -> some View {
+                              imageSizes: [CGSize?], cardWidth: CGFloat, step: CGFloat,
+                              availableHeight: CGFloat, sideOffset: CGFloat,
+                              slotWidth: CGFloat) -> some View {
         let index = page.posterIndex
         let bottomInset = tabletArtworkBottomInset(in: availableHeight)
         let artworkHeight = PopularHeroCarousel.artworkHeight(
-            imageSize: artworks[index].image?.size, width: cardWidth, availableHeight: availableHeight
+            imageSize: imageSizes[index], width: cardWidth, availableHeight: availableHeight
         )
         return PopularHeroArtworkCard(
             artwork: artworks[index], width: cardWidth, height: artworkHeight,
@@ -816,10 +820,13 @@ struct PopularHeroArtwork: View {
 
     /// 轮播用的固定显示框：同一屏里所有图共用宽高，图片按自身比例缩放后正好铺满，
     /// 缺图时占位也只占这张海报的框，不会画出一整张灰色卡片。
+    ///
+    /// 比例一致时 `scaledToFill` 与等比适配没有区别；封面没全部就绪时框按占位比例算，
+    /// 少数比例不同的图（或永久加载失败的图）只会被轻微裁边，而不是被拉伸变形。
     func renderedArtwork(width: CGFloat, height: CGFloat) -> some View {
         Group {
             if let image, image.size.width > 0, image.size.height > 0 {
-                Image(uiImage: image).resizable()
+                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 PopularCoverPlaceholder(isLoading: isLoading)
             }
