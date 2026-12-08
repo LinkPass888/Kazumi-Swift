@@ -77,8 +77,8 @@ struct PlayerSettingsScreen: View {
                             Text(mode.title).tag(mode)
                         }
                     }
-                    // main 的「低内存模式」三档（LP 5547）。开着就把解复用缓存从
-                    // 1500 MiB 降到 2 MiB，省内存和流量，代价是慢速源更容易缓冲。
+                    // 原版 Flutter 的「低内存模式」三档（LP 5547）。开着就把解复用缓存的前向从
+                    // 192 MiB 降到 16 MiB、后向从 64 MiB 降到 4 MiB，省内存和流量，代价是慢速源更容易缓冲。
                     Picker("低内存模式", selection: lowMemoryModeBinding) {
                         ForEach(LowMemoryMode.allCases) { mode in
                             Text(mode.label).tag(mode)

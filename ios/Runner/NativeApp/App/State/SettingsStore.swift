@@ -163,7 +163,7 @@ enum SettingsKey {
     static let brightnessVolumeGesture = "brightnessVolumeGesture"
     /// 隐身模式（不保留观看记录），沿用原版 `SettingsKeys.privateMode` 的键名，默认关闭。
     static let privateMode = "privateMode"
-    /// 低内存模式三档（跟随网络 / 始终开启 / 始终关闭），沿用 main 的 `lowMemoryPolicy`。
+    /// 低内存模式三档（跟随网络 / 始终开启 / 始终关闭），沿用原版 Flutter 的 `lowMemoryPolicy`。
     static let lowMemoryPolicy = "lowMemoryPolicy"
     /// 硬件解码开关，与解码模式独立保存。
     static let hardwareDecodeEnabled = "hardwareDecodeEnabled"
@@ -551,7 +551,8 @@ final class SettingsStore {
         didSet { persist(hardwareDecodeMode.rawValue, SettingsKey.hardwareDecodeMode) }
     }
 
-    /// 低内存模式：决定解复用缓存是 1500 MiB 还是 2 MiB（对齐 main，LP 5547）。
+    /// 低内存模式：决定解复用缓存前向是 192 MiB 还是 16 MiB（档位沿用原版 Flutter，LP 5547；
+    /// 数值按 iOS 的 Jetsam 上限调小）。
     ///
     /// 「跟随网络」是默认档，只在按流量计费的网络下开；本地文件永远不降。
     var lowMemoryMode: LowMemoryMode {

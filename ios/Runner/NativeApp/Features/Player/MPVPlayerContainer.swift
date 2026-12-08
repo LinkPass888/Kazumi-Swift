@@ -181,7 +181,7 @@ struct MPVPlayerContainer: UIViewRepresentable {
     let danmakuTopInset: CGFloat
     /// 桌面端播放中指针静默隐藏状态。
     var hidesPointer: Bool = false
-    /// 低内存模式的档位（设置页选的那一档，LP 5547 / main 的 `LowMemoryMode`）。
+    /// 低内存模式的档位（设置页选的那一档，LP 5547 / 原版 Flutter 的 `LowMemoryMode`）。
     let lowMemoryMode: LowMemoryMode
     /// 硬件解码开关（LP 5549）。
     let hardwareDecodeEnabled: Bool
@@ -216,8 +216,9 @@ struct MPVPlayerContainer: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVHostView {
         let host = MPVHostView()
         let engine = MPVEngine()
-        // 缓存大小在 `start()` 之前定下来：低内存模式开着就 2 MiB，否则 1500 MiB。
-        // 本地文件不按流量算（main 的 `isLocalPlayback`），所以文件播放永远走完整缓存。
+        // 缓存大小在 `start()` 之前定下来：低内存模式开着就是前向 16 MiB + 后向 4 MiB，
+        // 否则前向 192 MiB + 后向 64 MiB。
+        // 本地文件不按流量算（原版 Flutter 的 `isLocalPlayback`），所以文件播放永远走完整缓存。
         engine.applyCacheSize(cacheSizeForPolicy())
         engine.hardwareDecodeEnabled = hardwareDecodeEnabled
         engine.hardwareDecodeMode = hardwareDecodeMode
@@ -289,7 +290,7 @@ struct MPVPlayerContainer: UIViewRepresentable {
         context.coordinator.isLocalPlayback = url.isFileURL
         surface.attach(engine: context.coordinator.engine)
         // 设置页改了档位、或者网络在 Wi-Fi 和移动数据之间换了，这一集当场换缓存大小，
-        // 不用重开（main 的 `_onChanged` 也是立刻 apply）。
+        // 不用重开（原版 Flutter 的 `_onChanged` 也是立刻 apply）。
         context.coordinator.engine?.applyCacheSize(cacheSizeForPolicy())
         // 视频尺寸 / 填充方式 / 顶部留白变了，弹幕矩形跟着重算。
         uiView.updateVideoLayout(
