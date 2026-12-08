@@ -327,6 +327,8 @@ final class MPVEngine {
         // 而它默认加的是 `mixWithOthers`——混音的会话不会被 iOS 当成「正在播放」，
         // 控制中心 / 锁屏那张卡就永远不出来。开了这个，它不再加 mixWithOthers。
         setOption("audio-exclusive", "yes")
+        // 保留片源多声道布局（如 5.1/7.1），由系统 AudioUnit / 空间音频决定输出或下混。
+        setOption("audio-channels", "auto-safe")
         setOption("scale", "spline36")
         setOption("cscale", "spline36")
         setOption("dscale", "mitchell")
