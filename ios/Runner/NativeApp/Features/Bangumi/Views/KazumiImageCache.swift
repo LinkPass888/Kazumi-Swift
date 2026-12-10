@@ -20,6 +20,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import Synchronization
 import UIKit
 
 /// 两级图片缓存。NSCache 本身线程安全，因此这个类型可以安全地被并发访问。
@@ -37,12 +38,13 @@ final class KazumiImageLoader: @unchecked Sendable {
 
     /// 屏幕倍率。屏幕倍率只能在主线程读，而尺寸换算要在解码前后随时算，
     /// 所以由场景代理在窗口就绪时写一次进来（iOS 26 起 `UIScreen.main` 已弃用）。
-    /// 写一次、读多次：用一把锁守着，解码线程读到的不会是写到一半的值。
-    private static let screenScaleLock = NSLock()
-    private static var _screenScale: CGFloat = 3
+    /// 写一次、读多次：用 `Mutex` 守着，解码线程读到的不会是写到一半的值。
+    /// （NSLock 守不住 Swift 6 的 MutableGlobalVariable 检查，编译器只认
+    /// `Mutex` 这类同步原语保护的可变全局状态。）
+    private static let screenScaleStorage = Mutex<CGFloat>(3)
     static var screenScale: CGFloat {
-        get { screenScaleLock.withLock { _screenScale } }
-        set { screenScaleLock.withLock { _screenScale = newValue } }
+        get { screenScaleStorage.withLock { $0 } }
+        set { screenScaleStorage.withLock { $0 = newValue } }
     }
 
     /// 内存里存图 + 它当时的解码档位。同一张图只留一份：预取按 600 解的那份

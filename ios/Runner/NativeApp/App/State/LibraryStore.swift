@@ -591,7 +591,7 @@ final class LibraryStore {
     /// 启动时同步读回上次的追番与历史（保留给单测及快捷指令意图调用）；文件不存在或损坏时保持空表。
     func load() {
         hasLoaded = true
-        if let decoded = Self.readAndDecodeSnapshot(from: fileURL) {
+        if let decoded = Self.readAndDecodeSnapshotSync(from: fileURL) {
             entries = decoded.entries
             history = decoded.history
             removedEntries = decoded.removedEntries
@@ -659,8 +659,9 @@ final class LibraryStore {
         loadTask = nil
     }
 
-    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
-    nonisolated private static func readAndDecodeSnapshot(from fileURL: URL) async -> DecodedPayload? {
+    /// 同步读盘并解码（`load()` 的同步路径用；async 版只是包一层，见下）。
+    /// 函数体本身没有挂起点：读文件、JSON 解码、去重全是同步的。
+    nonisolated private static func readAndDecodeSnapshotSync(from fileURL: URL) -> DecodedPayload? {
         guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else {
             return DecodedPayload(entries: [], history: [], removedEntries: [])
         }
@@ -681,6 +682,11 @@ final class LibraryStore {
             )
             return nil
         }
+    }
+
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func readAndDecodeSnapshot(from fileURL: URL) async -> DecodedPayload? {
+        readAndDecodeSnapshotSync(from: fileURL)
     }
 
     /// 立即将防抖缓冲中的变更投递到后台串行落盘队列（供退后台 / 失活调用，避免 500ms 窗口内丢进度）。

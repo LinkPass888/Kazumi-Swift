@@ -1171,7 +1171,9 @@ final class DownloadCenter {
         let directoryURL = directory.directoryURL
         Task(priority: .utility) { [weak self] in
             let result = await Self.scanMissingFiles(records: snapshot, directoryURL: directoryURL)
-            await self?.applyMissingFileCheckResult(result)
+            // 上面那个 await 之后执行回到主线程：applyMissingFileCheckResult
+            // 是 @MainActor 的同步方法，不需要再 await。
+            self?.applyMissingFileCheckResult(result)
         }
     }
 
@@ -1180,7 +1182,7 @@ final class DownloadCenter {
     nonisolated private static func scanMissingFiles(
         records: [DownloadRecord],
         directoryURL: URL
-    ) -> MissingFileCheckResult {
+    ) async -> MissingFileCheckResult {
         var result = MissingFileCheckResult()
         for record in records {
             for episode in record.episodes {
@@ -1279,7 +1281,7 @@ final class DownloadCenter {
                 }
 
                 if let target = recoveredTarget, let folder = recoveredFolder {
-                    let size = episodeBytes(folder: folder, prefix: epPrefix, target: target)
+                    let size = await episodeBytes(folder: folder, prefix: epPrefix, target: target)
                     result.recoveredEpisodes.append(.init(
                         recordID: record.id,
                         episodeNumber: episode.number,
