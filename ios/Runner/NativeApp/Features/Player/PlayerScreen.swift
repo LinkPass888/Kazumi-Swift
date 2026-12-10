@@ -2493,8 +2493,8 @@ struct PlayerScreen: View {
 
     /// 用户选的那一档（选中的勾看它，不跟着倒数变）。
     private var sleepTimerRemaining: Int? {
-        guard let menu.sleepTimerEnd else { return nil }
-        let diff = Int(menu.sleepTimerEnd.timeIntervalSinceNow)
+        guard let sleepTimerEnd = menu.sleepTimerEnd else { return nil }
+        let diff = Int(sleepTimerEnd.timeIntervalSinceNow)
         return max(0, diff)
     }
 
