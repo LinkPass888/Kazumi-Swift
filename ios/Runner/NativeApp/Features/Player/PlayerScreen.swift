@@ -28,10 +28,15 @@ struct PlayerScreen: View {
     /// Diagnostic identity only; it does not participate in navigation or playback.
     @State private var diagnosticPlayerID = String(UUID().uuidString.prefix(8)).lowercased()
     @State private var surface = PlayerSurfaceModel()
+    @State private var menu = PlayerMenuModel()
+    @State private var episodes = PlayerEpisodePanelModel()
+    @State private var commentsModel = PlayerCommentsModel()
+    @State private var playback = PlayerPlaybackModel()
+    @State private var controls = PlayerControlModel()
+    @State private var danmaku = PlayerDanmakuModel()
     /// 交给播放内核的代理（LP 5331：设置里手填的那个）。nil = 不走。
     /// 不现取：得在「开关或地址端口改了 / 回前台」时才重读一次。
     @State private var proxyURL: String?
-    @State private var danmakuEnabled = true
     /// 画面量出来的宽度与尺寸：底栏宽窄断点与左栏画面比例均按左栏局部几何判断。
     @State private var surfaceWidth: CGFloat = 0
     @State private var surfaceSize: CGSize = .zero
@@ -47,22 +52,8 @@ struct PlayerScreen: View {
     /// 上一次转屏请求的结果，显示在「播放信息」里（Colo 2026-10-28）：
     /// 分得清是系统没给（被拒＋原因），还是我们没请求（一直「未请求」）。
     @State private var lastOrientationResult = String(localized: "未请求")
-    @State private var danmakuDraft = ""
     @FocusState private var danmakuFieldFocused: Bool
-    /// 这一次的暂停是「输入弹幕」引起的：收键盘后只恢复这一种（上游 2.4.0 #2708）。
-    @State private var pausedForDanmakuInput = false
-    @State private var playbackRate: Float = 1.0
-    @State private var isScrubbing = false
-    @State private var scrubValue: Double = 0
-    /// 拖动时手指在进度条上的横坐标（点），目标时间跟它走。
-    @State private var scrubFingerX: CGFloat = 0
-    @State private var isEditingSkipSeconds = false
-    @State private var skipSecondsInput = ""
-    @State private var skipSecondsError: String?
 
-    // 本批新增：画面比例、控制栏自动隐藏、锁定、长按临时倍速。
-    @State private var aspectRatioMode: PlayerAspectRatioMode = .automatic
-    @State private var controlsVisible = true
     /// 播放器画面区在窗口坐标系（`.global`）下的矩形，供非全屏原生侧滑返回避让。
     @State private var playerAreaWindowFrame: CGRect = .zero
     /// 上一次看到的「别的 App 占着音频会话吗」。只在变了的时候写一行日志（LP 4976）。
@@ -72,17 +63,6 @@ struct PlayerScreen: View {
     @State private var pausedByBackground = false
     /// 后台自动画中画。设置关着时一直是 nil：不建图层、不建控制器、不碰软件渲染。
     @State private var pictureInPicture: PictureInPictureController?
-    /// 「更多」/ 倍速面板：自己握开关，好让控制层知道菜单还开着。
-    ///
-    /// 系统菜单不把开合告诉代码，所以另挂了一个 `SystemMenuProbe` 看它在不在，
-    /// 下面的 `.task` 靠它把「菜单已经收了」这件事认出来。
-    /// 每次交互 +1，body 上的 `.task(id:)` 据此取消上一轮自动隐藏并重新计时。
-    @State private var hideGeneration = 0
-    /// 「更多」菜单开着：开着的时候不自动收控制栏，否则菜单会变成一张点不动的死图。
-    @State private var menuOpen = false
-    @State private var menuOpenedAt = Date()
-    @State private var probeSawMenu = false
-    @State private var probeLastSeen = Date()
     /// 画面锁（LP 2026-10-28 第 4 条）：锁上手势全不响应，只留「点一下把
     /// 左边缘那颗锁定钮叫出来」。锁定钮在画面左边缘、截图钮在右边缘，
     /// 跟快退 / 快进那两颗同一行（竖向居中）。
@@ -97,8 +77,6 @@ struct PlayerScreen: View {
     /// 切超分档位时在 1/4 那条线上提示一下（Colo 2026-10-28）。
     @State private var superResolutionHUD: String?
     @State private var superResolutionHUDTask: Task<Void, Never>?
-    @State private var isTemporarySpeed = false
-    @State private var rateBeforeTemporarySpeed: Float = 1.0
     /// 按住画面那一下的计时：手指一落下就开始数，到点就倍速。
     @State private var surfacePressTask: Task<Void, Never>?
     /// 转屏只留一条请求链：新请求先把旧的取消，旧的每一步先核对自己的代号
@@ -150,41 +128,6 @@ struct PlayerScreen: View {
     @State private var hudToastSerial = 0
     /// 最近一次长按触发的时间：长按松手后系统仍会补一次短按，用它挡掉。
     @State private var lastLongPressAt: Date?
-    /// 画面下面那片选中的页。
-    @State private var detailTab: PlayerDetailTab = .episodes
-    /// 这部番的吐槽（按需加载，进页面不拉）。
-    @State private var comments: [BangumiCommentItem] = []
-    @State private var commentTotal = 0
-    @State private var isLoadingComments = false
-    @State private var commentRequestGeneration = 0
-    @State private var commentLoadFailed = false
-    /// 评论：最新优先还是最早优先；切换时只在本地重排，不再请求。
-    @State private var isCommentsAscending = false
-    /// 当前看的是哪一集的评论（nil 就是整部番），切集时用。
-    @State private var commentEpisode: Int?
-    /// 100 集以上时，快速跳到某一块（每 100 集一块）。
-    @State private var episodeGridPage = 0
-    /// 下载选择态（LP 5084 / Colo 5090）：true 时面板顶行换成 取消 / 全选 / 下载 N 集，
-    /// 格子点一下是勾选而不是切集。不弹窗，面板原地变。
-    @State private var isChoosingDownloads = false
-    /// 选择态里勾中的集数。
-    @State private var downloadSelection: Set<Int> = []
-    /// 更多菜单里几个「开个页面」的入口。收到一个枚举里，
-    /// 一次只可能有一张：几个布尔各自为真时后弹的那张会被系统吞掉。
-    @State private var activeSheet: PlayerSheet?
-    /// 从「更多 → 弹幕检索」进来时先暂停；换完或取消，只要离开检索页就续播。
-    @State private var resumesAfterDanmakuSearch = false
-    /// 从「弹幕设置」进来时若正在播放先暂停；关掉弹幕设置后自动续播。
-    @State private var resumesAfterDanmakuSettings = false
-    /// 「播放信息」里点了媒体地址后的「已复制」提示，1.2 秒后自动收回。
-    @State private var mediaURLCopied = false
-    @State private var mediaURLCopiedTask: Task<Void, Never>?
-    /// 横屏选集：从右侧滑进来的玻璃窗口（LP 3637 要的，不再是铺满整屏的面板）。
-    @State private var showsEpisodesPanel = false
-    /// 定时关闭：截止时刻，nil 就是没定。
-    @State private var sleepTimerEnd: Date?
-    @State private var sleepTimerChosenMinutes: Int?
-    @State private var sleepTimerTask: Task<Void, Never>?
     /// 片头片尾弹窗：AniSkip 的时间轴 + 倒数 / 撤销 / 切集三态。
     @State private var skipPill = SkipSegmentPillModel()
     /// 桌面端与外接指针交互状态（§8）。
@@ -194,9 +137,6 @@ struct PlayerScreen: View {
     @State private var pointerCursorHidden = false
     @State private var isHoveringVolumeControl = false
     @State private var volumeHoverDismissTask: Task<Void, Never>?
-    /// 播放页内呼出选源面板的控制器与「去规则仓库」延迟跳转标志（§6）。
-    @State private var playerSourceController: InfoController?
-    @State private var openRuleShopAfterSourceSheet = false
     /// 宽屏非全屏左栏下方信息卡使用的番剧元数据缓存。
     @State private var bangumiInfo: BangumiItem?
 
@@ -240,7 +180,7 @@ struct PlayerScreen: View {
         PlayerStageLayout(
             isFullscreen: isFullscreen,
             isWideSplit: isWideSplitLayout,
-            videoAspectRatio: max(aspectRatioMode.frameAspectRatio, 0.1)
+            videoAspectRatio: max(playback.aspectRatioMode.frameAspectRatio, 0.1)
         ) {
             playerArea(controller)
                 .layoutValue(key: PlayerStageRoleKey.self, value: .player)
@@ -285,7 +225,7 @@ struct PlayerScreen: View {
                 }
 
                 // 全屏右侧滑入的选集抽屉（§7 G3）：上下及右侧各留 16pt 边距、四角 28pt 连续圆角玻璃悬浮面板。
-                if showsEpisodesPanel, let controller {
+                if episodes.showsEpisodesPanel, let controller {
                     Color.black.opacity(0.28)
                         .ignoresSafeArea()
                         .transition(.opacity)
@@ -300,7 +240,7 @@ struct PlayerScreen: View {
                 }
             }
         }
-        .animation(.easeOut(duration: 0.12), value: showsEpisodesPanel)
+        .animation(.easeOut(duration: 0.12), value: episodes.showsEpisodesPanel)
         .background(Color.black.ignoresSafeArea())
         // 竖屏全屏不做：先真的横过屏，之后用户又转回竖屏，才退出全屏。
         // 只看「现在是不是竖的」会误判——刚点全屏、屏幕还没来得及转的那一帧
@@ -359,9 +299,9 @@ struct PlayerScreen: View {
         .background {
             KazumiSwipeBackEnabler(
                 isEnabled: !isFullscreen
-                    && !showsEpisodesPanel
-                    && activeSheet == nil
-                    && !isEditingSkipSeconds
+                    && !episodes.showsEpisodesPanel
+                    && menu.activeSheet == nil
+                    && !controls.isEditingSkipSeconds
                     && !SourceSheetCoordinator.shared.isPresented,
                 excludedWindowRect: playerAreaWindowFrame
             )
@@ -375,14 +315,14 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { toastView }
         .overlay { skipSecondsDialog }
-        .sheet(item: $activeSheet, onDismiss: {
+        .sheet(item: Binding(get: { menu.activeSheet }, set: { menu.activeSheet = $0 }), onDismiss: {
             scheduleControlsHide()
-            if resumesAfterDanmakuSearch {
-                resumesAfterDanmakuSearch = false
+            if menu.resumesAfterDanmakuSearch {
+                menu.resumesAfterDanmakuSearch = false
                 surface.play()
             }
-            if resumesAfterDanmakuSettings {
-                resumesAfterDanmakuSettings = false
+            if menu.resumesAfterDanmakuSettings {
+                menu.resumesAfterDanmakuSettings = false
                 surface.play()
             }
         }) { sheet in
@@ -397,14 +337,14 @@ struct PlayerScreen: View {
     /// 第四段修饰符：硬件键盘快捷键（`.onKeyPress`）与选源面板后续跳转（§6 / §8）。
     private var desktopInputObservers: some View {
         screenLifecycleObservers
-            .focusable(!danmakuFieldFocused && !isEditingSkipSeconds && activeSheet == nil)
+            .focusable(!danmakuFieldFocused && !controls.isEditingSkipSeconds && menu.activeSheet == nil)
             .focusEffectDisabled()
             .onKeyPress(phases: .down) { press in
                 handlePlayerKeyPress(press)
             }
             .onChange(of: SourceSheetCoordinator.shared.isPresented) { _, presented in
-                if !presented, openRuleShopAfterSourceSheet {
-                    openRuleShopAfterSourceSheet = false
+                if !presented, menu.openRuleShopAfterSourceSheet {
+                    menu.openRuleShopAfterSourceSheet = false
                     environment.router.push(.pluginShop)
                 }
             }
@@ -465,10 +405,10 @@ struct PlayerScreen: View {
                 surface.hudToastMessage = toast
             }
         }
-        .onChange(of: activeSheet) { _, sheet in
+        .onChange(of: menu.activeSheet) { _, sheet in
             if sheet == .danmakuSettings {
                 if surface.isPlaying {
-                    resumesAfterDanmakuSettings = true
+                    menu.resumesAfterDanmakuSettings = true
                     surface.pause()
                 }
             }
@@ -476,14 +416,14 @@ struct PlayerScreen: View {
         .onChange(of: controller?.danmakuStatus) { _, status in
             switch status {
             case .unavailable, .failed:
-                danmakuEnabled = false
+                danmaku.danmakuEnabled = false
             case .idle, .loading, .ready, .empty, nil:
                 break
             }
         }
         // 退出全屏时把选集窗口收掉：它只属于横屏，留着会压在竖屏的选集区上。
         .onChange(of: isFullscreen) { _, fullscreen in
-            if !fullscreen, showsEpisodesPanel {
+            if !fullscreen, episodes.showsEpisodesPanel {
                 closeEpisodesPanel()
             }
             surface.requestRender()
@@ -504,7 +444,7 @@ struct PlayerScreen: View {
         .onChange(of: surface.isPlaying) { _, playing in
             // 无论播放还是暂停均跟随全局倒计时隐藏控制栏；状态切换时若控制栏可见则重算倒计时。
             updateIdleTimer()
-            if controlsVisible {
+            if controls.controlsVisible {
                 scheduleControlsHide()
             }
             pictureInPicture?.setPlaying(playing)
@@ -519,7 +459,7 @@ struct PlayerScreen: View {
                 syncNowPlaying()
             }
         }
-        .onChange(of: isScrubbing) { _, scrubbing in
+        .onChange(of: controls.isScrubbing) { _, scrubbing in
             if scrubbing {
                 showControls()
             } else {
@@ -555,7 +495,7 @@ struct PlayerScreen: View {
                 skipPill.isPlaybackReady = surface.hasStartedPlayback
                 skipPill.position = surface.currentTime
                 skipPill.duration = surface.duration
-                skipPill.isScrubbing = isScrubbing
+                skipPill.isScrubbing = controls.isScrubbing
                 skipPill.update()
                 // 「正在播放」每 2 秒同步一次进度：只在状态变化时写的话，
                 // 拖动进度、跨集以后控制中心那条进度会停在旧位置。
@@ -610,7 +550,7 @@ struct PlayerScreen: View {
                 pictureInPicture?.setAutomaticStartAllowed(false)
             }
         }
-        .onChange(of: isEditingSkipSeconds) { _, editing in
+        .onChange(of: controls.isEditingSkipSeconds) { _, editing in
             if editing {
                 showControls()
             } else {
@@ -623,27 +563,27 @@ struct PlayerScreen: View {
     private var screenLifecycleObservers: some View {
         playbackObservers
         // 自动隐藏：用 `.task(id:)` 而不是自建 Task，离开页面时系统会自己取消。
-        .task(id: menuOpen) {
-            guard menuOpen else { return }
+        .task(id: menu.menuOpen) {
+            guard menu.menuOpen else { return }
             // 看菜单还在不在：在就不收控制栏，收了就恢复自动隐藏。
-            while !Task.isCancelled && menuOpen {
+            while !Task.isCancelled && menu.menuOpen {
                 try? await Task.sleep(for: .milliseconds(300))
                 if SystemMenuProbe.isPresented {
-                    probeSawMenu = true
-                    probeLastSeen = Date()
-                } else if probeSawMenu, Date().timeIntervalSince(probeLastSeen) > 1.2 {
+                    menu.probeSawMenu = true
+                    menu.probeLastSeen = Date()
+                } else if menu.probeSawMenu, Date().timeIntervalSince(menu.probeLastSeen) > 1.2 {
                     // 菜单已经收了：控制栏恢复自动隐藏。
-                    menuOpen = false
-                    probeSawMenu = false
+                    menu.menuOpen = false
+                    menu.probeSawMenu = false
                     scheduleControlsHide()
-                } else if !probeSawMenu, Date().timeIntervalSince(menuOpenedAt) > 45 {
+                } else if !menu.probeSawMenu, Date().timeIntervalSince(menu.menuOpenedAt) > 45 {
                     // 探测器没认出来（换过实现就不一定认得出），留个上限，别把控制栏钉死。
-                    menuOpen = false
+                    menu.menuOpen = false
                     scheduleControlsHide()
                 }
             }
         }
-        .task(id: hideGeneration) {
+        .task(id: menu.hideGeneration) {
             guard canHideControls else { return }
             let seconds = Double(settings.playerControllerLayerDisappearTime) / 1000
             var remaining = seconds
@@ -664,7 +604,7 @@ struct PlayerScreen: View {
                     continue
                 }
                 withAnimation(.easeOut(duration: 0.2)) {
-                    controlsVisible = false
+                    controls.controlsVisible = false
                 }
                 return
             }
@@ -777,7 +717,7 @@ struct PlayerScreen: View {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
                                 dismissKeyboard()
-                                activeSheet = nil
+                                menu.activeSheet = nil
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 17, weight: .regular))
@@ -810,8 +750,8 @@ struct PlayerScreen: View {
             SyncPlaySheet(
                 settings: settings,
                 isPresented: Binding(
-                    get: { activeSheet == .syncPlay },
-                    set: { if !$0 { activeSheet = nil } }
+                    get: { menu.activeSheet == .syncPlay },
+                    set: { if !$0 { menu.activeSheet = nil } }
                 ),
                 surface: surface
             )
@@ -831,12 +771,12 @@ struct PlayerScreen: View {
         // 这样试不会把整个 View（含 @Environment 包装器）一起捕获。
         let settingsStore = settings
         let library = environment.library
-        danmakuEnabled = settingsStore.danmakuEnabled
+        danmaku.danmakuEnabled = settingsStore.danmakuEnabled
         applyAudioSessionPolicy()
-        playbackRate = Float(settingsStore.playSpeed)
+        playback.playbackRate = Float(settingsStore.playSpeed)
         // 默认视频比例：设置页选的那一档作为这次播放的起点，
         // 播放器里再改只影响这一次（与原版一样不写回设置）。
-        aspectRatioMode = settingsStore.defaultAspectRatio
+        playback.aspectRatioMode = settingsStore.defaultAspectRatio
         let created = PlayerController(
             bangumiID: bangumiID,
             episode: episode,
@@ -1129,12 +1069,12 @@ struct PlayerScreen: View {
             let totalWidth = max(1, containerSize.width)
             let totalHeight = max(1, containerSize.height)
             let leftWidth = max(1, totalWidth - Self.wideSidebarWidth(for: totalWidth))
-            let idealHeight = (leftWidth / max(aspectRatioMode.frameAspectRatio, 0.1)).rounded()
+            let idealHeight = (leftWidth / max(playback.aspectRatioMode.frameAspectRatio, 0.1)).rounded()
             let maxPlayerHeight = max(180, totalHeight - Self.minWideInfoHeight)
             let playerHeight = max(1, min(idealHeight, maxPlayerHeight))
             return leftWidth / playerHeight
         }
-        return aspectRatioMode.frameAspectRatio
+        return playback.aspectRatioMode.frameAspectRatio
     }
 
     /// SF Symbols 尺度与热区基准：常驻工具栏统一保持原版 18pt .medium，主播放键宽栏 20pt。
@@ -1291,7 +1231,7 @@ struct PlayerScreen: View {
                     .animation(.easeOut(duration: 0.2), value: controlsShown)
             }
 
-            if isTemporarySpeed {
+            if playback.isTemporarySpeed {
                 hudAtQuarter { temporarySpeedCapsule }
                     .transition(.opacity)
             }
@@ -1394,7 +1334,7 @@ struct PlayerScreen: View {
         )
             .onChanged { value in
                 let window = hostWindowSize(fallback: CGSize(width: width, height: height))
-                if isTemporarySpeed {
+                if playback.isTemporarySpeed {
                     dragAxis = .ignored
                     dragOriginOffset = 0
                     return
@@ -1460,7 +1400,7 @@ struct PlayerScreen: View {
                     let target = min(max(0, start + seconds), limit)
                     seekDragTarget = target
                     seekHUD = Int((target - start).rounded())
-                    if controlsVisible {
+                    if controls.controlsVisible {
                         noteInteraction()
                     }
                 case .brightness, .volume:
@@ -1509,7 +1449,7 @@ struct PlayerScreen: View {
 
     private var controlsShown: Bool {
         guard !isSurfaceLocked else { return false }
-        return controlsVisible || pinsControls
+        return controls.controlsVisible || pinsControls
     }
 
     private var pinsControls: Bool {
@@ -1691,8 +1631,8 @@ struct PlayerScreen: View {
             unlockAffordanceTask?.cancel()
             unlockAffordanceTask = nil
             unlockAffordanceShown = false
-            hideGeneration &+= 1
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+            menu.hideGeneration &+= 1
+            withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
         }
     }
 
@@ -2031,13 +1971,13 @@ struct PlayerScreen: View {
         }
         showControls()
         // 先作废按设置计时的那一条，免得两套计时同时跑。
-        hideGeneration &+= 1
-        let generation = hideGeneration
+        menu.hideGeneration &+= 1
+        let generation = menu.hideGeneration
         Task {
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled, surface.isPlaying else { return }
-            guard generation == hideGeneration, canHideControls else { return }
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+            guard generation == menu.hideGeneration, canHideControls else { return }
+            withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
         }
     }
 
@@ -2058,9 +1998,9 @@ struct PlayerScreen: View {
             danmakuFieldFocused = false
             return
         }
-        if controlsVisible {
+        if controls.controlsVisible {
             withAnimation(.easeOut(duration: 0.2)) {
-                controlsVisible = false
+                controls.controlsVisible = false
             }
         } else {
             showControls()
@@ -2087,24 +2027,24 @@ struct PlayerScreen: View {
     private func beginTemporarySpeed() {
         // 已经在临时倍速里就什么都不做：起点只记一次，
         // 重复调用会把 2x 记成起点，松手就回不到原来的速度。
-        guard !isTemporarySpeed else { return }
-        isTemporarySpeed = true
-        rateBeforeTemporarySpeed = playbackRate
+        guard !playback.isTemporarySpeed else { return }
+        playback.isTemporarySpeed = true
+        playback.rateBeforeTemporarySpeed = playback.playbackRate
         PlayerHaptics.bump()
         surface.setPlaybackRate(Float(settings.longPressSpeed))
     }
 
     private func endTemporarySpeed() {
-        guard isTemporarySpeed else { return }
-        isTemporarySpeed = false
-        surface.setPlaybackRate(rateBeforeTemporarySpeed)
+        guard playback.isTemporarySpeed else { return }
+        playback.isTemporarySpeed = false
+        surface.setPlaybackRate(playback.rateBeforeTemporarySpeed)
     }
 
     // MARK: - 控制栏自动隐藏
 
     private var canHideControls: Bool {
-        controlsVisible && controllerPhase == .ready && !isScrubbing && !isEditingSkipSeconds
-            && !danmakuFieldFocused && activeSheet == nil && !menuOpen
+        controls.controlsVisible && controllerPhase == .ready && !controls.isScrubbing && !controls.isEditingSkipSeconds
+            && !danmakuFieldFocused && menu.activeSheet == nil && !menu.menuOpen
     }
 
     /// 从菜单里开页面：菜单自己还要收一下，同一拍里改 presentation 会被吞掉，
@@ -2124,15 +2064,15 @@ struct PlayerScreen: View {
         showControls()
         if sheet == .danmakuSettings {
             if surface.isPlaying {
-                resumesAfterDanmakuSettings = true
+                menu.resumesAfterDanmakuSettings = true
                 surface.pause()
             } else {
-                resumesAfterDanmakuSettings = false
+                menu.resumesAfterDanmakuSettings = false
             }
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
-            activeSheet = sheet
+            menu.activeSheet = sheet
         }
     }
 
@@ -2182,13 +2122,13 @@ struct PlayerScreen: View {
 
     /// 按「控制栏消失时间」设置重新计时；不能隐藏时 `.task(id:)` 会直接返回。
     private func scheduleControlsHide() {
-        hideGeneration &+= 1
+        menu.hideGeneration &+= 1
     }
 
     private func showControls() {
-        if !controlsVisible {
+        if !controls.controlsVisible {
             withAnimation(.easeOut(duration: 0.2)) {
-                controlsVisible = true
+                controls.controlsVisible = true
             }
         }
         scheduleControlsHide()
@@ -2203,7 +2143,7 @@ struct PlayerScreen: View {
     /// 改成结构体是因为弹幕层要的项越来越多，一项一个参数会把调用点撑散。
     private var danmakuStyle: DanmakuOverlayView.Style {
         var style = DanmakuOverlayView.Style()
-        style.enabled = danmakuEnabled
+        style.enabled = danmaku.danmakuEnabled
         style.opacity = settings.danmakuOpacity
         style.fontSize = settings.danmakuFontSize
         style.area = settings.danmakuArea
@@ -2254,11 +2194,11 @@ struct PlayerScreen: View {
                     cookie: controller.playbackCookieHeader(for: text),
                     proxyURL: proxyURL,
                     shaderPaths: settings.playbackSuperResolutionMode.shaderPaths,
-                    fillMode: aspectRatioMode.fillMode,
-                    videoAspectOverride: aspectRatioMode.videoAspectOverride,
+                    fillMode: playback.aspectRatioMode.fillMode,
+                    videoAspectOverride: playback.aspectRatioMode.videoAspectOverride,
                     danmaku: controller.danmakuComments,
                     danmakuStyle: danmakuStyle,
-                    danmakuPlaybackRate: isTemporarySpeed ? settings.longPressSpeed : Double(playbackRate),
+                    danmakuPlaybackRate: playback.isTemporarySpeed ? settings.longPressSpeed : Double(playback.playbackRate),
                     danmakuTopInset: effectiveDanmakuTopInset(videoMinYInPlayerArea: videoMinYInPlayerArea),
                     hidesPointer: pointerCursorHidden && !controlsShown,
                     lowMemoryMode: settings.lowMemoryMode,
@@ -2553,18 +2493,18 @@ struct PlayerScreen: View {
 
     /// 用户选的那一档（选中的勾看它，不跟着倒数变）。
     private var sleepTimerRemaining: Int? {
-        guard let sleepTimerEnd else { return nil }
-        let diff = Int(sleepTimerEnd.timeIntervalSinceNow)
+        guard let menu.sleepTimerEnd else { return nil }
+        let diff = Int(menu.sleepTimerEnd.timeIntervalSinceNow)
         return max(0, diff)
     }
 
     private var sleepTimerMinutes: Int? {
-        sleepTimerChosenMinutes
+        menu.sleepTimerChosenMinutes
     }
 
     /// 档位保持固定；正在倒数的那一项标题实时显示 mm:ss。
     private func sleepTimerItemTitle(_ minutes: Int) -> String {
-        if sleepTimerChosenMinutes == minutes,
+        if menu.sleepTimerChosenMinutes == minutes,
            let remaining = sleepTimerRemaining {
             return String(format: "%02d:%02d", remaining / 60, remaining % 60)
         }
@@ -2574,15 +2514,15 @@ struct PlayerScreen: View {
     /// 到点暂停。定时器是一次性的 Task，改定或取消都要把上一个收掉。
     private func startSleepTimer(minutes: Int) {
         noteInteraction()
-        sleepTimerTask?.cancel()
+        menu.sleepTimerTask?.cancel()
         let seconds = Double(minutes * 60)
-        sleepTimerEnd = Date().addingTimeInterval(seconds)
-        sleepTimerChosenMinutes = minutes
-        sleepTimerTask = Task { @MainActor in
+        menu.sleepTimerEnd = Date().addingTimeInterval(seconds)
+        menu.sleepTimerChosenMinutes = minutes
+        menu.sleepTimerTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            sleepTimerEnd = nil
-            sleepTimerChosenMinutes = nil
+            menu.sleepTimerEnd = nil
+            menu.sleepTimerChosenMinutes = nil
             surface.pause()
             // 定时关闭那句跟倍速、收藏同一条线（LP 4668）。
             surface.hudToastMessage = String(localized: "定时关闭：已暂停")
@@ -2592,10 +2532,10 @@ struct PlayerScreen: View {
     }
 
     private func cancelSleepTimer() {
-        sleepTimerTask?.cancel()
-        sleepTimerTask = nil
-        sleepTimerEnd = nil
-        sleepTimerChosenMinutes = nil
+        menu.sleepTimerTask?.cancel()
+        menu.sleepTimerTask = nil
+        menu.sleepTimerEnd = nil
+        menu.sleepTimerChosenMinutes = nil
     }
 
     /// 远程投屏：AirPlay / DLNA 二选一，版面见 `CastSheet`（design-cast.md）。
@@ -2664,7 +2604,7 @@ struct PlayerScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        activeSheet = nil
+                        menu.activeSheet = nil
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 17, weight: .regular))
@@ -2679,8 +2619,8 @@ struct PlayerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onDisappear {
             // 关掉时把「已复制」与定时器收干净，下次打开不带着上一次的状态。
-            mediaURLCopiedTask?.cancel()
-            mediaURLCopied = false
+            menu.mediaURLCopiedTask?.cancel()
+            menu.mediaURLCopied = false
         }
         .presentationDetents([.medium, .large])
     }
@@ -2730,12 +2670,12 @@ struct PlayerScreen: View {
             guard let urlString else { return }
             UIPasteboard.general.string = urlString
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            mediaURLCopied = true
-            mediaURLCopiedTask?.cancel()
-            mediaURLCopiedTask = Task { @MainActor in
+            menu.mediaURLCopied = true
+            menu.mediaURLCopiedTask?.cancel()
+            menu.mediaURLCopiedTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard !Task.isCancelled else { return }
-                mediaURLCopied = false
+                menu.mediaURLCopied = false
             }
         } label: {
             HStack(spacing: 16) {
@@ -2743,13 +2683,13 @@ struct PlayerScreen: View {
                     .font(.footnote)
                     .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
                 Spacer(minLength: 12)
-                Text(mediaURLCopied ? "已复制" : (urlString ?? "—"))
+                Text(menu.mediaURLCopied ? "已复制" : (urlString ?? "—"))
                     .font(.system(size: 15).monospacedDigit())
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .multilineTextAlignment(.trailing)
                     .foregroundStyle(
-                        mediaURLCopied
+                        menu.mediaURLCopied
                             ? KazumiPalette.accent(for: colorScheme)
                             : Color.primary
                     )
@@ -2761,7 +2701,7 @@ struct PlayerScreen: View {
         .buttonStyle(.plain)
         .disabled(urlString == nil)
         .accessibilityLabel("媒体地址")
-        .accessibilityValue(mediaURLCopied ? "已复制" : (urlString ?? String(localized: "不可用")))
+        .accessibilityValue(menu.mediaURLCopied ? "已复制" : (urlString ?? String(localized: "不可用")))
         .accessibilityHint("点按复制完整地址")
     }
 
@@ -2793,15 +2733,15 @@ struct PlayerScreen: View {
             noteInteraction()
             handleDanmakuButton()
         } content: {
-            Image(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+            Image(systemName: danmaku.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
                 .playerIcon(
                     pointSize: l2SymbolSize,
                     weight: .medium,
-                    optical: danmakuEnabled ? .solid : .standard
+                    optical: danmaku.danmakuEnabled ? .solid : .standard
                 )
                 .foregroundStyle(.white)
         }
-        .accessibilityLabel(danmakuEnabled ? String(localized: "关闭弹幕") : String(localized: "打开弹幕"))
+        .accessibilityLabel(danmaku.danmakuEnabled ? String(localized: "关闭弹幕") : String(localized: "打开弹幕"))
     }
 
     /// 全屏弹幕设置按钮（位于弹幕开关右侧）。
@@ -2819,8 +2759,8 @@ struct PlayerScreen: View {
     }
 
     private func handleDanmakuButton() {
-        if danmakuEnabled {
-            danmakuEnabled = false
+        if danmaku.danmakuEnabled {
+            danmaku.danmakuEnabled = false
             return
         }
         if controller?.danmakuStatus == .loading {
@@ -2828,7 +2768,7 @@ struct PlayerScreen: View {
             return
         }
         if let comments = controller?.danmakuComments, !comments.isEmpty {
-            danmakuEnabled = true
+            danmaku.danmakuEnabled = true
             return
         }
         openSheet(.danmakuSource)
@@ -2859,12 +2799,12 @@ struct PlayerScreen: View {
             animeEpisodes: animeEpisodes
         ) {
         case .loaded:
-            danmakuEnabled = true
+            danmaku.danmakuEnabled = true
             return nil
         case .empty:
             return nil
         case .failed(let message):
-            danmakuEnabled = false
+            danmaku.danmakuEnabled = false
             return message
         }
     }
@@ -2922,7 +2862,7 @@ struct PlayerScreen: View {
             },
             SystemMenuButton.Item(title: String(localized: "弹幕检索"), symbol: "bubble.left.and.bubble.right") {
                 closeMenu()
-                resumesAfterDanmakuSearch = true
+                menu.resumesAfterDanmakuSearch = true
                 surface.pause()
                 openSheet(.danmakuSource)
             },
@@ -2951,10 +2891,10 @@ struct PlayerScreen: View {
             SystemMenuButton.Item(
                 title: String(localized: "视频比例"),
                 symbol: "aspectratio",
-                subtitle: aspectRatioMode.label,
+                subtitle: playback.aspectRatioMode.label,
                 selection: .init(options: PlayerAspectRatioMode.allCases.map { mode in
-                    .init(title: mode.label, isSelected: aspectRatioMode == mode) {
-                        aspectRatioMode = mode
+                    .init(title: mode.label, isSelected: playback.aspectRatioMode == mode) {
+                        playback.aspectRatioMode = mode
                     }
                 })
             ) {},
@@ -2985,16 +2925,16 @@ struct PlayerScreen: View {
 
     private func pinControlsWhileMenuOpen() {
         showControls()
-        menuOpen = true
-        probeSawMenu = false
-        menuOpenedAt = Date()
-        probeLastSeen = Date()
-        hideGeneration &+= 1
+        menu.menuOpen = true
+        menu.probeSawMenu = false
+        menu.menuOpenedAt = Date()
+        menu.probeLastSeen = Date()
+        menu.hideGeneration &+= 1
     }
 
     private func closeMenu() {
-        menuOpen = false
-        probeSawMenu = false
+        menu.menuOpen = false
+        menu.probeSawMenu = false
     }
 
     private func errorOverlay(_ message: String, controller: PlayerController) -> some View {
@@ -3163,9 +3103,9 @@ struct PlayerScreen: View {
                 externalSeekTarget: seekDragTarget,
                 skipSegments: activeSegments,
                 markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
-                isScrubbing: $isScrubbing,
-                scrubValue: $scrubValue,
-                scrubFingerX: $scrubFingerX,
+                isScrubbing: Binding(get: { controls.isScrubbing }, set: { controls.isScrubbing = $0 }),
+                scrubValue: Binding(get: { controls.scrubValue }, set: { controls.scrubValue = $0 }),
+                scrubFingerX: Binding(get: { controls.scrubFingerX }, set: { controls.scrubFingerX = $0 }),
                 onScrub: onScrub,
                 formatTime: timeText
             )
@@ -3207,8 +3147,8 @@ struct PlayerScreen: View {
             surface: surface,
             isVisible: controlsShown,
             externalSeekTarget: seekDragTarget,
-            isScrubbing: isScrubbing,
-            scrubValue: scrubValue,
+            isScrubbing: controls.isScrubbing,
+            scrubValue: controls.scrubValue,
             formatTime: timeText
         )
     }
@@ -3376,7 +3316,7 @@ struct PlayerScreen: View {
                 selection: .init(options: PlaybackSpeed.all.map { rate in
                     .init(
                         title: speedText(rate),
-                        isSelected: abs(playbackRate - Float(rate)) < 0.01
+                        isSelected: abs(playback.playbackRate - Float(rate)) < 0.01
                     ) {
                         applySpeed(Float(rate))
                         noteInteraction()
@@ -3384,7 +3324,7 @@ struct PlayerScreen: View {
                 }),
                 title: nil,
                 symbol: "speedometer",
-                accessibilityLabel: String(localized: "倍速 \(String(describing: speedText(Double(playbackRate))))"),
+                accessibilityLabel: String(localized: "倍速 \(String(describing: speedText(Double(playback.playbackRate))))"),
                 symbolSize: l2ComplexSymbolSize,
                 symbolWeight: .medium,
                 symbolOptical: .standard,
@@ -3396,7 +3336,7 @@ struct PlayerScreen: View {
 
     private var episodesButton: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
-            if showsEpisodesPanel {
+            if episodes.showsEpisodesPanel {
                 closeEpisodesPanel()
             } else {
                 openEpisodesPanel()
@@ -3433,13 +3373,13 @@ struct PlayerScreen: View {
         showControls()
         pinControlsWhileMenuOpen()
         withAnimation(.easeOut(duration: 0.12)) {
-            showsEpisodesPanel = true
+            episodes.showsEpisodesPanel = true
         }
     }
 
     private func closeEpisodesPanel() {
         withAnimation(.easeOut(duration: 0.12)) {
-            showsEpisodesPanel = false
+            episodes.showsEpisodesPanel = false
         }
         closeMenu()
     }
@@ -3449,7 +3389,7 @@ struct PlayerScreen: View {
         HStack(spacing: 0) {
             TextField(
                 "",
-                text: $danmakuDraft,
+                text: Binding(get: { danmaku.danmakuDraft }, set: { danmaku.danmakuDraft = $0 }),
                 prompt: Text("发个友善的弹幕见证当下")
                     .foregroundStyle(.white.opacity(0.7))
             )
@@ -3459,7 +3399,7 @@ struct PlayerScreen: View {
             .focused($danmakuFieldFocused)
             .submitLabel(.send)
             .onSubmit { sendDanmaku() }
-            .disabled(!danmakuEnabled)
+            .disabled(!danmaku.danmakuEnabled)
             .padding(.leading, 10)
             .padding(.trailing, 10)
             .onChange(of: danmakuFieldFocused) { _, focused in
@@ -3467,11 +3407,11 @@ struct PlayerScreen: View {
                     showControls()
                     if surface.isPlaying {
                         surface.pause()
-                        pausedForDanmakuInput = true
+                        danmaku.pausedForDanmakuInput = true
                     }
                 } else {
-                    if pausedForDanmakuInput {
-                        pausedForDanmakuInput = false
+                    if danmaku.pausedForDanmakuInput {
+                        danmaku.pausedForDanmakuInput = false
                         let atEnd = surface.duration > 0
                             && surface.currentTime >= surface.duration - 0.5
                         if controllerPhase == .ready, !atEnd, !surface.isPlaying {
@@ -3506,7 +3446,7 @@ struct PlayerScreen: View {
                             topTrailingRadius: 10,
                             style: .continuous
                         )
-                        .fill(.black.opacity(danmakuEnabled ? 0.18 : 0.10))
+                        .fill(.black.opacity(danmaku.danmakuEnabled ? 0.18 : 0.10))
                     }
                     .contentShape(Rectangle())
             }
@@ -3515,12 +3455,12 @@ struct PlayerScreen: View {
             .accessibilityLabel(danmakuFieldFocused ? String(localized: "取消") : String(localized: "发送弹幕"))
         }
         .frame(height: 33)
-        .background(.white.opacity(danmakuEnabled ? 0.38 : 0.18),
+        .background(.white.opacity(danmaku.danmakuEnabled ? 0.38 : 0.18),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var canSendDanmaku: Bool {
-        danmakuEnabled && !danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        danmaku.danmakuEnabled && !danmaku.danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func endDanmakuInput() {
@@ -3530,10 +3470,10 @@ struct PlayerScreen: View {
     }
 
     private func sendDanmaku() {
-        let text = danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard danmakuEnabled, !text.isEmpty else { return }
+        let text = danmaku.danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard danmaku.danmakuEnabled, !text.isEmpty else { return }
         surface.danmakuOverlay?.sendLocal(text: text)
-        danmakuDraft = ""
+        danmaku.danmakuDraft = ""
         danmakuFieldFocused = false
         noteInteraction()
         showControlsBriefly()
@@ -3553,9 +3493,9 @@ struct PlayerScreen: View {
             height: height,
             skipSegments: skipSegments,
             markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
-            isScrubbing: $isScrubbing,
-            scrubValue: $scrubValue,
-            scrubFingerX: $scrubFingerX,
+            isScrubbing: Binding(get: { controls.isScrubbing }, set: { controls.isScrubbing = $0 }),
+            scrubValue: Binding(get: { controls.scrubValue }, set: { controls.scrubValue = $0 }),
+            scrubFingerX: Binding(get: { controls.scrubFingerX }, set: { controls.scrubFingerX = $0 }),
             onScrub: onScrub,
             formatTime: timeText
         )
@@ -3564,7 +3504,7 @@ struct PlayerScreen: View {
     private func speedText(_ value: Double) -> String { PlaybackSpeed.label(value) }
 
     private func applySpeed(_ rate: Float) {
-        playbackRate = rate
+        playback.playbackRate = rate
         surface.setPlaybackRate(rate)
         // 倍速指示跟长按倍速胶囊同一条线（画面 1/4 处），LP 4668。
         surface.hudToastMessage = PlaybackSpeed.label(Double(rate))
@@ -3572,11 +3512,11 @@ struct PlayerScreen: View {
 
     private func onScrub(_ editing: Bool) {
         if editing {
-            scrubValue = surface.currentTime
-            isScrubbing = true
+            controls.scrubValue = surface.currentTime
+            controls.isScrubbing = true
         } else {
-            surface.seek(to: scrubValue)
-            isScrubbing = false
+            surface.seek(to: controls.scrubValue)
+            controls.isScrubbing = false
         }
         PlayerHaptics.tap()
     }
@@ -4121,7 +4061,7 @@ struct PlayerScreen: View {
     /// 「跳过秒数」弹框：对应原版 player_item_panel 的 _showForwardChange。
     @ViewBuilder
     private var skipSecondsDialog: some View {
-        if isEditingSkipSeconds {
+        if controls.isEditingSkipSeconds {
             ZStack {
                 Color.black.opacity(0.4)
                     .ignoresSafeArea()
@@ -4130,14 +4070,14 @@ struct PlayerScreen: View {
                     Text("跳过秒数")
                         .font(.headline)
                     HStack(spacing: 8) {
-                        TextField("秒", text: $skipSecondsInput)
+                        TextField("秒", text: Binding(get: { controls.skipSecondsInput }, set: { controls.skipSecondsInput = $0 }))
                             .keyboardType(.decimalPad)
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.leading)
                         Text("秒")
                             .foregroundStyle(.secondary)
                     }
-                    if let error = skipSecondsError {
+                    if let error = controls.skipSecondsError {
                         Text(error)
                             .font(.caption)
                             .foregroundStyle(.red)
@@ -4164,31 +4104,31 @@ struct PlayerScreen: View {
     }
 
     private func presentSkipSecondsDialog() {
-        skipSecondsInput = "\(settings.buttonSkipTime)"
-        skipSecondsError = nil
+        controls.skipSecondsInput = "\(settings.buttonSkipTime)"
+        controls.skipSecondsError = nil
         withAnimation(.easeOut(duration: 0.15)) {
-            isEditingSkipSeconds = true
+            controls.isEditingSkipSeconds = true
         }
     }
 
     private func dismissSkipSecondsDialog() {
         withAnimation(.easeOut(duration: 0.15)) {
-            isEditingSkipSeconds = false
+            controls.isEditingSkipSeconds = false
         }
     }
 
     private func commitSkipSeconds() {
-        let normalized = skipSecondsInput
+        let normalized = controls.skipSecondsInput
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "。", with: ".")
             .replacingOccurrences(of: ",", with: ".")
         guard let rawValue = Double(normalized), rawValue.isFinite else {
-            skipSecondsError = String(localized: "请输入数字")
+            controls.skipSecondsError = String(localized: "请输入数字")
             return
         }
         let value = Int(rawValue.rounded(.toNearestOrAwayFromZero))
         guard value > 0 else {
-            skipSecondsError = String(localized: "请输入大于0的数字")
+            controls.skipSecondsError = String(localized: "请输入大于0的数字")
             return
         }
         settings.buttonSkipTime = value
@@ -4352,11 +4292,11 @@ struct PlayerScreen: View {
     private func wideDownloadButton(_ controller: PlayerController, accent: Color) -> some View {
         let hasEpisodes = !controller.episodes.isEmpty
         return Group {
-            if isChoosingDownloads {
+            if episodes.isChoosingDownloads {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
-                        isChoosingDownloads = false
-                        downloadSelection.removeAll()
+                        episodes.isChoosingDownloads = false
+                        episodes.downloadSelection.removeAll()
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -4379,12 +4319,12 @@ struct PlayerScreen: View {
                 Menu {
                     Button {
                         guard hasEpisodes else { return }
-                        if detailTab != .episodes {
-                            detailTab = .episodes
+                        if episodes.detailTab != .episodes {
+                            episodes.detailTab = .episodes
                         }
                         withAnimation(.easeOut(duration: 0.18)) {
-                            isChoosingDownloads = true
-                            downloadSelection.removeAll()
+                            episodes.isChoosingDownloads = true
+                            episodes.downloadSelection.removeAll()
                         }
                     } label: {
                         Label("选择剧集缓存", systemImage: "checklist")
@@ -4430,7 +4370,7 @@ struct PlayerScreen: View {
                     .padding(.top, 6)
             }
 
-            Picker("", selection: $detailTab) {
+            Picker("", selection: Binding(get: { episodes.detailTab }, set: { episodes.detailTab = $0 })) {
                 ForEach(PlayerDetailTab.allCases) { tab in
                     Text(LocalizedStringKey(tab.rawValue)).tag(tab)
                 }
@@ -4439,15 +4379,15 @@ struct PlayerScreen: View {
             .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 8)
-            .onChange(of: detailTab) { _, tab in
+            .onChange(of: episodes.detailTab) { _, tab in
                 if tab == .comments {
                     ensureDefaultCommentEpisode(controller)
                     loadCommentsIfNeeded()
                 }
             }
-            .onChange(of: isCommentsAscending) { _, _ in applyCommentsSort() }
+            .onChange(of: commentsModel.isCommentsAscending) { _, _ in applyCommentsSort() }
 
-            switch detailTab {
+            switch episodes.detailTab {
             case .episodes:
                 episodesPane(controller)
             case .comments:
@@ -4539,7 +4479,7 @@ struct PlayerScreen: View {
                         Button {
                             guard index != controller.selectedRoad else { return }
                             persistProgress(controller)
-                            downloadSelection.removeAll()
+                            episodes.downloadSelection.removeAll()
                             surface.prepareForNewEpisode()
                             Task { await controller.selectRoad(index) }
                         } label: {
@@ -4559,7 +4499,7 @@ struct PlayerScreen: View {
                         Button {
                             guard plugin.name != currentPlugin else { return }
                             persistProgress(controller)
-                            downloadSelection.removeAll()
+                            episodes.downloadSelection.removeAll()
                             surface.prepareForNewEpisode()
                             Task {
                                 await controller.switchPlugin(
@@ -4650,11 +4590,11 @@ struct PlayerScreen: View {
     private func episodeDownloadHeaderButton(_ controller: PlayerController, accent: Color) -> some View {
         let hasEpisodes = !controller.episodes.isEmpty
         return Group {
-            if isChoosingDownloads {
+            if episodes.isChoosingDownloads {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
-                        isChoosingDownloads = false
-                        downloadSelection.removeAll()
+                        episodes.isChoosingDownloads = false
+                        episodes.downloadSelection.removeAll()
                     }
                 } label: {
                     Image(systemName: "arrow.down.circle.fill")
@@ -4671,12 +4611,12 @@ struct PlayerScreen: View {
                 Menu {
                     Button {
                         guard hasEpisodes else { return }
-                        if detailTab != .episodes {
-                            detailTab = .episodes
+                        if episodes.detailTab != .episodes {
+                            episodes.detailTab = .episodes
                         }
                         withAnimation(.easeOut(duration: 0.18)) {
-                            isChoosingDownloads = true
-                            downloadSelection.removeAll()
+                            episodes.isChoosingDownloads = true
+                            episodes.downloadSelection.removeAll()
                         }
                     } label: {
                         Label("选择剧集缓存", systemImage: "checklist")
@@ -4737,7 +4677,7 @@ struct PlayerScreen: View {
         let total = controller.episodes.count
         let pageSize = 100
         let pages = max(1, (total + pageSize - 1) / pageSize)
-        let currentPage = min(episodeGridPage, max(0, pages - 1))
+        let currentPage = min(episodes.episodeGridPage, max(0, pages - 1))
         let lo = currentPage * pageSize
         let hi = min(total, lo + pageSize)
         let pageSelection = SystemMenuButton.Selection(options: (0 ..< pages).map { page in
@@ -4745,9 +4685,9 @@ struct PlayerScreen: View {
             let b = min(total, (page + 1) * pageSize)
             return SystemMenuButton.Selection.Option(
                 title: String(localized: "\(String(describing: a))–\(String(describing: b)) 集"),
-                isSelected: episodeGridPage == page
+                isSelected: episodes.episodeGridPage == page
             ) {
-                episodeGridPage = page
+                episodes.episodeGridPage = page
             }
         })
         let pageTitle = String(localized: "\(String(describing: lo + 1))–\(String(describing: hi)) 集")
@@ -4757,7 +4697,7 @@ struct PlayerScreen: View {
         // 非全屏态下 `episodeAreaHeader` 已承载线路/规则快切与下载入口；此处仅在全屏抽屉、多页分块或下载多选态展示操作条。
         let showsSecondaryToolbar = isFullscreen
             ? (total > 0 || controller.roads.count > 1 || pages > 1)
-            : (pages > 1 || isChoosingDownloads)
+            : (pages > 1 || episodes.isChoosingDownloads)
 
         VStack(spacing: 0) {
             if showsSecondaryToolbar {
@@ -4765,7 +4705,7 @@ struct PlayerScreen: View {
                     if isFullscreen && (controller.roads.count > 1 || Self.selectedRoadHasNoName(controller)) {
                         roadMenu(controller)
                     }
-                    if pages > 1 && !isChoosingDownloads {
+                    if pages > 1 && !episodes.isChoosingDownloads {
                         Group {
                             if isFullscreen {
                                 SystemMenuButton(
@@ -4790,7 +4730,7 @@ struct PlayerScreen: View {
                         .frame(height: 44)
                     }
                     Spacer(minLength: 0)
-                    if isChoosingDownloads {
+                    if episodes.isChoosingDownloads {
                         downloadSelectionActions(controller)
                     } else if isFullscreen && total > 0 {
                         downloadEntryButton(controller)
@@ -4827,16 +4767,16 @@ struct PlayerScreen: View {
                             ForEach(lo ..< hi, id: \.self) { index in
                                 Button {
                                     let number = index + 1
-                                    if isChoosingDownloads {
+                                    if episodes.isChoosingDownloads {
                                         let lite = environment.downloads.liteStatus(
                                             recordKey: downloadRecordKey(controller),
                                             number: number
                                         )
                                         guard lite != .downloaded, lite != .queued, !lite.isDownloading else { return }
-                                        if downloadSelection.contains(number) {
-                                            downloadSelection.remove(number)
+                                        if episodes.downloadSelection.contains(number) {
+                                            episodes.downloadSelection.remove(number)
                                         } else {
-                                            downloadSelection.insert(number)
+                                            episodes.downloadSelection.insert(number)
                                         }
                                     } else {
                                         if controller.isOfflineEpisodeList,
@@ -4850,7 +4790,7 @@ struct PlayerScreen: View {
                                 }
                                 .buttonStyle(PlayerPressStyle())
                                 .contextMenu {
-                                    if !isChoosingDownloads, (settings.bangumiSyncEnable || settings.bangumiAutoMarkWatched) {
+                                    if !episodes.isChoosingDownloads, (settings.bangumiSyncEnable || settings.bangumiAutoMarkWatched) {
                                         Button {
                                             Task {
                                                 await environment.bangumiProgress.markManually(
@@ -4881,14 +4821,14 @@ struct PlayerScreen: View {
             }
         }
         .onChange(of: controller.selectedRoad) {
-            downloadSelection.removeAll()
+            episodes.downloadSelection.removeAll()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             // 进来就把当前集那一块翻出来，不用用户再去找
             if total > 0 {
                 let page = max(0, (controller.currentEpisode - 1) / pageSize)
-                episodeGridPage = page
+                episodes.episodeGridPage = page
             }
         }
     }
@@ -4898,15 +4838,15 @@ struct PlayerScreen: View {
         let number = index + 1
         let isCurrent = number == controller.currentEpisode
         // 选择态里正在播改成描边，不然跟「已选」分不清（Colo 5090）。
-        let isSelected = isChoosingDownloads && downloadSelection.contains(number)
+        let isSelected = episodes.isChoosingDownloads && episodes.downloadSelection.contains(number)
         let lite = environment.downloads.liteStatus(recordKey: downloadRecordKey(controller), number: number)
         // 在线列表没抓到、退回下载记录时，没下好的集是空格子（Colo v3 第 9 条）。
         let missing = controller.isOfflineEpisodeList
             && !(controller.episodes.indices.contains(index) && !controller.episodes[index].isEmpty)
-        let solid = isCurrent && !isChoosingDownloads ? true : isSelected
+        let solid = isCurrent && !episodes.isChoosingDownloads ? true : isSelected
 
         return Text("\(number)")
-            .font(.subheadline.monospacedDigit().weight(solid || (isCurrent && isChoosingDownloads) ? .semibold : .regular))
+            .font(.subheadline.monospacedDigit().weight(solid || (isCurrent && episodes.isChoosingDownloads) ? .semibold : .regular))
             .foregroundStyle(cellForeground(solid: solid, isCurrent: isCurrent, lite: lite))
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
@@ -4964,7 +4904,7 @@ struct PlayerScreen: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(cellStroke(solid: solid, isCurrent: isCurrent), lineWidth: isCurrent && isChoosingDownloads ? 1.5 : 0.5)
+                    .stroke(cellStroke(solid: solid, isCurrent: isCurrent), lineWidth: isCurrent && episodes.isChoosingDownloads ? 1.5 : 0.5)
             )
             // 已下载 / 排队中的格子不让点，但颜色不变浅（LP 5187）。
             .opacity(missing ? 0.45 : 1)
@@ -4986,7 +4926,7 @@ struct PlayerScreen: View {
     /// 描边：实心时不描；选择态里正在播描主题色，其余跟系统分隔线。
     private func cellStroke(solid: Bool, isCurrent: Bool) -> Color {
         if solid { return .clear }
-        if isCurrent && isChoosingDownloads { return Color.accentColor }
+        if isCurrent && episodes.isChoosingDownloads { return Color.accentColor }
         return Color(.separator)
     }
 
@@ -4996,8 +4936,8 @@ struct PlayerScreen: View {
     private func downloadEntryButton(_ controller: PlayerController) -> some View {
         Button {
             withAnimation(.easeOut(duration: 0.18)) {
-                isChoosingDownloads = true
-                downloadSelection.removeAll()
+                episodes.isChoosingDownloads = true
+                episodes.downloadSelection.removeAll()
             }
         } label: {
             Image(systemName: "arrow.down.circle")
@@ -5022,13 +4962,13 @@ struct PlayerScreen: View {
         let recordKey = downloadRecordKey(controller)
         let downloaded = environment.downloads.downloadedNumbers(recordKey: recordKey)
         let selectable = max(0, controller.episodes.count - downloaded.count)
-        let allSelected = selectable > 0 && downloadSelection.count >= selectable
+        let allSelected = selectable > 0 && episodes.downloadSelection.count >= selectable
 
         return HStack(spacing: 4) {
             Button("取消") {
                 withAnimation(.easeOut(duration: 0.18)) {
-                    isChoosingDownloads = false
-                    downloadSelection.removeAll()
+                    episodes.isChoosingDownloads = false
+                    episodes.downloadSelection.removeAll()
                 }
             }
             .buttonStyle(PlayerPressStyle())
@@ -5039,9 +4979,9 @@ struct PlayerScreen: View {
             Button(allSelected ? "取消全选" : "全选") {
                 // 两个词都占位，按钮不跳（Colo 5090）。
                 if allSelected {
-                    downloadSelection.removeAll()
+                    episodes.downloadSelection.removeAll()
                 } else {
-                    downloadSelection = Set(1 ... max(1, controller.episodes.count))
+                    episodes.downloadSelection = Set(1 ... max(1, controller.episodes.count))
                         .subtracting(downloaded)
                 }
             }
@@ -5054,7 +4994,7 @@ struct PlayerScreen: View {
             Button {
                 startSelectedDownloads(controller)
             } label: {
-                Text(downloadSelection.isEmpty ? "下载" : String(localized: "下载 \(String(describing: downloadSelection.count)) 集"))
+                Text(episodes.downloadSelection.isEmpty ? "下载" : String(localized: "下载 \(String(describing: episodes.downloadSelection.count)) 集"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -5067,9 +5007,9 @@ struct PlayerScreen: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PlayerPressStyle())
-            .disabled(downloadSelection.isEmpty)
-            .opacity(downloadSelection.isEmpty ? 0.4 : 1)
-            .accessibilityLabel(String(localized: "下载选中的 \(String(describing: downloadSelection.count)) 集"))
+            .disabled(episodes.downloadSelection.isEmpty)
+            .opacity(episodes.downloadSelection.isEmpty ? 0.4 : 1)
+            .accessibilityLabel(String(localized: "下载选中的 \(String(describing: episodes.downloadSelection.count)) 集"))
         }
     }
 
@@ -5087,7 +5027,7 @@ struct PlayerScreen: View {
         let roadIndex = controller.selectedRoad
         guard controller.roads.indices.contains(roadIndex) else { return }
         let pages = controller.roads[roadIndex].data
-        let items: [(number: Int, title: String, pageURL: String)] = downloadSelection.sorted().compactMap { number in
+        let items: [(number: Int, title: String, pageURL: String)] = episodes.downloadSelection.sorted().compactMap { number in
             let index = number - 1
             guard pages.indices.contains(index) else { return nil }
             let title = controller.episodes.indices.contains(index) ? controller.episodes[index] : ""
@@ -5116,8 +5056,8 @@ struct PlayerScreen: View {
         )
         surface.hudToastMessage = String(localized: "已加入下载队列（\(items.count) 集）")
         withAnimation(.easeOut(duration: 0.18)) {
-            isChoosingDownloads = false
-            downloadSelection.removeAll()
+            episodes.isChoosingDownloads = false
+            episodes.downloadSelection.removeAll()
         }
     }
 
@@ -5128,13 +5068,13 @@ struct PlayerScreen: View {
             HStack(spacing: 6) {
                 SwiftSelectionMenuButton(
                     selection: commentEpisodeSelection(),
-                    title: commentEpisode.map { String(localized: "第 \(String(describing: $0)) 集") } ?? String(localized: "第 — 集"),
-                    accessibilityLabel: commentEpisode.map { String(localized: "当前查看第 \(String(describing: $0)) 集评论") } ?? String(localized: "当前查看集数评论")
+                    title: commentsModel.commentEpisode.map { String(localized: "第 \(String(describing: $0)) 集") } ?? String(localized: "第 — 集"),
+                    accessibilityLabel: commentsModel.commentEpisode.map { String(localized: "当前查看第 \(String(describing: $0)) 集评论") } ?? String(localized: "当前查看集数评论")
                 )
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(height: 44)
 
-                Text(commentTotal == 0 ? String(localized: "暂无评论") : String(localized: "\(String(describing: commentTotal)) 条"))
+                Text(commentsModel.commentTotal == 0 ? String(localized: "暂无评论") : String(localized: "\(String(describing: commentsModel.commentTotal)) 条"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -5147,20 +5087,20 @@ struct PlayerScreen: View {
                     selection: .init(options: [
                         SystemMenuButton.Selection.Option(
                             title: String(localized: "最新优先"),
-                            isSelected: !isCommentsAscending
+                            isSelected: !commentsModel.isCommentsAscending
                         ) {
-                            if isCommentsAscending { isCommentsAscending = false }
+                            if commentsModel.isCommentsAscending { commentsModel.isCommentsAscending = false }
                             applyCommentsSort()
                         },
                         SystemMenuButton.Selection.Option(
                             title: String(localized: "最早优先"),
-                            isSelected: isCommentsAscending
+                            isSelected: commentsModel.isCommentsAscending
                         ) {
-                            if !isCommentsAscending { isCommentsAscending = true }
+                            if !commentsModel.isCommentsAscending { commentsModel.isCommentsAscending = true }
                             applyCommentsSort()
                         },
                     ]),
-                    title: isCommentsAscending ? "最早优先" : "最新优先",
+                    title: commentsModel.isCommentsAscending ? "最早优先" : "最新优先",
                     accessibilityLabel: String(localized: "评论排序")
                 )
                 .fixedSize(horizontal: true, vertical: false)
@@ -5180,13 +5120,13 @@ struct PlayerScreen: View {
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(isLoadingComments)
+                .disabled(commentsModel.isLoadingComments)
                 .accessibilityLabel(String(localized: "刷新评论"))
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
 
-            if isLoadingComments && comments.isEmpty {
+            if commentsModel.isLoadingComments && commentsModel.comments.isEmpty {
                 VStack(spacing: 10) {
                     ProgressView()
                     Text("正在加载评论…")
@@ -5194,8 +5134,8 @@ struct PlayerScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if comments.isEmpty {
-                if commentLoadFailed {
+            } else if commentsModel.comments.isEmpty {
+                if commentsModel.commentLoadFailed {
                     VStack(spacing: 10) {
                         Text("评论暂时未能加载")
                             .font(.subheadline.weight(.medium))
@@ -5228,7 +5168,7 @@ struct PlayerScreen: View {
                         // 必须写 alignment: .leading：LazyVStack 默认居中，整条评论（连头像）
                         // 会被摆到屏幕中间（LP 3389 / Colo 3390）。
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(comments) { comment in
+                            ForEach(commentsModel.comments) { comment in
                                 CommentRowView(
                                     comment: comment,
                                     score: comment.rate > 0 ? comment.rate : nil,
@@ -5241,8 +5181,8 @@ struct PlayerScreen: View {
 
                                 Divider().padding(.leading, 16)
                             }
-                            if commentTotal > comments.count {
-                                Text(String(localized: "已显示 \(String(describing: comments.count)) / \(String(describing: commentTotal)) 条评论"))
+                            if commentsModel.commentTotal > commentsModel.comments.count {
+                                Text(String(localized: "已显示 \(String(describing: commentsModel.comments.count)) / \(String(describing: commentsModel.commentTotal)) 条评论"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .center)
@@ -5263,7 +5203,7 @@ struct PlayerScreen: View {
         let total = controller?.episodes.count ?? 0
         guard total > 0 else { return .init(options: []) }
         return .init(options: (1 ... total).map { ep in
-            .init(title: String(localized: "第 \(String(describing: ep)) 集"), isSelected: commentEpisode == ep) {
+            .init(title: String(localized: "第 \(String(describing: ep)) 集"), isSelected: commentsModel.commentEpisode == ep) {
                 switchCommentEpisode(ep)
             }
         })
@@ -5278,56 +5218,56 @@ struct PlayerScreen: View {
 
     private func ensureDefaultCommentEpisode(_ controller: PlayerController) {
         // 只在「还没定过集」时默认到当集；用户切过就不再覆盖
-        if commentEpisode == nil, let ep = defaultCommentEpisode(controller) {
-            commentEpisode = ep
+        if commentsModel.commentEpisode == nil, let ep = defaultCommentEpisode(controller) {
+            commentsModel.commentEpisode = ep
         }
     }
 
     private func loadCommentsIfNeeded() {
-        guard comments.isEmpty, !isLoadingComments else { return }
+        guard commentsModel.comments.isEmpty, !commentsModel.isLoadingComments else { return }
         Task { await reloadComments() }
     }
 
     private func reloadComments() async {
-        commentRequestGeneration &+= 1
-        let generation = commentRequestGeneration
-        isLoadingComments = true
+        commentsModel.commentRequestGeneration &+= 1
+        let generation = commentsModel.commentRequestGeneration
+        commentsModel.isLoadingComments = true
         defer {
-            if generation == commentRequestGeneration { isLoadingComments = false }
+            if generation == commentsModel.commentRequestGeneration { commentsModel.isLoadingComments = false }
         }
         // 评论区默认只看当集：没定过就按当前集补上，失败才退回上一口径
-        if commentEpisode == nil, let c = controller, let ep = defaultCommentEpisode(c) {
-            commentEpisode = ep
+        if commentsModel.commentEpisode == nil, let c = controller, let ep = defaultCommentEpisode(c) {
+            commentsModel.commentEpisode = ep
         }
-        let episode = commentEpisode
+        let episode = commentsModel.commentEpisode
         let page: BangumiCommentPage
         if let ep = episode, let eid = await BangumiAPI.episodeID(subjectID: bangumiID, episode: ep) {
-            guard generation == commentRequestGeneration, episode == commentEpisode else { return }
+            guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
             page = await BangumiAPI.episodeComments(episodeID: eid)
         } else {
             // 兜底：当集还没解析出来或取不到 episodeID 时，退回整部番（避免空屏）
-            guard generation == commentRequestGeneration, episode == commentEpisode else { return }
+            guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
             page = await BangumiAPI.comments(subjectID: bangumiID)
         }
-        guard generation == commentRequestGeneration, episode == commentEpisode else { return }
+        guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
         var items = page.items
         // 排序：主分支在拿到就排好，这里沿用同一规则（按 updatedAt）
-        items.sort { isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
-        comments = items
-        commentTotal = page.total
+        items.sort { commentsModel.isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
+        commentsModel.comments = items
+        commentsModel.commentTotal = page.total
     }
 
     private func switchCommentEpisode(_ episode: Int?) {
-        commentRequestGeneration &+= 1
-        commentEpisode = episode
-        comments = []
-        commentTotal = 0
+        commentsModel.commentRequestGeneration &+= 1
+        commentsModel.commentEpisode = episode
+        commentsModel.comments = []
+        commentsModel.commentTotal = 0
         Task { await reloadComments() }
     }
 
     private func applyCommentsSort() {
-        guard !comments.isEmpty else { return }
-        comments.sort { isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
+        guard !commentsModel.comments.isEmpty else { return }
+        commentsModel.comments.sort { commentsModel.isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
     }
 
     /// 一行一集：集号在左，当前集打勾 + 主题色（不做「上次看到」推算）。
@@ -5423,7 +5363,7 @@ struct PlayerScreen: View {
         // 点当前集是空操作（原版同样早退）；但上一次加载失败时允许重点重试。
         guard number != controller.currentEpisode || surface.errorMessage != nil else { return }
         persistProgress(controller)
-        if commentEpisode != nil { commentEpisode = number }
+        if commentsModel.commentEpisode != nil { commentsModel.commentEpisode = number }
         surface.prepareForNewEpisode()
         Task { await controller.selectEpisode(number) }
     }
@@ -5434,10 +5374,10 @@ struct PlayerScreen: View {
     private func presentSourceSwitcherSheet(_ controller: PlayerController, fallbackTitle: String) {
         guard environment.router.pendingExternalLink == nil else { return }
         let infoController: InfoController
-        if let existing = playerSourceController, existing.item.id == bangumiID {
+        if let existing = menu.playerSourceController, existing.item.id == bangumiID {
             infoController = existing
         } else if let shared = SourceSheetCoordinator.shared.cachedController(for: bangumiID) {
-            playerSourceController = shared
+            menu.playerSourceController = shared
             infoController = shared
         } else {
             let entry = environment.library.entry(for: bangumiID)
@@ -5453,7 +5393,7 @@ struct PlayerScreen: View {
                 created.replaceEpisodes(cachedEpisodes)
             }
             SourceSheetCoordinator.shared.cacheController(created)
-            playerSourceController = created
+            menu.playerSourceController = created
             infoController = created
         }
 
@@ -5462,7 +5402,7 @@ struct PlayerScreen: View {
             onPlay: { pluginName, result in
                 SourceSheetCoordinator.shared.dismiss()
                 persistProgress(controller)
-                downloadSelection.removeAll()
+                episodes.downloadSelection.removeAll()
                 surface.prepareForNewEpisode()
                 let point = environment.library.resumePoint(for: bangumiID, pluginName: pluginName)
                 let newSource = PlaybackSource(
@@ -5476,7 +5416,7 @@ struct PlayerScreen: View {
                 }
             },
             onOpenRuleShop: {
-                openRuleShopAfterSourceSheet = true
+                menu.openRuleShopAfterSourceSheet = true
                 SourceSheetCoordinator.shared.dismiss()
             }
         )
@@ -5503,7 +5443,7 @@ struct PlayerScreen: View {
                 try? await Task.sleep(for: .milliseconds(2500))
                 guard !Task.isCancelled, canHideControls else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
-                    controlsVisible = false
+                    controls.controlsVisible = false
                 }
                 #if targetEnvironment(macCatalyst)
                 pointerCursorHidden = true
@@ -5564,15 +5504,15 @@ struct PlayerScreen: View {
     /// 硬件键盘快捷键（§8 H2）：弹幕输入框未聚焦且无模态弹窗时生效。
     private func handlePlayerKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard !danmakuFieldFocused,
-              !isEditingSkipSeconds,
-              activeSheet == nil,
+              !controls.isEditingSkipSeconds,
+              menu.activeSheet == nil,
               !SourceSheetCoordinator.shared.isPresented
         else {
             return .ignored
         }
 
         if press.key == .escape {
-            if showsEpisodesPanel {
+            if episodes.showsEpisodesPanel {
                 closeEpisodesPanel()
                 return .handled
             }
