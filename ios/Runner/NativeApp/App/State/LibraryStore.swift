@@ -619,9 +619,7 @@ final class LibraryStore {
         }
         let url = fileURL
         let task = Task { @MainActor [weak self] in
-            let decoded = await Task.detached(priority: .userInitiated) {
-                Self.readAndDecodeSnapshot(from: url)
-            }.value
+            let decoded = await Self.readAndDecodeSnapshot(from: url)
             guard let self else { return }
             self.hasLoaded = true
             if let decoded {
@@ -661,7 +659,8 @@ final class LibraryStore {
         loadTask = nil
     }
 
-    nonisolated private static func readAndDecodeSnapshot(from fileURL: URL) -> DecodedPayload? {
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func readAndDecodeSnapshot(from fileURL: URL) async -> DecodedPayload? {
         guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else {
             return DecodedPayload(entries: [], history: [], removedEntries: [])
         }
@@ -727,7 +726,8 @@ final class LibraryStore {
         let url = fileURL
         let actor = persistence
         let previous = latestSaveTask
-        latestSaveTask = Task.detached(priority: .utility) {
+        // 体内只有两次挂起调用，不阻塞主线程：结构化 Task 即可，串行链不变。
+        latestSaveTask = Task(priority: .utility) {
             await previous?.value
             await actor.write(snapshot, to: url, generation: generation)
         }

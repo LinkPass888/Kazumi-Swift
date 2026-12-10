@@ -881,14 +881,13 @@ final class PlayerController {
     }
 
     private nonisolated static func loadOfflineDanmaku(from url: URL) async -> [DanmakuComment]? {
-        await Task.detached(priority: .utility) {
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let data = try? Data(contentsOf: url),
-                  let comments = try? JSONDecoder().decode([DanmakuComment].self, from: data) else {
-                return nil
-            }
-            return comments
-        }.value
+        // 本函数已是非隔离 async，在通用执行器上跑：直接同步读盘解码。
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let comments = try? JSONDecoder().decode([DanmakuComment].self, from: data) else {
+            return nil
+        }
+        return comments
     }
 
     private nonisolated static func saveOfflineDanmakuInBackground(
@@ -896,7 +895,8 @@ final class PlayerController {
         to url: URL,
         overwrite: Bool
     ) {
-        Task.detached(priority: .utility) {
+        // 本函数是非隔离的：结构化 Task 同样跑在通用执行器上，还能继承取消。
+        Task(priority: .utility) {
             if !overwrite, FileManager.default.fileExists(atPath: url.path) {
                 return
             }

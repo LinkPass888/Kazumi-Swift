@@ -35,12 +35,12 @@ struct CaptchaFlowBox: Identifiable {
 /// 现在留着当常态观测：真慢了能从「设置 → 日志」里翻到，界面上不显示。
 @MainActor
 enum SheetTiming {
-    nonisolated(unsafe) static var tap: Double = 0
-    nonisolated(unsafe) static var bodyFirst: Double = 0
-    nonisolated(unsafe) static var listFirst: Double = 0
-    nonisolated(unsafe) static var appear: Double = 0
+    static var tap: Double = 0
+    static var bodyFirst: Double = 0
+    static var listFirst: Double = 0
+    static var appear: Double = 0
     /// 控制器建好、开始弹面板那一刻。
-    nonisolated(unsafe) static var ready: Double = 0
+    static var ready: Double = 0
     static var now: Double { CFAbsoluteTimeGetCurrent() }
 
     /// 三段都记下来，一次写一行。

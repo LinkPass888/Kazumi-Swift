@@ -80,6 +80,10 @@ final class AppEnvironment {
                 atPath: storageRoot.path(percentEncoded: false)
             )
             if rootExists {
+                // 故意保留 detached：prepareStorageDirectories 必须是同步的
+                // （首次启动那条路要同步校验、暴露存储异常），而 makeAtLaunch
+                // 在 @MainActor 类里，结构化 Task 会继承 MainActor、把建目录
+                // 带回主线程；Swift 6.0 又没有 @concurrent 可用。
                 Task.detached(priority: .utility) {
                     try? AppEnvironment.prepareStorageDirectories()
                 }
@@ -278,7 +282,8 @@ final class AppEnvironment {
     /// 我们那一版一集一堆 ep-3 开头的文件），数集要按前缀归并，
     /// 而 LP 5289 觉得不值当——大小已经够说明「这里有东西可以清」。
     /// 可能扫几百 MB，调用方放后台线程跑。
-    nonisolated static func legacyDownloadUsage() -> Int64? {
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated static func legacyDownloadUsage() async -> Int64? {
         let fileManager = FileManager.default
         var bytes: Int64 = 0
         for root in legacyDownloadRoots where root.path != downloadRoot.path {
@@ -298,7 +303,8 @@ final class AppEnvironment {
     }
 
     /// 把旧下载目录整个删掉。
-    nonisolated static func clearLegacyDownloads() {
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated static func clearLegacyDownloads() async {
         let fileManager = FileManager.default
         for root in legacyDownloadRoots where root.path != downloadRoot.path {
             try? fileManager.removeItem(at: root)

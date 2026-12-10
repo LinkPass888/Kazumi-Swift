@@ -815,9 +815,8 @@ final class NowPlayingCenter {
     @available(iOS 27.0, *)
     private nonisolated static func encodeArtworkData(_ image: UIImage) async -> Data? {
         let box = ArtworkImageBox(image)
-        return await Task.detached(priority: .utility) {
-            box.image.jpegData(compressionQuality: 0.92)
-        }.value
+        // 本函数已是非隔离 async，在通用执行器上跑：直接同步编码。
+        return box.image.jpegData(compressionQuality: 0.92)
     }
     #endif
 

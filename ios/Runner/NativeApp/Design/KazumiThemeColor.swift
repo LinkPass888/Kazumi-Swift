@@ -23,6 +23,7 @@
 //  Flutter 或调整配色方案后跑一次那个校验，就能确认这张表没有走样。
 //
 
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -276,9 +277,15 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
     static var current: KazumiThemeColor = .standard
 
     /// 深色模式是否使用纯黑（对应原版 `SettingsKeys.oledEnhance`）。
-    /// `KazumiPalette` 的背景色在 `View` 体系之外也可能被求值，因此不做 actor 隔离，
-    /// 仅允许主线程写入（设置页与启动装配都在主线程）。
-    nonisolated(unsafe) static var oledEnhance = false
+    /// `KazumiPalette` 的背景色在 `View` 体系之外也可能被求值，因此不做 actor 隔离
+    /// （改成 @MainActor 会让 `KazumiPalette.background` 等非隔离入口编不过）；
+    /// 用一把锁守着，写入仍只允许主线程（设置页与启动装配都在主线程）。
+    private static let oledEnhanceLock = NSLock()
+    private static var _oledEnhance = false
+    static var oledEnhance: Bool {
+        get { oledEnhanceLock.withLock { _oledEnhance } }
+        set { oledEnhanceLock.withLock { _oledEnhance = newValue } }
+    }
 
     /// 0xAARRGGBB -> UIColor。
     static func color(_ argb: UInt32) -> UIColor {

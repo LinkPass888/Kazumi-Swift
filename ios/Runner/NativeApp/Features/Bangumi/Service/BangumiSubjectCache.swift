@@ -132,7 +132,8 @@ final class BangumiSubjectCache {
         items[bangumiID] = item
         infoSavedAt[bangumiID] = savedAt
         let store = diskStore
-        Task.detached(priority: .utility) {
+        // 体内只有挂起调用（diskStore 是 actor），不阻塞主线程：结构化 Task 即可。
+        Task(priority: .utility) {
             await store.saveInfo(json, savedAt: savedAt, for: bangumiID)
         }
     }
@@ -143,7 +144,8 @@ final class BangumiSubjectCache {
         episodes[bangumiID] = list.map { BangumiEpisode.fromJSON($0) }
         episodesSavedAt[bangumiID] = savedAt
         let store = diskStore
-        Task.detached(priority: .utility) {
+        // 体内只有挂起调用（diskStore 是 actor），不阻塞主线程：结构化 Task 即可。
+        Task(priority: .utility) {
             await store.saveEpisodes(list, savedAt: savedAt, for: bangumiID)
         }
     }

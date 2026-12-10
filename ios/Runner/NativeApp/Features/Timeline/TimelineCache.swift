@@ -126,9 +126,7 @@ final class TimelineCache {
         }
         let previousSeason = memoryCurrentSeason
         let url = fileURL(currentSeason: true, seasonStart: nil)
-        let read = await Task.detached(priority: .userInitiated) {
-            Self.readDays(at: url, seasonStart: seasonStart)
-        }.value
+        let read = await Self.readDays(at: url, seasonStart: seasonStart)
         guard !Task.isCancelled else { return nil }
         // 读盘时另一次刷新可能已经交付了新快照（包括跨季后的新文件）。
         if memoryCurrentSeason == seasonStart, let days = memoryCurrentDays { return days }
@@ -157,7 +155,8 @@ final class TimelineCache {
     }
 
     /// 读盘 + 解析。不碰实例状态，所以可以放后台线程。
-    nonisolated private static func readDays(at url: URL, seasonStart: String) -> DiskRead {
+    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func readDays(at url: URL, seasonStart: String) async -> DiskRead {
         guard let data = try? Data(contentsOf: url) else { return .missing }
         let text = String(decoding: data, as: UTF8.self)
         guard let days = decodeDays(text, expectedSeason: seasonStart) else { return .stale }
@@ -184,9 +183,7 @@ final class TimelineCache {
             return cached
         }
         let url = fileURL(currentSeason: false, seasonStart: start)
-        let read = await Task.detached(priority: .userInitiated) {
-            Self.readDays(at: url, seasonStart: start)
-        }.value
+        let read = await Self.readDays(at: url, seasonStart: start)
         guard !Task.isCancelled else { return nil }
         if let newer = memorySeasonDays[start] { return newer }
         guard case let .ok(days) = read else { return nil }

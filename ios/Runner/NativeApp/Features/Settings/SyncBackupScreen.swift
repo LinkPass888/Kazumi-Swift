@@ -308,7 +308,7 @@ struct SyncBackupScreen: View {
         backupMessageDismissTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.2)) { backupMessage = nil }
+            withAnimation(.easeOut(duration: 0.2)) { backupMessage = nil }
         }
     }
 
@@ -430,6 +430,23 @@ struct SyncBackupScreen: View {
         return String(localized: "已恢复 \(count) 项设置")
     }
 
+    /// 编码 + 写临时文件放后台做：规则较多时在主线程编会卡住导出。
+    /// 是 nonisolated async，调用方 await 时在通用执行器上跑。
+    private nonisolated static func writeBackupFile(
+        snapshot: [String: JSONValue],
+        rules: [JSONValue],
+        ruleSources: [JSONValue],
+        to tempURL: URL
+    ) async -> Bool {
+        let text = SettingsBackup.encode(snapshot, rules: rules, ruleSources: ruleSources)
+        do {
+            try Data(text.utf8).write(to: tempURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// 导出到文件：内容与剪贴板那份完全一样，只是走文件系统。
     func exportBackupToFile() {
         backupMessageScope = .file
@@ -446,19 +463,12 @@ struct SyncBackupScreen: View {
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         isPickingBackupFile = true
         Task {
-            let writeSucceeded = await Task.detached(priority: .userInitiated) {
-                let text = SettingsBackup.encode(
-                    snapshot,
-                    rules: rules,
-                    ruleSources: ruleSources
-                )
-                do {
-                    try Data(text.utf8).write(to: tempURL, options: .atomic)
-                    return true
-                } catch {
-                    return false
-                }
-            }.value
+            let writeSucceeded = await Self.writeBackupFile(
+                snapshot: snapshot,
+                rules: rules,
+                ruleSources: ruleSources,
+                to: tempURL
+            )
             guard writeSucceeded else {
                 isPickingBackupFile = false
                 setBackupResult(String(localized: "存不到这个位置，可能是空间不够，或者没有写入权限"), isError: true)

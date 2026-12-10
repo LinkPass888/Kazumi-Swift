@@ -898,20 +898,7 @@ final class MPVEngine {
         }
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("kazumi-shot-\(UUID().uuidString).png")
-        let writeError: String? = await Task.detached(priority: .userInitiated) {
-            guard let image = frame.makeCGImage() else {
-                return "取帧失败：像素格式认不得（\(frame.format)，\(frame.width)×\(frame.height)）"
-            }
-            guard let data = Self.pngData(from: image) else {
-                return "取帧失败：PNG 编不出来"
-            }
-            do {
-                try data.write(to: path)
-                return nil
-            } catch {
-                return "取帧失败：临时文件写不出去"
-            }
-        }.value
+        let writeError: String? = await Self.writeScreenshot(frame: frame, to: path)
         if let writeError {
             return (nil, writeError)
         }
@@ -1153,6 +1140,23 @@ final class MPVEngine {
     /// CGImage → PNG，走 UIKit 的编码器（Catalyst 同样可用）。
     nonisolated static func pngData(from image: CGImage) -> Data? {
         UIImage(cgImage: image).pngData()
+    }
+
+    /// 取帧 → CGImage → PNG → 写临时文件：是 nonisolated async，调用方
+    /// await 时在通用执行器上跑。
+    nonisolated private static func writeScreenshot(frame: MPVRawFrame, to path: URL) async -> String? {
+        guard let image = frame.makeCGImage() else {
+            return "取帧失败：像素格式认不得（\(frame.format)，\(frame.width)×\(frame.height)）"
+        }
+        guard let data = Self.pngData(from: image) else {
+            return "取帧失败：PNG 编不出来"
+        }
+        do {
+            try data.write(to: path)
+            return nil
+        } catch {
+            return "取帧失败：临时文件写不出去"
+        }
     }
 
     // MARK: - 收尾

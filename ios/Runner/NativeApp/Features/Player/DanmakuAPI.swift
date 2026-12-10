@@ -275,10 +275,9 @@ enum DanmakuAPI {
                 URLQueryItem(name: "chConvert", value: "1"),
             ]
         )
-        // 6000 条 JSON 解码 + 循环 + 排序在主线程要 20~60ms，挪到后台线程再做。
-        return try await Task.detached(priority: .userInitiated) {
-            try parseComments(data)
-        }.value
+        // 本函数是非隔离 async，在通用执行器上跑：6000 条 JSON 解码 + 循环 +
+        // 排序（主线程要 20~60ms）直接同步做，不占主线程。
+        return try parseComments(data)
     }
 
     static func searchAnimes(_ keyword: String) async throws -> [DanmakuSearchAnime] {

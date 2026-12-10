@@ -647,7 +647,7 @@ struct PopularHero: View {
         // 大缓冲下 +1 永远落在 pages 内；不会撞墙，也不往回翻。
         let next = from + 1
         guard pages.indices.contains(next) else { return }
-        withAnimation(.easeInOut(duration: 0.55)) { pageIndex = next }
+        withAnimation(.easeInOut(duration: 0.35)) { pageIndex = next }
     }
 
     private func jump(to page: Int) {

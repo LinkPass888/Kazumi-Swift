@@ -20,6 +20,7 @@ struct TimelineSkeletonList: View {
     private static let coverWidth: CGFloat = 92
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 灰块的呼吸：只有一条时间线，所有块一起明暗，避免各自乱闪。
     @State private var pulse = false
 
@@ -38,11 +39,15 @@ struct TimelineSkeletonList: View {
         .scrollDisabled(true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("时间表加载中")
-        .onAppear {
-            // 只做一次呼吸，不无限循环：无限动画在省电和「减弱动态效果」下都得再处理。
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
+        .task {
+            // 只做一次呼吸（0.9s 亮起、0.9s 暗回），不无限循环：无限动画在省电和
+            // 「减弱动态效果」下都得再处理；减弱动态效果开启时直接用静态骨架。
+            // 用 .task 而不用裸 Task：骨架消失（真数据到了）时自动取消，不留尾巴。
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9)) { pulse = true }
+            try? await Task.sleep(for: .seconds(0.9))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.9)) { pulse = false }
         }
     }
 

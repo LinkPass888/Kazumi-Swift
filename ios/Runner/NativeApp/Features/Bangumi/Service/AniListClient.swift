@@ -220,12 +220,11 @@ final class AniListClient {
         let query = "query (\(declarations)) {\n\(fields)\n}"
         let capturedVariables = variables
 
-        let bodyData = await Task.detached(priority: .utility) {
-            try? JSONSerialization.data(withJSONObject: [
-                "query": query,
-                "variables": capturedVariables,
-            ])
-        }.value
+        // 只是编一个小字典，量小到建任务的开销反而不划算：直接同步做。
+        let bodyData = try? JSONSerialization.data(withJSONObject: [
+            "query": query,
+            "variables": capturedVariables,
+        ])
 
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "POST"
@@ -252,15 +251,14 @@ final class AniListClient {
         guard (200...299).contains(http.statusCode) else { return [:] }
 
         let aliases = aliasToBangumi
-        return await Task.detached(priority: .utility) {
-            Self.parseBatchResponse(data, aliasToBangumi: aliases)
-        }.value
+        return await Self.parseBatchResponse(data, aliasToBangumi: aliases)
     }
 
+    // 非隔离 async：调用方 await 时在通用执行器上跑，不占主线程。
     private nonisolated static func parseBatchResponse(
         _ data: Data,
         aliasToBangumi: [String: Int]
-    ) -> [Int: Payload] {
+    ) async -> [Int: Payload] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = root["data"] as? [String: Any]
         else { return [:] }
@@ -291,6 +289,30 @@ final class AniListClient {
         var entries: [String: AniListAiring]
     }
 
+    /// 读盘 + 解码 + 过滤过期条目：是 nonisolated async，调用方 await 时在通用执行器上跑。
+    nonisolated private static func loadDiskEntries(from url: URL, maxAge: TimeInterval) async -> [Int: AniListAiring] {
+        guard let data = try? Data(contentsOf: url),
+              let payload = try? JSONDecoder().decode(DiskPayload.self, from: data)
+        else { return [:] }
+        let now = Date()
+        var fresh: [Int: AniListAiring] = [:]
+        fresh.reserveCapacity(payload.entries.count)
+        for (key, airing) in payload.entries {
+            guard let bangumiID = Int(key) else { continue }
+            // 过期条目（完播、停播、下架）直接丢掉，不再占缓存。
+            guard !airing.isExpired(at: now, maxAge: maxAge) else { continue }
+            fresh[bangumiID] = airing
+        }
+        return fresh
+    }
+
+    /// 编码 + 写盘：是 nonisolated async，调用方 await 时在通用执行器上跑。
+    nonisolated private static func writeDiskCache(payload: DiskPayload, dir: URL, url: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
     private func loadDiskCacheIfNeeded() async {
         if diskLoaded { return }
         if let existing = diskLoadTask {
@@ -300,21 +322,7 @@ final class AniListClient {
         let url = cacheURL
         let maxAge = Self.maxAge
         let task = Task { [weak self] in
-            let loaded = await Task.detached(priority: .userInitiated) { () -> [Int: AniListAiring] in
-                guard let data = try? Data(contentsOf: url),
-                      let payload = try? JSONDecoder().decode(DiskPayload.self, from: data)
-                else { return [:] }
-                let now = Date()
-                var fresh: [Int: AniListAiring] = [:]
-                fresh.reserveCapacity(payload.entries.count)
-                for (key, airing) in payload.entries {
-                    guard let bangumiID = Int(key) else { continue }
-                    // 过期条目（完播、停播、下架）直接丢掉，不再占缓存。
-                    guard !airing.isExpired(at: now, maxAge: maxAge) else { continue }
-                    fresh[bangumiID] = airing
-                }
-                return fresh
-            }.value
+            let loaded = await Self.loadDiskEntries(from: url, maxAge: maxAge)
             guard let self else { return }
             for (bangumiID, airing) in loaded where self.memory[bangumiID] == nil {
                 self.memory[bangumiID] = airing
@@ -335,10 +343,8 @@ final class AniListClient {
         let payload = DiskPayload(entries: entries)
         let dir = cacheDirectory
         let url = cacheURL
-        Task.detached(priority: .utility) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            guard let data = try? JSONEncoder().encode(payload) else { return }
-            try? data.write(to: url, options: .atomic)
+        Task {
+            await Self.writeDiskCache(payload: payload, dir: dir, url: url)
         }
     }
 }
