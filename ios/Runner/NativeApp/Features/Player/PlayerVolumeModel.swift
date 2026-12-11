@@ -13,8 +13,8 @@
 //  会话那一个。
 //
 //  只搬状态：observeSystemVolume / observeVolumeSlider /
-//  publishVolumeHUD / showVolumeHUD 还要碰手势浮层（gestureHUD、
-//  dragAxis、scheduleHUDHide），留在 PlayerScreen 里。
+//  publishVolumeHUD / showVolumeHUD 还要碰手势浮层（gesture.gestureHUD、
+//  gesture.dragAxis、scheduleHUDHide），留在 PlayerScreen 里。
 //
 
 import Foundation

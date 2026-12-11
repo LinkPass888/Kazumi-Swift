@@ -69,8 +69,6 @@ struct PlayerScreen: View {
     @State private var pausedByBackground = false
     /// 后台自动画中画。设置关着时一直是 nil：不建图层、不建控制器、不碰软件渲染。
     @State private var pictureInPicture: PictureInPictureController?
-    /// 按住画面那一下的计时：手指一落下就开始数，到点就倍速。
-    @State private var surfacePressTask: Task<Void, Never>?
     /// 转屏只留一条请求链：新请求先把旧的取消，旧的每一步先核对自己的代号
     /// 还是不是最新的（LP 2026-10-28「横屏切回竖屏后再也横不了」的正解）。
     @State private var orientationRequestTask: Task<Void, Never>?
@@ -89,29 +87,8 @@ struct PlayerScreen: View {
     @State private var isEnteringFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
-    /// 亮度 / 音量的横条浮层：左半边调亮度、右半边调音量，都自己画。
-    @State private var gestureHUD: GestureHUDValue?
-    /// 横滑调进度时中间那朵「+15s」。
-    @State private var seekHUD: Int?
-    /// 双击中间那朵播放 / 暂停符号。
-    @State private var playPauseHUD: String?
-    /// 这一串拖动在调什么：进度、亮度还是音量。起手时按方向定死，中途不再改。
-    @State private var dragAxis: DragAxis?
-    /// 起手那一刻的亮度或音量。
-    @State private var dragValueStart: Double?
-    /// 横滑起手时这一集的进度，以及滑到哪儿（松手才真 seek）。
-    @State private var seekDragStart: Double?
-    @State private var seekDragTarget: Double?
-    /// 方向锁定那一刻手指已经走过的距离：算进度 / 亮度 / 音量时从 0 起算，
-    /// 不把跨过死区的那 24pt 直接算成进度或亮度。
-    @State private var dragOriginOffset: CGFloat = 0
-    /// 浮层淡出的定时器，下一次滑动会把它作废重排。
-    @State private var hudHideTask: Task<Void, Never>?
-    /// 画面 1/4 处那句话的重排序号：同一句文案连着来两次（比如连着标两集）
-    /// 要重新计时，不能沿用上一条的 2 秒（LP 2026-11-08）。
-    @State private var hudToastSerial = 0
-    /// 最近一次长按触发的时间：长按松手后系统仍会补一次短按，用它挡掉。
-    @State private var lastLongPressAt: Date?
+    /// 画面手势那一组状态：见 `PlayerGestureModel`。
+    @State private var gesture = PlayerGestureModel()
     /// 片头片尾弹窗：AniSkip 的时间轴 + 倒数 / 撤销 / 切集三态。
     @State private var skipPill = SkipSegmentPillModel()
     /// 宽屏非全屏左栏下方信息卡使用的番剧元数据缓存：见 `PlayerBangumiInfoModel`。
@@ -153,6 +130,12 @@ struct PlayerScreen: View {
 
     /// 同一棵扁平视图树承载上下单栈、宽形态左右主副工作台与全屏态切换：
     /// `playerArea` 恒为第 0 个子视图，折叠屏开合、旋转与全屏切换全程零重建、不断流。
+    ///
+    /// 下方内容进全屏请求一发就先藏（LP 2026-12-11）：`isFullscreen` 要等系统
+    /// 真转过去才翻，中间那段时间分组还留在布局里会跟着屏幕一起转、转完才
+    /// 突然消失。画面本身仍等真横了再进全屏态（下面 `PlayerStageLayout`
+    /// 的 `isFullscreen` 参数不动）。超时回退时 `isEnteringFullscreen` 一清，
+    /// 下方内容就正常回来。
     private func adaptivePlayerLayout(_ controller: PlayerController) -> some View {
         PlayerStageLayout(
             isFullscreen: isFullscreen,
@@ -161,11 +144,11 @@ struct PlayerScreen: View {
         ) {
             playerArea(controller)
                 .layoutValue(key: PlayerStageRoleKey.self, value: .player)
-            if !isFullscreen, isWideSplitLayout {
+            if !isFullscreen && !isEnteringFullscreen, isWideSplitLayout {
                 widePlayerInfoCard(controller)
                     .layoutValue(key: PlayerStageRoleKey.self, value: .wideInfo)
             }
-            if !isFullscreen {
+            if !isFullscreen && !isEnteringFullscreen {
                 episodeArea(controller)
                     .layoutValue(key: PlayerStageRoleKey.self, value: .episodes)
             }
@@ -351,16 +334,16 @@ struct PlayerScreen: View {
         // 文案永远是同一句「已标记本集看过」：以前服务端只存这句字符串，连标两集
         // 值没变，`onChange` 就不再触发——只有第一集有提示，后面全没有，
         // 而 Bangumi 上其实每集都标上了（LP 2026-11-08）。服务端现在带序号，
-        // 这里再抬一次 `hudToastSerial`，让同一句也能把 2 秒重新计时。
+        // 这里再抬一次 `gesture.hudToastSerial`，让同一句也能把 2 秒重新计时。
         .onChange(of: environment.bangumiProgress.markedNotice) { _, notice in
             guard let notice else { return }
-            hudToastSerial &+= 1
+            gesture.hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
             environment.bangumiProgress.clearMarkedNotice()
         }
         .onChange(of: environment.bangumiProgress.failureNotice) { _, notice in
             guard let notice else { return }
-            hudToastSerial &+= 1
+            gesture.hudToastSerial &+= 1
             surface.hudToastMessage = notice.message
             environment.bangumiProgress.clearFailureNotice()
         }
@@ -373,7 +356,7 @@ struct PlayerScreen: View {
         // 进页面 / 切线路把剧集列表重新拉一遍时，上一轮的失败痕迹一并清掉，
         // 格子回到「没下过」（LP 5115）。
         .onChange(of: controller?.currentEpisode) { _, _ in
-            playPauseHUD = nil
+            gesture.playPauseHUD = nil
             if let controller {
                 environment.downloads.clearFailures(recordKey: downloadRecordKey(controller))
             }
@@ -1134,7 +1117,7 @@ struct PlayerScreen: View {
 
             // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
             if showsLoadingHUD,
-               playPauseHUD == nil,
+               gesture.playPauseHUD == nil,
                surface.errorMessage == nil,
                controller.playbackURL != nil {
                 loadingAtCenterLine {
@@ -1181,10 +1164,10 @@ struct PlayerScreen: View {
             .ignoresSafeArea(.container, edges: videoIgnoredSafeAreaEdges)
 
             // 仅播放/暂停 HUD 置于画面正中央；其余手势/跳转/超分/倍速/状态提示保持在画面上 1/4 高度。
-            if let gestureHUD {
+            if let gestureHUD = gesture.gestureHUD {
                 hudAtQuarter { gestureOverlay(gestureHUD) }
-            } else if let seekHUD {
-                hudAtQuarter { seekOverlay(seekHUD, target: seekDragTarget) }
+            } else if let seekHUD = gesture.seekHUD {
+                hudAtQuarter { seekOverlay(seekHUD, target: gesture.seekDragTarget) }
             }
             if let superResolutionHUD = feedback.superResolutionHUD {
                 hudAtQuarter {
@@ -1198,7 +1181,7 @@ struct PlayerScreen: View {
                 }
                 .transition(.opacity)
             }
-            if let playPauseHUD, gestureHUD == nil, seekHUD == nil {
+            if let playPauseHUD = gesture.playPauseHUD, gesture.gestureHUD == nil, gesture.seekHUD == nil {
                 hudAtCenter { playPauseBubble(playPauseHUD) }
                     .transition(.opacity)
             }
@@ -1219,7 +1202,7 @@ struct PlayerScreen: View {
             if let message = surface.hudToastMessage {
                 hudAtQuarter {
                     hudToastBubble(message)
-                        .task(id: "\(hudToastSerial)|\(message)") {
+                        .task(id: "\(gesture.hudToastSerial)|\(message)") {
                             await hideToast(message, slot: .hud)
                         }
                 }
@@ -1283,15 +1266,15 @@ struct PlayerScreen: View {
                         height: gestureHeight,
                         allowsDrag: allowsSurfaceDrag
                     ),
-                    onLongPressTriggered: { lastLongPressAt = Date() },
+                    onLongPressTriggered: { gesture.lastLongPressAt = Date() },
                     onPressingChanged: { pressing in
-                        surfacePressTask?.cancel()
-                        surfacePressTask = nil
+                        gesture.surfacePressTask?.cancel()
+                        gesture.surfacePressTask = nil
                         if pressing, !feedback.isLocked {
-                            surfacePressTask = Task { @MainActor in
+                            gesture.surfacePressTask = Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(400))
                                 guard !Task.isCancelled else { return }
-                                lastLongPressAt = Date()
+                                gesture.lastLongPressAt = Date()
                                 beginTemporarySpeed()
                             }
                         } else {
@@ -1316,15 +1299,15 @@ struct PlayerScreen: View {
             .onChanged { value in
                 let window = hostWindowSize(fallback: CGSize(width: width, height: height))
                 if playback.isTemporarySpeed {
-                    dragAxis = .ignored
-                    dragOriginOffset = 0
+                    gesture.dragAxis = .ignored
+                    gesture.dragOriginOffset = 0
                     return
                 }
-                if dragAxis == nil {
+                if gesture.dragAxis == nil {
                     guard value.startLocation.y > Self.gestureEdgeGuard,
                           value.startLocation.y < window.height - Self.gestureEdgeGuard else {
-                        dragAxis = .ignored
-                        dragOriginOffset = 0
+                        gesture.dragAxis = .ignored
+                        gesture.dragOriginOffset = 0
                         return
                     }
                     let absW = abs(value.translation.width)
@@ -1332,18 +1315,18 @@ struct PlayerScreen: View {
                     if absW > absH * 1.35 {
                         // 全屏下贴系统左边缘起手预留给系统边缘手势；非全屏侧滑返回已避开播放器区域，画面内全宽可拖进度。
                         if isFullscreen, value.startLocation.x < 16, value.translation.width > 0 {
-                            dragAxis = .ignored
-                            dragOriginOffset = 0
+                            gesture.dragAxis = .ignored
+                            gesture.dragOriginOffset = 0
                             return
                         }
-                        dragAxis = .seek
-                        dragOriginOffset = value.translation.width
-                        seekDragStart = surface.currentTime
-                        seekDragTarget = surface.currentTime
+                        gesture.dragAxis = .seek
+                        gesture.dragOriginOffset = value.translation.width
+                        gesture.seekDragStart = surface.currentTime
+                        gesture.seekDragTarget = surface.currentTime
                     } else if absH > absW * 1.35 {
                         if isFullscreen, value.startLocation.y > window.height - Self.bottomSystemStrip {
-                            dragAxis = .ignored
-                            dragOriginOffset = 0
+                            gesture.dragAxis = .ignored
+                            gesture.dragOriginOffset = 0
                             return
                         }
                         // 宽形态两栏时按左栏局部半宽划分亮度/音量，不拿右侧选集栏宽度掺算（§1）。
@@ -1351,49 +1334,49 @@ struct PlayerScreen: View {
                             ? (containerInsets.leading + width / 2)
                             : (window.width / 2)
                         if value.startLocation.x < splitMidX {
-                            dragAxis = .brightness
-                            dragValueStart = Double(Self.hostScreen?.brightness ?? 0)
+                            gesture.dragAxis = .brightness
+                            gesture.dragValueStart = Double(Self.hostScreen?.brightness ?? 0)
                         } else {
-                            dragAxis = .volume
-                            dragValueStart = currentEffectiveVolume
+                            gesture.dragAxis = .volume
+                            gesture.dragValueStart = currentEffectiveVolume
                         }
-                        dragOriginOffset = value.translation.height
+                        gesture.dragOriginOffset = value.translation.height
                     } else {
                         // 主方向不明确（斜着滑）：整段忽略，不猜用户想调什么。
-                        dragAxis = .ignored
-                        dragOriginOffset = 0
+                        gesture.dragAxis = .ignored
+                        gesture.dragOriginOffset = 0
                         return
                     }
                 }
-                if dragAxis != nil, dragAxis != .ignored {
-                    surfacePressTask?.cancel()
-                    surfacePressTask = nil
+                if gesture.dragAxis != nil, gesture.dragAxis != .ignored {
+                    gesture.surfacePressTask?.cancel()
+                    gesture.surfacePressTask = nil
                     if abs(value.translation.height) > 24 || abs(value.translation.width) > 24 {
                         endTemporarySpeed()
                     }
                 }
-                switch dragAxis {
+                switch gesture.dragAxis {
                 case .seek:
-                    guard let start = seekDragStart else { return }
-                    let moved = value.translation.width - dragOriginOffset
+                    guard let start = gesture.seekDragStart else { return }
+                    let moved = value.translation.width - gesture.dragOriginOffset
                     let seconds = Double(moved) / Double(max(1, width)) * 180
                     let limit = max(0, surface.duration - 0.5)
                     let target = min(max(0, start + seconds), limit)
-                    seekDragTarget = target
-                    seekHUD = Int((target - start).rounded())
+                    gesture.seekDragTarget = target
+                    gesture.seekHUD = Int((target - start).rounded())
                     if controls.controlsVisible {
                         noteInteraction()
                     }
                 case .brightness, .volume:
-                    guard let start = dragValueStart else { return }
+                    guard let start = gesture.dragValueStart else { return }
                     let windowHeight = Double(max(1, window.height))
-                    let level = dragAxis == .brightness ? windowHeight * 2 : windowHeight * 3
-                    let moved = value.translation.height - dragOriginOffset
+                    let level = gesture.dragAxis == .brightness ? windowHeight * 2 : windowHeight * 3
+                    let moved = value.translation.height - gesture.dragOriginOffset
                     let delta = Double(-moved) / level
                     let target = min(1, max(0, start + delta))
-                    if dragAxis == .brightness {
+                    if gesture.dragAxis == .brightness {
                         Self.hostScreen?.brightness = CGFloat(target)
-                        gestureHUD = GestureHUDValue(kind: .brightness, value: target)
+                        gesture.gestureHUD = GestureHUDValue(kind: .brightness, value: target)
                     } else {
                         adjustPlayerVolume(to: target)
                     }
@@ -1402,18 +1385,18 @@ struct PlayerScreen: View {
                 }
             }
             .onEnded { _ in
-                let wasSeeking = dragAxis == .seek
+                let wasSeeking = gesture.dragAxis == .seek
                 if wasSeeking,
-                   let start = seekDragStart,
-                   let target = seekDragTarget,
+                   let start = gesture.seekDragStart,
+                   let target = gesture.seekDragTarget,
                    abs(target - start) >= 1 {
                     surface.seek(to: target)
                 }
-                dragAxis = nil
-                dragValueStart = nil
-                seekDragStart = nil
-                seekDragTarget = nil
-                dragOriginOffset = 0
+                gesture.dragAxis = nil
+                gesture.dragValueStart = nil
+                gesture.seekDragStart = nil
+                gesture.seekDragTarget = nil
+                gesture.dragOriginOffset = 0
                 scheduleHUDHide(after: wasSeeking ? 1.2 : 0.6)
             }
     }
@@ -1948,8 +1931,8 @@ struct PlayerScreen: View {
             return
         }
         // 长按刚松手时系统会补一次短按，挡掉，别把控制层又切一遍。
-        if let longPressAt = lastLongPressAt, Date().timeIntervalSince(longPressAt) < 0.4 {
-            lastLongPressAt = nil
+        if let longPressAt = gesture.lastLongPressAt, Date().timeIntervalSince(longPressAt) < 0.4 {
+            gesture.lastLongPressAt = nil
             return
         }
         // 弹幕输入框还开着时，点空白先收键盘，不动控制栏（Colo 2026-10-27）。
@@ -3053,7 +3036,7 @@ struct PlayerScreen: View {
             PlayerLandscapeProgressRowView(
                 surface: surface,
                 isVisible: controlsShown,
-                externalSeekTarget: seekDragTarget,
+                externalSeekTarget: gesture.seekDragTarget,
                 skipSegments: activeSegments,
                 markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
                 isScrubbing: Binding(get: { controls.isScrubbing }, set: { controls.isScrubbing = $0 }),
@@ -3099,7 +3082,7 @@ struct PlayerScreen: View {
         PlayerCompactTimeLabelView(
             surface: surface,
             isVisible: controlsShown,
-            externalSeekTarget: seekDragTarget,
+            externalSeekTarget: gesture.seekDragTarget,
             isScrubbing: controls.isScrubbing,
             scrubValue: controls.scrubValue,
             formatTime: timeText
@@ -3442,7 +3425,7 @@ struct PlayerScreen: View {
         PlayerScrubberView(
             surface: surface,
             isVisible: controlsShown,
-            externalSeekTarget: seekDragTarget,
+            externalSeekTarget: gesture.seekDragTarget,
             height: height,
             skipSegments: skipSegments,
             markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
@@ -3842,9 +3825,9 @@ struct PlayerScreen: View {
     /// 双击两侧：闪一下秒数。
     private func flashSeekHUD(_ seconds: Int) {
         withAnimation(.easeOut(duration: 0.2)) {
-            gestureHUD = nil
-            playPauseHUD = nil
-            seekHUD = seconds
+            gesture.gestureHUD = nil
+            gesture.playPauseHUD = nil
+            gesture.seekHUD = seconds
         }
         scheduleHUDHide(after: 1.2)
     }
@@ -3857,9 +3840,9 @@ struct PlayerScreen: View {
     /// 两条竖线那颗配「播放」。
     private func flashPlayPauseHUD() {
         withAnimation(.easeOut(duration: 0.2)) {
-            gestureHUD = nil
-            seekHUD = nil
-            playPauseHUD = surface.isPlaying ? "pause.fill" : "play.fill"
+            gesture.gestureHUD = nil
+            gesture.seekHUD = nil
+            gesture.playPauseHUD = surface.isPlaying ? "pause.fill" : "play.fill"
         }
         scheduleHUDHide()
     }
@@ -3870,7 +3853,7 @@ struct PlayerScreen: View {
         let clamped = max(0, min(1, value))
         // 记下来给自己去重：两个观察源会重复报同一个值。
         volume.lastShownVolume = clamped
-        gestureHUD = GestureHUDValue(kind: .volume, value: clamped)
+        gesture.gestureHUD = GestureHUDValue(kind: .volume, value: clamped)
     }
 
     /// 音量键只当触发器：值直接读当前音量（按键已经把它写进去了），
@@ -3923,7 +3906,7 @@ struct PlayerScreen: View {
         guard !PlayerVolumeControl.shared.isWriting else { return }
         // 正在竖滑调音量：系统会把我们写进去的整步值回播一次，画出来会让横条
         // 从连续值跳成 1/16 的台阶。拖动期间一律不接回声（手势那条自己会画）。
-        guard dragAxis != .volume else { return }
+        guard gesture.dragAxis != .volume else { return }
         let clamped = max(0, min(1, value))
         guard abs(clamped - volume.lastShownVolume) > 0.0001 else { return }
         showVolumeHUD(clamped)
@@ -3932,15 +3915,15 @@ struct PlayerScreen: View {
 
     /// 手指离开后淡出（默认 0.6 秒），0.2 秒 easeOut；三朵浮层共用这一个定时器。
     private func scheduleHUDHide(after seconds: Double = 0.6) {
-        hudHideTask?.cancel()
-        hudHideTask = Task { @MainActor in
+        gesture.hudHideTask?.cancel()
+        gesture.hudHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            let keepsPausedIndicator = playPauseHUD != nil && !surface.isPlaying
+            let keepsPausedIndicator = gesture.playPauseHUD != nil && !surface.isPlaying
             withAnimation(.easeOut(duration: 0.2)) {
-                gestureHUD = nil
-                seekHUD = nil
-                if !keepsPausedIndicator { playPauseHUD = nil }
+                gesture.gestureHUD = nil
+                gesture.seekHUD = nil
+                if !keepsPausedIndicator { gesture.playPauseHUD = nil }
             }
         }
     }
