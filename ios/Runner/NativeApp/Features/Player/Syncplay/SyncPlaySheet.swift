@@ -18,12 +18,12 @@ struct SyncPlaySheet: View {
 
     private var rowBackground: Color {
         // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）；
-        // 抽屉里内容跟外观走，深色半透白、浅色浅灰实面。
-        onGlass ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
+        // 抽屉恒深色、半透（glassSurface），不要黑色实面。
+        onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
 
-    /// 分组标题/页脚直接压在玻璃上（抽屉）：两种外观都用白色
-    /// 系次级色；居中面板照旧系统次级色。
+    /// 分组标题/页脚直接压在玻璃上（抽屉恒深色）：用白色系
+    /// 次级色；居中面板照旧系统次级色。
     private var sectionCaptionColor: Color {
         onGlass ? KazumiPalette.glassSecondaryText : Color.secondary
     }
@@ -64,6 +64,21 @@ struct SyncPlaySheet: View {
                     }
                 }
         }
+        .playerPanelContentHeight(panelContentHeight)
+    }
+
+    /// 居中面板期望高度（标题行 44 + 表单估算）：未连接
+    /// 表单三段约 500，已连接按成员数长，超过外壳上限
+    /// 表单内部滚动（LP 2026-12-11：竖屏弹窗太长）。
+    /// 估矮了也只是多滚一点，不截断；抽屉不读。
+    private var panelContentHeight: CGFloat {
+        if syncplay.isConnected {
+            let membersHeight: CGFloat = syncplay.members.isEmpty
+                ? 86
+                : 62 + CGFloat(syncplay.members.count) * 54
+            return 44 + 118 + membersHeight + 84
+        }
+        return 44 + 500 + (syncplay.errorMessage == nil ? 0 : 70)
     }
 
     // MARK: - 未连接表单

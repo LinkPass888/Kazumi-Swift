@@ -4,7 +4,10 @@
 //
 //  从 PlayerScreen.swift 抽出：全屏右侧选集抽屉的外壳。
 //  抽屉开合、切集、落进度与返回选源仍由 PlayerScreen 负责；
-//  宽度、玻璃背景、圆角、阴影与边距一行未改。
+//  宽度、玻璃背景、圆角、阴影与边距一行未改。内容与五弹窗
+//  抽屉一样全部强制深色（LP 2026-12-11 定案），不跟 App
+//  外观走；只钉抽屉这一层，非全屏选集区共用同一份 Pane，
+//  不受影响、跟 App 外观走。
 //
 
 import SwiftUI
@@ -39,6 +42,15 @@ struct PlayerEpisodesDrawer: View {
             onDownloadsQueued: onDownloadsQueued,
             onReturnToSources: onReturnToSources
         )
+            // 与五弹窗抽屉（PlayerSheetDrawer）同做法：内容强制
+            // 深色，语义色恒深色档，主题色恒浅主题色填充 +
+            // 深主题色字（onAccent 组合），App 浅色与深色开
+            // 抽屉完全一致；tint 一并钉深色档主题色，免得播放页
+            // 整页 tint(.primary) 把抽屉内 tint 驱动的控件压成
+            // 黑白。
+            .tint(KazumiPalette.accent(for: .dark))
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
             .frame(width: panelWidth)
             .frame(maxHeight: .infinity)
             .background {

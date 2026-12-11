@@ -104,6 +104,11 @@ struct PlayerVideoInfoSheet: View {
             }
             }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // 居中面板期望高度：标题行 44 + 媒体地址行 44 +
+        // 9 行信息各 44 + 底边距，值长折行留一点余量；
+        // 超过外壳上限内部滚动（LP 2026-12-11：竖屏弹窗
+        // 太长）。抽屉不读。
+        .playerPanelContentHeight(528)
         .onDisappear {
             // 关掉时把「已复制」与定时器收干净，下次打开不带着上一次的状态。
             menu.mediaURLCopiedTask?.cancel()
@@ -111,8 +116,8 @@ struct PlayerVideoInfoSheet: View {
         }
     }
 
-    /// 信息行直接压在玻璃上（抽屉）：两种外观都用白色系，
-    /// 免得浅色外观下黑字压深玻璃；居中面板照旧语义色。
+    /// 信息行直接压在玻璃上（抽屉恒深色）：用白色系；
+    /// 居中面板照旧语义色。
     private var captionColor: Color {
         onGlass ? KazumiPalette.glassSecondaryText : KazumiPalette.secondaryText(for: colorScheme)
     }

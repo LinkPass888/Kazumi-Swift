@@ -410,13 +410,13 @@ struct DanmakuSettingsScreen: View {
     /// 关键词屏蔽直接嵌在第一页就地展开，不另起子页
     /// （LP 2026-12-11）。
     var inPlayerPanel = false
-    /// 行底色：全屏抽屉内容跟外观走（和选集抽屉一样），表面色
-    /// 深色半透白、浅色浅灰实面；完整版照旧 groupedRow。
+    /// 行底色：全屏抽屉恒深色、半透（glassSurface），不要
+    /// 黑色实面；完整版照旧 groupedRow。
     private var rowBackground: Color {
-        isSlim ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
+        isSlim ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
-    /// 分组标题/页脚直接压在玻璃上（抽屉精简版）：两种外观都
-    /// 用白色系次级色；完整版/居中面板照旧系统次级色。
+    /// 分组标题/页脚直接压在玻璃上（抽屉精简版恒深色）：用
+    /// 白色系次级色；完整版/居中面板照旧系统次级色。
     private var sectionCaptionColor: Color {
         isSlim ? KazumiPalette.glassSecondaryText : Color.secondary
     }

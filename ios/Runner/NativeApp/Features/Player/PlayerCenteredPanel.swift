@@ -26,7 +26,7 @@ import UIKit
 /// 键盘安全区（见 PlayerScreen scaffoldChrome），overlay 同页
 /// 的面板也吃不到键盘 inset，所以高度只能自己量。只认贴底
 /// 的键盘，浮动键盘不避让。
-private struct PlayerPanelKeyboardHeight: ViewModifier {
+struct PlayerPanelKeyboardHeight: ViewModifier {
     @Binding var height: CGFloat
 
     func body(content: Content) -> some View {
@@ -54,19 +54,15 @@ private struct PlayerPanelKeyboardHeight: ViewModifier {
     }
 }
 
-/// 底栏弹幕输入框的键盘跟踪：舞台在弹幕输入聚焦期间忽略
-/// 键盘安全区（见 PlayerScreen scaffoldChrome），底栏吃不到
-/// 键盘 inset，抬多高只能自己量，与面板同一口径（只认贴底
-/// 键盘，浮动键盘不避让）。`height` 是当前键盘高，收键盘
-/// 一开始就归零，底栏跟着落回原位；`shown` 是「键盘真的
-/// 弹起来过」的闩锁，键盘完全收完（didHide）才放开——发送/
-/// 取消时焦点先丢、键盘还在往下收，闩锁保证这段动画里舞台
-/// 继续忽略键盘区，不会先被压矮再弹回来。只在弹幕输入聚焦
-/// 时记高度，面板与跳秒对话框的键盘不串进来。
+/// 底栏弹幕输入框的键盘跟踪：播放页整页忽略键盘安全区
+/// （见 PlayerScreen scaffoldChrome），底栏吃不到键盘 inset，
+/// 抬多高只能自己量，与面板同一口径（只认贴底键盘，浮动
+/// 键盘不避让）。`height` 是当前键盘高，收键盘一开始就
+/// 归零，底栏跟着落回原位。只在弹幕输入聚焦时记高度，
+/// 面板与跳秒对话框的键盘不串进来。
 struct PlayerKeyboardLiftTracker: ViewModifier {
     var isActive: Bool
     @Binding var height: CGFloat
-    @Binding var shown: Bool
 
     func body(content: Content) -> some View {
         content
@@ -88,7 +84,6 @@ struct PlayerKeyboardLiftTracker: ViewModifier {
                     return
                 }
                 height = max(0, screenHeight - frame.minY)
-                if height > 0 { shown = true }
             }
             .onReceive(
                 NotificationCenter.default.publisher(
@@ -96,13 +91,6 @@ struct PlayerKeyboardLiftTracker: ViewModifier {
                 )
             ) { _ in
                 height = 0
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardDidHideNotification
-                )
-            ) { _ in
-                shown = false
             }
     }
 }
@@ -112,8 +100,8 @@ struct PlayerKeyboardLiftTracker: ViewModifier {
 /// 把面板里的开关打开填充、滑杆、prominent 按钮全压成黑白
 /// （深色抽屉里开关打开是白色，LP 2026-12-11 真机反馈）。
 /// 面板外壳这一层把 tint 换回主题色，只影响面板内部；明暗
-/// 读当前环境——抽屉与居中面板都跟 App 外观走，和选集抽屉
-/// 同口径（玻璃底钉深色、内容不钉，LP 2026-12-11）。
+/// 读当前环境——居中面板跟 App 外观走，全屏抽屉恒深色
+/// （抽屉外壳直接钉深色档 tint，见 PlayerSheetDrawer）。
 private struct PlayerPanelAccentTint: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -122,23 +110,53 @@ private struct PlayerPanelAccentTint: ViewModifier {
     }
 }
 
+/// 居中面板内容期望高度：内容是 Form/List/ScrollView 这类
+/// 纵向贪吃容器，自身量不出贴合高度，只能按各自状态估算
+/// （行数×行高）经 preference 报给外壳。抽屉形态没人读，
+/// 报了也无妨。
+struct PlayerPanelContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+extension View {
+    /// 报居中面板期望高度（含标题行）。nil 表示不报，
+    /// 外壳退回初始高度/上限。
+    func playerPanelContentHeight(_ height: CGFloat?) -> some View {
+        preference(key: PlayerPanelContentHeightKey.self, value: height ?? 0)
+    }
+}
+
 /// 居中面板：宽约屏幕六成（竖屏手机六成太窄装不下表单，下限
-/// 300pt；上限 640pt 免得大屏铺太开），高不超过可用区 86%，
+/// 300pt；上限 640pt 免得大屏铺太开）。高度贴合内容
+/// （LP 2026-12-11 真机反馈：竖屏弹窗太长根本用不到）：
+/// 内容按状态报期望高度，面板取期望与上限的较小者，内容
+/// 少就短、超过上限才在内部滚动。上限竖屏可用高 66%
+/// （封顶 600pt），横屏可用高本就矮、放宽到 88%。
 /// 横竖屏都居中且不贴安全区。点面板外关闭，外面透明无变暗
 /// 遮罩（LP 2026-12-11 定：遮罩没必要）。键盘弹起时可用高
-/// 扣掉键盘高、面板上移半个键盘高居中，输入框不被遮住，
-/// 面板内列表照常滚动。面板自己淡入缩放，关闭直接消失。
-/// 内容给死固定 frame 并 clip，且不带 NavigationStack：
-/// 不与外层导航栈冲突，也不向播放页传播布局与安全区。
+/// 扣掉键盘高、面板上移半个键盘高居中，上限放宽到可用高
+/// 减 32（键盘上方那块地方用满，但不超过内容期望高度，
+/// 不会弹键盘反而撑长），输入框不被遮住，面板内列表照常
+/// 滚动。面板自己淡入缩放，关闭直接消失。内容给死固定
+/// frame 并 clip，且不带 NavigationStack：不与外层导航栈
+/// 冲突，也不向播放页传播布局与安全区。
 struct PlayerCenteredPanel<Content: View>: View {
     /// 窗口宽（六成按它算，不按扣掉刘海安全区后的可用宽）。
     var screenWidth: CGFloat
+    /// 内容 preference 到达前的初始期望高度（按弹窗种类估），
+    /// 免得第一帧先撑到上限再缩。
+    var initialContentHeight: CGFloat
     var onClose: () -> Void
     @ViewBuilder var content: () -> Content
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var appeared = false
     @State private var keyboardHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat?
 
     var body: some View {
         GeometryReader { proxy in
@@ -147,7 +165,17 @@ struct PlayerCenteredPanel<Content: View>: View {
                 min(640, max(0, proxy.size.width - 32))
             )
             let availableHeight = max(0, proxy.size.height - keyboardHeight)
-            let panelHeight = min(availableHeight * 0.86, max(0, availableHeight - 32))
+            let heightCap: CGFloat = if keyboardHeight > 0 {
+                max(0, availableHeight - 32)
+            } else if proxy.size.height >= proxy.size.width {
+                min(availableHeight * 0.66, 600)
+            } else {
+                min(availableHeight * 0.88, 600)
+            }
+            let desiredHeight = contentHeight ?? initialContentHeight
+            // 下限 180pt 免得空内容面板缩成一条；上限比下限还
+            // 矮时（横屏弹键盘）以上限为准。
+            let panelHeight = min(max(desiredHeight, 180), max(heightCap, 0))
 
             ZStack {
                 Button {
@@ -172,6 +200,12 @@ struct PlayerCenteredPanel<Content: View>: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .opacity(appeared ? 1 : 0)
             .animation(.easeOut(duration: 0.25), value: keyboardHeight)
+            // 内容量变（检索出结果、设备搜到、成员增减）时
+            // 面板高度跟着平滑伸缩，不跳。
+            .animation(.easeOut(duration: 0.25), value: contentHeight)
+            .onPreferenceChange(PlayerPanelContentHeightKey.self) { height in
+                contentHeight = height > 0 ? height : nil
+            }
         }
         .modifier(PlayerPanelKeyboardHeight(height: $keyboardHeight))
         .onAppear {
@@ -288,11 +322,10 @@ struct PlayerDrawerHeader: View {
 /// 四角 28pt 连续圆角、上下边距 `fullscreenBottomPadding`、右边距
 /// `controlTrailingPadding`、右侧滑入 0.12 秒、左侧 0.28 黑幕点按关闭。
 /// 背景与选集抽屉同一块深色玻璃（GlassBackdrop，不要底色，
-/// 玻璃统一深色、和原生播放器一样）；内容不强制深色、跟
-/// App 外观走，和选集抽屉一样（LP 2026-12-11 更正方向：
-/// 五弹窗向选集抽屉对齐）。各面板 onGlass 分支去掉自带
-/// 页面实底，行/卡片表面色随外观（深色半透白、浅色浅灰
-/// 实面同选集格子），直接压玻璃的文字用白色系。内容给死
+/// 玻璃统一深色、和原生播放器一样）；内容与选集抽屉一样
+/// 全部强制深色、不跟 App 外观走（LP 2026-12-11 定案）。
+/// 各面板 onGlass 分支去掉自带页面实底，行/卡片表面色
+/// 半透（glassSurface），直接压玻璃的文字用白色系。内容给死
 /// 固定 frame（宽高都算死）并 clip，且
 /// 不带 NavigationStack——当年点菜单项直接退播放页就是内层
 /// 导航容器与外层栈冲突，这次结构上没有内层栈。开合动画
@@ -346,13 +379,18 @@ struct PlayerSheetDrawer<Content: View>: View {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
                         content()
-                        // 内容跟 App 外观走、和选集抽屉一样：玻璃底
-                        // 钉深色，语义色/主题色随外观取档（浅色外观
-                        // 深档填充 + 白字，深色外观浅主题色填充 +
-                        // 深主题色字）。scrollContentBackground 去掉
-                        // Form/List 自带实底，玻璃才透得出来（行底色
-                        // 各面板 onGlass 分支随外观给表面色）。
-                        .modifier(PlayerPanelAccentTint())
+                        // 内容全部强制深色、和选集抽屉一样（LP
+                        // 2026-12-11 定案）：语义色恒深色档，主题色
+                        // 恒浅主题色填充 + 深主题色字，App 浅色与
+                        // 深色开抽屉完全一致。tint 直接钉深色档主题
+                        // 色，免得播放页整页 tint(.primary) 把抽屉内
+                        // tint 驱动的控件压成黑白。
+                        // scrollContentBackground 去掉 Form/List 自带
+                        // 实底，玻璃才透得出来（行底色各面板 onGlass
+                        // 分支给半透表面色）。
+                        .tint(KazumiPalette.accent(for: .dark))
+                        .environment(\.colorScheme, .dark)
+                        .preferredColorScheme(.dark)
                         .scrollContentBackground(.hidden)
                         // 宽高都给死并 clip：内容被约束在抽屉 bounds
                         // 内，内部导航容器不向外传播布局与安全区。

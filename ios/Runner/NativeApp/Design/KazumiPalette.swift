@@ -198,21 +198,17 @@ enum KazumiPalette {
         scheme == .dark ? .white.opacity(0.45) : .black.opacity(0.38)
     }
 
-    /// 播放页抽屉的玻璃底一律钉深色（GlassBackdrop），内容跟
-    /// App 外观走、和选集抽屉一样（LP 2026-12-11 更正：五弹窗
-    /// 向选集抽屉对齐，不是反过来）。直接压在玻璃上的文字
-    /// 不随外观翻黑，两种外观都用白色系，免得浅色外观下黑字
-    /// 压深玻璃看不清。
+    /// 全屏抽屉全部强制深色（LP 2026-12-11 定案：五弹窗与
+    /// 选集抽屉都钉深色，不跟 App 外观走）：玻璃底钉深色
+    /// （GlassBackdrop），内容也钉深色。直接压在玻璃上的文字
+    /// 用白色系。
     static var glassPrimaryText: Color { .white }
     static var glassSecondaryText: Color { .white.opacity(0.68) }
 
-    /// 抽屉里行/卡片的表面色：内容跟外观走。深色外观半透白，
-    /// 玻璃透得出来；浅色外观用选集格子同款的浅灰实面
-    /// （contentCardSurface 浅色值 = secondarySystemBackground
-    /// 同值），黑字压得住。
-    static func glassSurface(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.08) : contentCardSurface(for: scheme)
-    }
+    /// 抽屉里行/卡片/格子的表面色：半透白 8%，不要黑色实面
+    /// 填充，玻璃与画面透得出来（LP 2026-12-11 定案：黑色
+    /// 填充改半透明）。抽屉恒深色，只此一档。
+    static var glassSurface: Color { .white.opacity(0.08) }
 
     /// 播放进度条轨道。
     static func progressTrack(for scheme: ColorScheme) -> Color {

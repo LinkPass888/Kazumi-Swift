@@ -85,10 +85,10 @@ struct CastSheet: View {
 
     private var spacing: CGFloat { 16 }
 
-    /// 卡片底色：居中面板用 groupedRow 实面；抽屉里内容跟外观
-    /// 走（和选集抽屉一样），深色半透白、浅色浅灰实面。
+    /// 卡片底色：居中面板用 groupedRow 实面；抽屉恒深色、
+    /// 半透（glassSurface），不要黑色实面。
     private var cardFill: Color {
-        onGlass ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
+        onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
     }
 
     var body: some View {
@@ -142,6 +142,7 @@ struct CastSheet: View {
                 }
             }
             }
+        .playerPanelContentHeight(panelContentHeight)
         .onAppear {
             if manualIP.isEmpty {
                 manualIP = settings.lastDLNAAddress
@@ -159,6 +160,37 @@ struct CastSheet: View {
                 browser.stop()
             }
         }
+    }
+
+    /// 居中面板期望高度（标题行 44 + 方式卡 120 + 设备区 +
+    /// 两条限制说明 + 间距边距）：AirPlay 设备区矮、面板就
+    /// 短，DLNA 按搜索/设备数长，超过外壳上限内部滚动
+    /// （LP 2026-12-11：竖屏弹窗太长）。估矮了也只是多滚
+    /// 一点，不截断；抽屉不读。
+    private var panelContentHeight: CGFloat {
+        let deviceHeight: CGFloat
+        if session.isCasting {
+            deviceHeight = 200
+        } else {
+            switch method {
+            case .airPlay:
+                deviceHeight = 88
+            case .dlna:
+                let stateHeight: CGFloat = switch browser.state {
+                case .idle, .searching:
+                    96
+                case .found(let devices):
+                    devices.isEmpty
+                        ? 96
+                        : max(140, 28 + CGFloat(min(devices.count, 4)) * 56)
+                case .failed(_):
+                    140
+                }
+                // 状态区 + 手填 IP 行 + 区内边距。
+                deviceHeight = stateHeight + 12 + 70 + 32
+            }
+        }
+        return 44 + 8 + 120 + 16 + deviceHeight + 16 + 48 + 16 + 48 + 16
     }
 
     // MARK: 方式卡
@@ -516,8 +548,7 @@ struct CastSheet: View {
     }
 
     private func limitationRow(_ text: String) -> some View {
-        // 限制说明直接压在玻璃上（抽屉）：两种外观都用白色系，
-        // 免得浅色外观下黑字压深玻璃。
+        // 限制说明直接压在玻璃上（抽屉恒深色）：用白色系。
         let captionColor = onGlass
             ? KazumiPalette.glassSecondaryText
             : KazumiPalette.secondaryText(for: colorScheme)

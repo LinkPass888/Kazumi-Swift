@@ -65,10 +65,9 @@ struct PlayerScreen: View {
     /// 分得清是系统没给（被拒＋原因），还是我们没请求（一直「未请求」）。
     @State private var lastOrientationResult = String(localized: "未请求")
     @FocusState private var danmakuFieldFocused: Bool
-    /// 底栏弹幕输入聚焦时的键盘高与闩锁：见 PlayerKeyboardLiftTracker。
-    /// 舞台靠它忽略键盘区、底栏靠它算抬多高，播放器尺寸不动。
+    /// 底栏弹幕输入聚焦时的键盘高：见 PlayerKeyboardLiftTracker。
+    /// 底栏靠它算抬多高，播放器尺寸不动。
     @State private var danmakuKeyboardHeight: CGFloat = 0
-    @State private var danmakuKeyboardShown = false
 
     /// 播放器画面区在窗口坐标系（`.global`）下的矩形，供非全屏原生侧滑返回避让。
     @State private var playerAreaWindowFrame: CGRect = .zero
@@ -267,6 +266,17 @@ struct PlayerScreen: View {
                 sheetPanelLayer
             }
         }
+        // 全屏时舞台容器本身忽略四边容器安全区：键盘弹起会让
+        // Home 指示条回来、底部容器 inset 从 0 变回约 21pt，
+        // scaffold 的 frame 随之矮一截，画面框按窗口比例
+        // aspect-fit 跟着等比缩小——幅度小但看得见（LP
+        // 2026-12-11 真机反馈：发送弹幕键盘弹起画面还是会
+        // 缩小，只是幅度很小）。内层 adaptivePlayerLayout 与
+        // playerArea 虽已各自忽略容器区，但 proposal 是从
+        // scaffold 的 frame 往下传的，源头矮了下面补不回来。
+        // 全屏把源头钉成整个窗口，键盘/系统层怎么变舞台
+        // bounds 都不变；非全屏保留安全区，下方分组照旧。
+        .ignoresSafeArea(.container, edges: isFullscreen ? .all : [])
         .animation(.easeOut(duration: 0.12), value: episodes.showsEpisodesPanel)
         .background(Color.black.ignoresSafeArea())
         // 竖屏全屏不做：点全屏立刻翻 isFullscreen，sawLandscape 记真的
@@ -365,26 +375,22 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        // 面板开着、或底栏弹幕输入聚焦时，键盘不许动播放舞台：
-        // 键盘安全区会传导进 scaffold，containerSize 记录与舞台
-        // 布局一起被压矮，全屏弹键盘画面缩到中间、控制按钮全
-        // 挤过去（LP 2026-12-11 真机反馈，先是五弹窗、后是发
-        // 送弹幕输入框，同一条路径）。这句把键盘 inset 从整页
-        // 拿掉，面板与底栏各自量键盘高度避让（见
-        // PlayerPanelKeyboardHeight / PlayerKeyboardLiftTracker）；
-        // danmakuKeyboardShown 闩锁盖住发送/取消后键盘收起的
-        // 动画段，焦点丢了也不先压矮再弹回。两者都不在时不
-        // 忽略，下方分组与跳秒对话框的键盘避让保持原样。
-        .ignoresSafeArea(
-            .keyboard,
-            edges: menu.activeSheet != nil || danmakuFieldFocused || danmakuKeyboardShown
-                ? .bottom : []
-        )
+        // 键盘不许动播放舞台：整页无条件忽略键盘安全区。
+        // 之前按「面板开着/弹幕输入聚焦」条件忽略，键盘 inset
+        // 大头是挡住了，但点输入框那一拍焦点与键盘动画赛跑、
+        // 发送/取消收键盘段还要闩锁兜底，且键盘弹起带回的
+        // 底部容器 inset 变化仍让画面小幅缩小（LP 2026-12-11
+        // 真机反馈）。播放页里要键盘的只有五弹窗、底栏弹幕
+        // 输入、跳秒对话框三处，各自量键盘高度避让（见
+        // PlayerPanelKeyboardHeight / PlayerKeyboardLiftTracker
+        // / PlayerSkipSecondsDialog），下方分组没有输入框，
+        // 整页忽略键盘区没有任何一处失去避让，舞台 bounds
+        // 与键盘弹起/收起全程无关。
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .modifier(
             PlayerKeyboardLiftTracker(
                 isActive: danmakuFieldFocused,
-                height: $danmakuKeyboardHeight,
-                shown: $danmakuKeyboardShown
+                height: $danmakuKeyboardHeight
             )
         )
     }
@@ -783,11 +789,35 @@ struct PlayerScreen: View {
             } else {
                 PlayerCenteredPanel(
                     screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                    initialContentHeight: centeredPanelInitialHeight(sheet),
                     onClose: { closeSheet() }
                 ) {
                     sheetContent(sheet, isFullscreenDrawer: false)
                 }
             }
+        }
+    }
+
+    /// 居中面板初始期望高度（内容 preference 到达前用，免得
+    /// 第一帧撑满再缩）：按各弹窗打开那一刻的内容量估，
+    /// 之后内容按状态经 playerPanelContentHeight 修正，
+    /// 面板取期望与上限较小者（见 PlayerCenteredPanel）。
+    private func centeredPanelInitialHeight(_ sheet: PlayerSheet) -> CGFloat {
+        switch sheet {
+        case .danmakuSettings:
+            // 完整版内容远超上限，直接到上限内部滚动。
+            600
+        case .danmakuSource:
+            // 标题 + 检索行，空列表；出结果后内容自己报高。
+            200
+        case .airPlay:
+            // 默认 AirPlay 方式卡 + 设备区 + 两条限制说明。
+            440
+        case .syncPlay:
+            SyncplayManager.shared.isConnected ? 360 : 540
+        case .videoInfo:
+            // 标题 + 媒体地址行 + 9 行信息。
+            528
         }
     }
 
@@ -826,6 +856,10 @@ struct PlayerScreen: View {
             }
             .environment(settings)
             .environment(environment.router)
+            // 完整版弹幕设置内容远超居中面板上限，报一个够大
+            // 的期望高度让面板到上限内部滚动；也免得切弹窗时
+            // 外壳还留着上一个弹窗报的高度。抽屉不读，无影响。
+            .playerPanelContentHeight(10_000)
         case .danmakuSource:
             DanmakuSourceSheet(
                 initialKeyword: danmakuInitialKeyword,

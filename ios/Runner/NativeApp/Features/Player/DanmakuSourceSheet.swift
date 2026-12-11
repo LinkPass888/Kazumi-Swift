@@ -88,6 +88,7 @@ struct DanmakuSourceSheet: View {
             }
         }
         .disabled(loading)
+        .playerPanelContentHeight(panelContentHeight)
         .task {
             // U5：弹窗打开时有预填词即自动发起检索，省去一次手动点「搜索」。
             guard !didAutoSearch else { return }
@@ -95,6 +96,21 @@ struct DanmakuSourceSheet: View {
             guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             await search()
         }
+    }
+
+    /// 居中面板期望高度（标题行 44 + 内容估算）：空检索只
+    /// 剩检索行、面板就短，出结果按行数长，超过外壳上限
+    /// 列表内部滚动（LP 2026-12-11：竖屏弹窗太长）。
+    /// 估矮了也只是多滚一点，不截断；抽屉不读。
+    private var panelContentHeight: CGFloat {
+        let errorHeight: CGFloat = errorMessage == nil ? 0 : 28
+        if selectedAnime != nil {
+            // 番剧名行 52 + 分集行 44/集。
+            return 44 + 52 + errorHeight + CGFloat(max(episodes.count, 1)) * 44 + 12
+        }
+        // 检索行 76 + 结果行 56/条（标题 + 类型小字）。
+        return 44 + 76 + errorHeight + CGFloat(animes.count) * 56
+            + (animes.isEmpty ? 24 : 12)
     }
 
     private var searchContent: some View {
@@ -125,7 +141,12 @@ struct DanmakuSourceSheet: View {
                         .frame(minHeight: 40)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(canSearch ? KazumiPalette.accent(for: colorScheme) : Color.gray)
+                                .fill(
+                                    canSearch
+                                        ? KazumiPalette.accent(for: colorScheme)
+                                        // 置灰态抽屉里半透白，不要深灰实面。
+                                        : (onGlass ? Color.white.opacity(0.18) : Color.gray)
+                                )
                         )
                 }
                 .buttonStyle(.plain)
@@ -173,25 +194,22 @@ struct DanmakuSourceSheet: View {
     }
 
     /// 检索输入框底：与屏蔽编辑器输入框同一套，不要
-    /// .roundedBorder 的纯黑实底。抽屉内容跟外观走：深色
-    /// 外观半透白，浅色外观 groupedRow 白面黑字。
+    /// .roundedBorder 的纯黑实底。抽屉恒深色、半透白
+    /// （glassSurface）；居中面板照旧 groupedRow 实面。
     @ViewBuilder
     private var searchFieldBackground: some View {
-        if onGlass && colorScheme == .dark {
+        if onGlass {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.08))
+                .fill(KazumiPalette.glassSurface)
         } else {
             KazumiPalette.cardShape(cornerRadius: 12, scheme: colorScheme, bordered: false)
         }
     }
 
-    /// 列表行底：深色抽屉里透明透玻璃；浅色抽屉里给选集
-    /// 格子同款浅灰实面，黑字才压得住；非玻璃照旧系统底。
+    /// 列表行底：抽屉里透明透玻璃（恒深色）；非玻璃照旧
+    /// 系统底。
     private var rowBackground: Color {
-        guard onGlass else { return Color(UIColor.systemBackground) }
-        return colorScheme == .dark
-            ? Color.clear
-            : KazumiPalette.contentCardSurface(for: colorScheme)
+        onGlass ? Color.clear : Color(UIColor.systemBackground)
     }
 
     /// 二级页回一级：清掉选中番剧与分集，检索结果列表还在，
@@ -207,8 +225,7 @@ struct DanmakuSourceSheet: View {
             // 返回在标题行左侧（见 body 的 onBack），这里只留
             // 番剧名，不再重复一颗小 chevron。
             HStack(spacing: 10) {
-                // 番剧名直接压在玻璃上（抽屉）：两种外观都用
-                // 白色，免得浅色外观下黑字压深玻璃。
+                // 番剧名直接压在玻璃上（抽屉恒深色）：用白色。
                 Text(anime.animeTitle)
                     .foregroundStyle(onGlass ? KazumiPalette.glassPrimaryText : Color.primary)
                     .lineLimit(1)

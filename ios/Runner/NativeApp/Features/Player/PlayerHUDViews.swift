@@ -269,6 +269,9 @@ struct PlayerSkipSecondsDialog: View {
     var controls: PlayerControlModel
 
     @Environment(SettingsStore.self) private var settings
+    /// 播放页整页忽略键盘安全区（舞台不许被键盘压），对话框
+    /// 自己量键盘高度上移避让，与面板同一口径。
+    @State private var keyboardHeight: CGFloat = 0
 
     /// 「跳过秒数」弹框：对应原版 player_item_panel 的 _showForwardChange。
     @ViewBuilder
@@ -310,7 +313,10 @@ struct PlayerSkipSecondsDialog: View {
                         .fill(.regularMaterial)
                 )
                 .padding(40)
+                .offset(y: -keyboardHeight / 2)
+                .animation(.easeOut(duration: 0.25), value: keyboardHeight)
             }
+            .modifier(PlayerPanelKeyboardHeight(height: $keyboardHeight))
             .transition(.opacity)
         }
     }

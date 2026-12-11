@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 /// 选集面板：非全屏下方与全屏抽屉共用同一份网格和下载选择态。
 struct PlayerEpisodesPane: View {
@@ -68,6 +69,11 @@ struct PlayerEpisodesPane: View {
                                     tint: KazumiPalette.accent(for: colorScheme),
                                     showsChevron: true,
                                     menuTint: KazumiPalette.accent(for: colorScheme),
+                                    // 抽屉恒深色：胶囊底半透白，不要
+                                    // secondarySystemBackground 黑实面
+                                    // （LP 2026-12-11 定案：黑色填充改
+                                    // 半透明）。
+                                    capsuleBackgroundColor: UIColor.white.withAlphaComponent(0.08),
                                     capsule: true
                                 )
                             } else {
@@ -203,7 +209,7 @@ struct PlayerEpisodesPane: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(solid ? KazumiPalette.accent(for: colorScheme) : Color(.secondarySystemBackground))
+                    .fill(cellFill(solid: solid))
             )
             .overlay(alignment: .topTrailing) {
                 // 已下载一颗下箭头、下载中一颗虚线下箭头、排队中一颗钟（Colo 5090 / LP 5187）。
@@ -263,6 +269,14 @@ struct PlayerEpisodesPane: View {
             .contentShape(Rectangle())
     }
 
+    /// 格子底：实心主题色填充保持实心；普通格全屏抽屉里半透
+    /// 白（glassSurface，不要黑色实面，LP 2026-12-11 定案），
+    /// 非全屏选集区照旧系统底、跟 App 外观走。
+    private func cellFill(solid: Bool) -> Color {
+        if solid { return KazumiPalette.accent(for: colorScheme) }
+        return isFullscreen ? KazumiPalette.glassSurface : Color(.secondarySystemBackground)
+    }
+
     /// 格子里的数字颜色：实心时 onAccent（深主题色/白，随明暗），其余跟着系统。
     /// LP 5187：已下载不再变浅，数字跟普通集一个色。
     private func cellForeground(
@@ -298,7 +312,9 @@ struct PlayerEpisodesPane: View {
                 .frame(width: 44, height: 32)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color(.secondarySystemBackground))
+                        // 下载入口只在全屏抽屉出现：胶囊底半透白，
+                        // 不要黑色实面（LP 2026-12-11 定案）。
+                        .fill(KazumiPalette.glassSurface)
                 )
                 // 胶囊只有 32 高，但手指该点得中 44（Colo 5090）。
                 .frame(width: 44, height: 44)
@@ -439,7 +455,8 @@ struct PlayerEpisodesPane: View {
             if isFullscreen {
                 // 字和箭头取设置里的主题色（LP 7379）：横屏这颗是 UIKit 按钮，
                 // 传 .accentColor 经 UIColor 桥接脱离 SwiftUI 环境，解析不出
-                // AppRoot 设的主题色；显式取调色板，底色仍是浅灰胶囊不动（Colo 7382）。
+                // AppRoot 设的主题色；显式取调色板。胶囊底半透白，不要
+                // 黑色实面（LP 2026-12-11 定案，覆盖 Colo 7382 浅灰胶囊）。
                 let accent = KazumiPalette.accent(for: colorScheme)
                 SystemMenuButton(
                     selection: selection,
@@ -449,6 +466,7 @@ struct PlayerEpisodesPane: View {
                     tint: accent,
                     showsChevron: true,
                     menuTint: accent,
+                    capsuleBackgroundColor: UIColor.white.withAlphaComponent(0.08),
                     capsule: true
                 )
             } else {
@@ -500,8 +518,14 @@ struct PlayerEpisodeFailureView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             HStack(spacing: 10) {
-                Button("重试") {
+                Button {
                     Task { await controller.retry() }
+                } label: {
+                    // 主题色填充上的字走 onAccent（浅主题色填充配
+                    // 深主题色字）；borderedProminent 默认白字，
+                    // 抽屉恒深色时压浅主题色填充看不清。
+                    Text("重试")
+                        .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 }
                 .buttonStyle(.borderedProminent)
 
