@@ -7,8 +7,8 @@
 //  归属：弹幕开关、输入框草稿、以及「这一次的暂停是输入弹幕引起的」
 //  标志（收键盘后只恢复这一种）。
 //
-//  注意：输入框拿的是 Binding，PlayerScreen 里用 Binding(get:set:)
-//  桥接（@Observable 模型没有 $ 投影）。
+//  注意：输入框拿的是 Binding，PlayerDanmakuField 里用
+//  Binding(get:set:) 桥接（@Observable 模型没有 $ 投影）。
 //
 
 import Foundation

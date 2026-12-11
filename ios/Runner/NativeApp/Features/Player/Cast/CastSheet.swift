@@ -59,7 +59,6 @@ enum CastMethod: String, CaseIterable, Identifiable {
 
 struct CastSheet: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SettingsStore.self) private var settings
 
@@ -71,6 +70,8 @@ struct CastSheet: View {
     let onSeek: (Double) -> Void
     let position: Double
     let duration: Double
+    /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
+    let onClose: () -> Void
 
     @State private var method: CastMethod = .airPlay
     @State private var browser = DLNABrowser()
@@ -118,7 +119,7 @@ struct CastSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        dismiss()
+                        onClose()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 17, weight: .regular))
@@ -130,8 +131,6 @@ struct CastSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(420), .medium, .large])
-        .presentationBackground(KazumiPalette.groupedBackground(for: colorScheme))
         .onAppear {
             if manualIP.isEmpty {
                 manualIP = settings.lastDLNAAddress

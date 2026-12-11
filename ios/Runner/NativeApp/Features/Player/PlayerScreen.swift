@@ -332,17 +332,28 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        .sheet(item: Binding(get: { menu.activeSheet }, set: { menu.activeSheet = $0 }), onDismiss: {
-            scheduleControlsHide()
-            if menu.resumesAfterDanmakuSearch {
-                menu.resumesAfterDanmakuSearch = false
-                surface.play()
+        // 「更多」菜单弹窗改居中面板（约六成宽，见 PlayerCenteredPanel）；
+        // 外部播放是系统分享面板，改不了形态，仍走 sheet。
+        // 关闭后的恢复播放与控制层计时统一在 activeSheet 的 onChange 里处理，
+        // 面板点外/关闭按钮与分享面板下滑都汇到 activeSheet 置 nil 这一条路。
+        .overlay {
+            if let sheet = menu.activeSheet, sheet != .externalPlay {
+                PlayerCenteredPanel(
+                    screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                    onClose: {
+                        dismissKeyboard()
+                        menu.activeSheet = nil
+                    }
+                ) {
+                    sheetContent(sheet)
+                }
             }
-            if menu.resumesAfterDanmakuSettings {
-                menu.resumesAfterDanmakuSettings = false
-                surface.play()
-            }
-        }) { sheet in
+            .animation(.easeOut(duration: 0.2), value: menu.activeSheet)
+        }
+        .sheet(item: Binding(
+            get: { menu.activeSheet == .externalPlay ? PlayerSheet.externalPlay : nil },
+            set: { if $0 == nil { menu.activeSheet = nil } }
+        )) { sheet in
             sheetContent(sheet)
         }
     }
@@ -422,11 +433,25 @@ struct PlayerScreen: View {
                 surface.hudToastMessage = toast
             }
         }
-        .onChange(of: menu.activeSheet) { _, sheet in
+        .onChange(of: menu.activeSheet) { previousSheet, sheet in
             if sheet == .danmakuSettings {
                 if surface.isPlaying {
                     menu.resumesAfterDanmakuSettings = true
                     surface.pause()
+                }
+            }
+            // 弹窗关闭（居中面板点外/关闭按钮、分享面板下滑、程序化置 nil
+            // 都走这里）：恢复控制层自动隐藏计时，弹幕检索/设置打开时
+            // 暂停的播放照旧续上。等价于原来 sheet 的 onDismiss。
+            if previousSheet != nil, sheet == nil {
+                scheduleControlsHide()
+                if menu.resumesAfterDanmakuSearch {
+                    menu.resumesAfterDanmakuSearch = false
+                    surface.play()
+                }
+                if menu.resumesAfterDanmakuSettings {
+                    menu.resumesAfterDanmakuSettings = false
+                    surface.play()
                 }
             }
         }
@@ -716,8 +741,9 @@ struct PlayerScreen: View {
                                          details: details.isEmpty ? state : "\(state) \(details)")
     }
 
-    /// 各种半屏页面的内容。抽成方法是因为原来这段 switch 直接写在 `.sheet` 里，
-    /// 修饰符链一长，编译器的类型检查就超时了。
+    /// 各种弹窗页面的内容（居中面板，外部播放除外）。抽成方法是因为
+    /// 原来这段 switch 直接写在 `.sheet` 里，修饰符链一长，编译器的
+    /// 类型检查就超时了。
     @ViewBuilder
     private func sheetContent(_ sheet: PlayerSheet) -> some View {
         switch sheet {
@@ -753,12 +779,12 @@ struct PlayerScreen: View {
                 DanmakuSourceSheet(
                     initialKeyword: danmakuInitialKeyword,
                     currentEpisode: controller?.currentEpisode ?? episode,
-                    onSelectEpisode: applyManualDanmaku
+                    onSelectEpisode: applyManualDanmaku,
+                    onClose: { menu.activeSheet = nil }
                 )
             }
-            .presentationDetents([.medium, .large])
         case .airPlay:
-            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString)
+            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onClose: { menu.activeSheet = nil })
         case .externalPlay:
             PlayerExternalPlaySheet(mediaURL: controllerURLString)
         case .syncPlay:
@@ -775,8 +801,7 @@ struct PlayerScreen: View {
                 surface: surface,
                 menu: menu,
                 mediaURL: controllerURLString,
-                superResolutionTitle: settings.playbackSuperResolutionMode.title,
-                lastOrientationResult: lastOrientationResult
+                superResolutionTitle: settings.playbackSuperResolutionMode.title
             )
         }
     }
@@ -1204,7 +1229,69 @@ struct PlayerScreen: View {
                 let maskWidth: CGFloat? = isFullscreen
                     ? proxy.size.width + Self.maskTopOvershoot * 2
                     : nil
-                controlLayer(controller, width: proxy.size.width)
+                PlayerControlLayer(
+                    controller: controller,
+                    width: proxy.size.width,
+                    surface: surface,
+                    menu: menu,
+                    controls: controls,
+                    danmaku: danmaku,
+                    playback: playback,
+                    episodes: episodes,
+                    feedback: feedback,
+                    pointer: pointer,
+                    gesture: gesture,
+                    isFullscreen: isFullscreen,
+                    usesInlineFullscreen: usesInlineFullscreen,
+                    controlsShown: controlsShown,
+                    showsDesktopVolume: showsDesktopVolume,
+                    showsInlineSuperResolution: showsInlineSuperResolution,
+                    title: nowPlayingMeta(controller).title,
+                    currentCollectType: currentCollectType,
+                    collectSymbolName: collectSymbolName,
+                    currentEffectiveVolume: currentEffectiveVolume,
+                    controllerPhase: controllerPhase,
+                    toolbarHitSize: toolbarHitSize,
+                    l1SymbolSize: l1SymbolSize,
+                    l2SymbolSize: l2SymbolSize,
+                    l2ComplexSymbolSize: l2ComplexSymbolSize,
+                    leadingPadding: controlLeadingPadding,
+                    trailingPadding: controlTrailingPadding,
+                    topPadding: effectiveTopBarPadding,
+                    fullscreenBottomPadding: fullscreenBottomPadding,
+                    colorScheme: colorScheme,
+                    danmakuFieldFocused: $danmakuFieldFocused,
+                    onReturn: {
+                        logLifecycleSnapshot("returnButton.tapped")
+                        if isPlaybackFailed {
+                            SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                        }
+                        dismiss()
+                    },
+                    onOpenSheet: openSheet,
+                    onHandleDanmakuButton: handleDanmakuButton,
+                    onApplyCollectType: applyCollectType,
+                    onStartSleepTimer: { startSleepTimer(minutes: $0) },
+                    onCancelSleepTimer: cancelSleepTimer,
+                    onPinControlsWhileMenuOpen: pinControlsWhileMenuOpen,
+                    onCloseMenu: closeMenu,
+                    onApplySuperResolution: applySuperResolution,
+                    onNoteInteraction: noteInteraction,
+                    onFlashPlayPauseHUD: flashPlayPauseHUD,
+                    onToggleFullscreen: toggleFullscreen,
+                    onApplySpeed: applySpeed,
+                    onOpenEpisodesPanel: openEpisodesPanel,
+                    onCloseEpisodesPanel: closeEpisodesPanel,
+                    onTogglePlayerMute: togglePlayerMute,
+                    onAdjustPlayerVolume: { adjustPlayerVolume(to: $0) },
+                    onScrub: onScrub,
+                    formatTime: timeText,
+                    onShowControls: showControls,
+                    onScheduleControlsHide: scheduleControlsHide,
+                    onShowControlsBriefly: showControlsBriefly,
+                    onToggleSurfaceLock: toggleSurfaceLock,
+                    onScreenshot: takeScreenshot
+                )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .background(alignment: .top) {
                         PlayerTopControlMask(fadeHeight: maskFades.top)
@@ -1486,57 +1573,8 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 控制层：顶一行、底一行，都浮在画面上；非全屏由外层安全区逐边避让（含右侧竖栏与底部安全区），
-    /// 全屏忽略对应边并由 `effectiveTopBarPadding` 与底栏 `12pt` 统一控制边距（§2–§4）。
-    private func controlLayer(_ controller: PlayerController, width: CGFloat) -> some View {
-        ZStack {
-            if !feedback.isLocked {
-                VStack(spacing: 0) {
-                    topBar(controller)
-                    Spacer(minLength: 0)
-                    transportBar(controller, width: width)
-                }
-                .allowsHitTesting(controlsShown)
-            }
-
-            if controlsShown {
-                PlayerLockButton(feedback: feedback, hitSize: toolbarHitSize, symbolSize: l2SymbolSize, onToggle: toggleSurfaceLock)
-                    .padding(.leading, controlLeadingPadding)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .transition(.opacity)
-                screenshotButton
-                    .padding(.trailing, controlTrailingPadding)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .transition(.opacity)
-            }
-
-            if !controlsShown {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if feedback.isLocked { feedback.showUnlockAffordance() } else { showControls() }
-                    }
-            }
-
-            if feedback.isLocked, feedback.unlockAffordanceShown {
-                PlayerLockButton(feedback: feedback, hitSize: toolbarHitSize, symbolSize: l2SymbolSize, onToggle: toggleSurfaceLock)
-                    .padding(.leading, controlLeadingPadding)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .transition(.opacity)
-            }
-        }
-        .opacity(controlsShown || (feedback.isLocked && feedback.unlockAffordanceShown) ? 1 : 0)
-        .animation(.easeOut(duration: 0.2), value: controlsShown)
-    }
-
     /// 非全屏顶栏离安全区上沿的距离（§4 D3：保持 6）。
     private static let playerTopInset: CGFloat = 6
-    /// 非全屏紧凑底栏底沿额外留白（§2 B1/B2：由 6 改为 0，严格贴底）。
-    private static let portraitTransportBottomInset: CGFloat = 0
-    /// 紧凑底栏行高。
-    private static let portraitTransportHeight: CGFloat = 52
-    /// 宽栏底栏两层内容净高（36 进度时间行 + 44 按钮行 = 80，较旧三层节省 ≥ 28pt，§6 F2）。
-    private static let landscapeTransportContentHeight: CGFloat = 80
     /// 竖屏底栏最高内容到底边的距离，底渐变按它收边。
     private static let portraitBottomShadowContent: CGFloat = 36
     /// 宽栏两层底栏最高内容到底边的距离。
@@ -1562,7 +1600,7 @@ struct PlayerScreen: View {
         usesWideTransport: Bool
     ) -> (top: CGFloat, bottom: CGFloat) {
         guard videoHeight > 0 else { return (0, 0) }
-        let bottomBar: CGFloat = (usesWideTransport ? Self.landscapeTransportContentHeight : Self.portraitTransportHeight)
+        let bottomBar: CGFloat = (usesWideTransport ? PlayerTransportMetrics.landscapeContentHeight : PlayerTransportMetrics.portraitHeight)
             + (isFullscreen ? 12 : 0)
         if !isFullscreen && !usesWideTransport {
             let fade = max(
@@ -1584,19 +1622,6 @@ struct PlayerScreen: View {
             bottom *= scale
         }
         return (top, bottom)
-    }
-
-    /// 右边缘那颗：抓当前这一帧存进相册（L2 常驻工具栏层级）。
-    private var screenshotButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            takeScreenshot()
-        } content: {
-            Image(systemName: "camera")
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(String(localized: "截图"))
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
     }
 
     /// 锁上 / 解开。锁上顺手把控制层收掉：那一档屏幕上不该再有任何可点的东西。
@@ -1662,42 +1687,6 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 顶栏跳过片头按钮图标：外圈 17pt .medium 圆弧箭头，内部整数秒数统一 8pt .regular。
-    private func skipButton(seconds: Int, isForward: Bool) -> some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            ZStack {
-                Image(systemName: isForward ? "goforward" : "gobackward")
-                    .playerIcon(pointSize: 17, weight: .medium, optical: .detailed)
-                    .foregroundStyle(.white)
-                Text("\(seconds)")
-                    .font(.system(size: 8, weight: .regular).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(.white)
-                    .offset(y: 1.0)
-            }
-        }
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
-    }
-
-    /// 顶部快进按钮：单击快进，长按 1 秒修改秒数（对应原版 player_item_panel 的快进按钮）。
-    private var skipForwardButton: some View {
-        skipButton(seconds: settings.buttonSkipTime, isForward: true)
-            .gesture(
-                LongPressGesture(minimumDuration: 1.0)
-                    .onEnded { _ in controls.presentSkipSecondsDialog(currentSeconds: settings.buttonSkipTime) }
-                    .exclusively(
-                        before: TapGesture().onEnded {
-                            surface.skipForward(seconds: Double(settings.buttonSkipTime))
-                        }
-                    )
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(String(localized: "快进"))
-            .accessibilityHint(String(localized: "快进\(String(describing: settings.buttonSkipTime))秒，长按修改时间"))
-            .accessibilityAddTraits(.isButton)
-    }
-
     /// 画面按压：短按切控制栏 / 播放暂停，长按临时倍速（对应原版
     /// `player_item.dart` 的 onLongPressStart / onLongPressEnd）。
     ///
@@ -1717,16 +1706,10 @@ struct PlayerScreen: View {
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
             // 没有系统转屏动画平滑缩放，bounds 一步跳到全屏就是突变，
-            // 翻态自己带动画，画面框逐帧长到全屏。钉住与横屏宽栏
-            // 进入同一条路：drawable 冻结在点按前尺寸、旧帧等比
-            // 放大，落定才换尺寸重建；不钉的话 layout 一变 drawable
-            // 先变大、旧视口只占一角，先小屏抽搐再突变大
-            // （LP 2026-12-11 手机横屏真机验证，内联同理）。
-            // 内联全屏铺满当前窗口，目标尺寸不换长短边。
-            surface.onBeginFullscreenTransition?(
-                hostWindowSize(fallback: containerSize),
-                true
-            )
+            // 翻态自己带动画，画面框逐帧长到全屏；容器跟随尺寸
+            // 多次重建，画面逐帧按当前尺寸出图（与横屏宽栏进入
+            // 同一条路，LP 2026-12-11 定案回滚多次重建）。
+            surface.onBeginSizeFollowTransition?()
             withAnimation(.easeInOut(duration: 0.3)) {
                 isFullscreen = true
             }
@@ -1735,28 +1718,24 @@ struct PlayerScreen: View {
             // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
             // 才翻态的话，转的那一下布局先掉进横屏宽栏、视频先小着转、转完
             // 才跳大（LP 2026-12-11 真机验证，e0b5236 的方向修错了）。
-            // 钉住要在翻态和发请求之前。转屏进入容器按横屏全屏的
-            // 最终尺寸立即重建一次 VO，转屏全程大图、落定不跳。
-            // 只靠尺寸停稳后去抖重建消不掉落定那一下的突变
-            // （LP 2026-12-11 真机验证）。
-            // 已经横屏只走布局动画时冻结 drawable 在点按前尺寸、
-            // 落定才换尺寸补建：立即重建的新帧动画中途落地会回缩，
-            // 先改 drawable 到全屏尺寸旧视口只占一角、先小屏抽搐
-            // 再突变大（LP 2026-12-11 真机验证，两条都走过）。
-            let animatedEnter = isWindowLandscapeRight
-            surface.onBeginFullscreenTransition?(
-                fullscreenTransitionTargetSize,
-                animatedEnter
-            )
-            if animatedEnter {
+            // 转场通道要在翻态和发请求之前开。转屏进入容器按横屏
+            // 全屏的最终尺寸钉住 drawable 立即重建一次 VO，转屏
+            // 全程大图、落定不跳；只靠尺寸停稳后去抖重建消不掉
+            // 落定那一下的突变（LP 2026-12-11 真机验证）。
+            // 已经横屏不转屏时走跟随尺寸多次重建：推迟重建 /
+            // 冻结画面试过，真机仍先小屏抽搐再突变大，用户定案
+            // 回滚多次重建（LP 2026-12-11，bc7423c）。
+            if isWindowLandscapeRight {
                 // 已经横屏：请求横屏不会再转，没有系统动画平滑缩放，
                 // 画面框从宽栏左列一步跳到全屏就是突变（屏幕越大
-                // 尺寸差越大，LP 2026-12-11 真机验证）。翻态带动画，
-                // 旧帧在动画里被 CA 等比平滑放大，落定补建不跳。
+                // 尺寸差越大，LP 2026-12-11 真机验证）。翻态带动画
+                // 逐帧改 bounds，容器逐帧重建跟上，画面连续放大。
+                surface.onBeginSizeFollowTransition?()
                 withAnimation(.easeInOut(duration: 0.3)) {
                     isFullscreen = true
                 }
             } else {
+                surface.onBeginFullscreenTransition?(fullscreenTransitionTargetSize)
                 isFullscreen = true
             }
             enterLandscape()
@@ -1839,10 +1818,10 @@ struct PlayerScreen: View {
         return scene?.screen
     }
 
-    /// 进全屏转屏钉住的目标尺寸：全屏时宿主铺满窗口
+    /// 转屏进全屏钉住的目标尺寸：全屏时宿主铺满窗口
     /// （`PlayerStageLayout` 全屏分支把播放器放到整个 bounds，
     /// 外层又忽略四边安全区），横屏最终尺寸就是窗口长边为宽、
-    /// 短边为高；手机已经横着拿时即当前窗口尺寸。
+    /// 短边为高。已经横屏的进入不钉、走跟随尺寸多次重建。
     private var fullscreenTransitionTargetSize: CGSize {
         let window = hostWindowSize(fallback: containerSize)
         return CGSize(
@@ -1856,15 +1835,14 @@ struct PlayerScreen: View {
         // 退出绝不预钉小图：把 drawable 钉到回竖屏后的小画面框、
         // bounds 还停在横屏全屏，转屏中途比例对不上，三段定位错误
         // （LP 2026-12-11 真机验证）。分两条路：
-        // 不转屏的退出（内联 / 横着拿落回宽栏）把 drawable 冻结在
-        // 当前全屏尺寸：bounds 一步跳回小框，旧大图整张等比缩放
-        // 当场落位、位置立刻对，尺寸停稳后解钉换尺寸重建。
-        // 以前这条路不钉，layout 一变 drawable 先变小、旧视口被裁，
-        // 位置先错、去抖重建后才对（LP 2026-12-11 真机验证）。
-        // 转回竖屏的退出原样不变：只取消残留的进全屏钉住，靠系统
+        // 不转屏的退出（内联 / 横着拿落回宽栏）走跟随尺寸多次
+        // 重建：bounds 一步跳回小框、同拍按小框尺寸重建，位置
+        // 立刻对。冻结当前图试过，真机位置仍先错后对，用户定案
+        // 回滚多次重建（LP 2026-12-11，bc7423c）。
+        // 转回竖屏的退出原样不变：只取消残留的转场状态，靠系统
         // 转屏动画 + 容器去抖重建。
         if usesInlineFullscreen || !needsPortraitOnExit {
-            surface.onBeginExitTransition?()
+            surface.onBeginSizeFollowTransition?()
         } else {
             surface.onCancelFullscreenTransition?()
         }
@@ -2252,172 +2230,6 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 顶栏：
-    /// - 非全屏：返回、弹幕开关、片头跳过、定时关闭、更多；
-    /// - 全屏：返回 ＋ 番剧标题·集数，右侧片头跳过、追番状态、定时关闭、更多。
-    private func topBar(_ controller: PlayerController) -> some View {
-        HStack(spacing: 6) {
-            PlayerIconButton(hitSize: 44) {
-                logLifecycleSnapshot("returnButton.tapped")
-                if isPlaybackFailed {
-                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
-                }
-                dismiss()
-            } content: {
-                Image(systemName: "chevron.left")
-                    .playerIcon(pointSize: l2SymbolSize, weight: .semibold)
-                    .foregroundStyle(.white)
-            }
-            .accessibilityLabel(String(localized: "返回"))
-
-            if isFullscreen {
-                let meta = nowPlayingMeta(controller)
-                let episodeNumber = max(1, controller.currentEpisode)
-                // 标题先截断，集数固定保留：长标题不能把「· 01」挤没。
-                HStack(spacing: 4) {
-                    Text(meta.title)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0)
-                    Text("· \(String(format: "%02d", episodeNumber))")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
-            }
-
-            if !isFullscreen {
-                danmakuButton
-            }
-
-            HStack(spacing: 4) {
-                if SyncplayManager.shared.isConnected {
-                    Button {
-                        openSheet(.syncPlay)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 6, height: 6)
-                            Image(systemName: "person.2.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            if SyncplayManager.shared.rttMs > 0 {
-                                Text("\(SyncplayManager.shared.rttMs)ms")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "一起看状态"))
-                }
-                skipForwardButton
-                if isFullscreen {
-                    collectButton
-                }
-                sleepTimerButton
-                moreMenu
-            }
-            .fixedSize()
-        }
-        .padding(.leading, controlLeadingPadding)
-        .padding(.trailing, controlTrailingPadding)
-        .padding(.top, effectiveTopBarPadding)
-        .overlay(alignment: .top) {
-            if isFullscreen {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(context.date, format: .dateTime.hour().minute())
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                .padding(.top, 6)
-                .allowsHitTesting(false)
-            }
-        }
-    }
-
-    /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
-    /// `timer` 符号采用 `17.4pt`（`scale: .medium`），取此前偏大与偏小两档的视觉中间值。
-    private var sleepTimerButton: some View {
-        let isRunning = sleepTimerRemaining != nil
-        return PlayerIconButton(hitSize: toolbarHitSize) {
-            SystemMenuButton(
-                selection: .init(options: [SystemMenuButton.Selection.Option(
-                    title: String(localized: "不开启"),
-                    isSelected: sleepTimerMinutes == nil
-                ) {
-                    cancelSleepTimer()
-                }] + [15, 30, 60, 90].map { minutes in
-                    SystemMenuButton.Selection.Option(
-                        title: sleepTimerItemTitle(minutes),
-                        isSelected: sleepTimerMinutes == minutes
-                    ) {
-                        startSleepTimer(minutes: minutes)
-                    }
-                }),
-                title: nil,
-                symbol: isRunning ? "moon.zzz.fill" : "timer",
-                accessibilityLabel: String(localized: "定时关闭"),
-                tint: .white,
-                symbolSize: isRunning ? l2SymbolSize : 17.4,
-                symbolWeight: .medium,
-                symbolOptical: isRunning ? .solid : .standard,
-                hitSize: toolbarHitSize,
-                onOpen: { pinControlsWhileMenuOpen() }
-            )
-        }
-    }
-
-    /// 收藏钮（L2 常驻工具栏层级）。
-    private var collectButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            SystemMenuButton(
-                items: collectMenuItems,
-                title: nil,
-                symbol: collectSymbolName,
-                accessibilityLabel: String(localized: "追番状态"),
-                tint: .white,
-                symbolSize: l2SymbolSize,
-                symbolWeight: .medium,
-                symbolOptical: collectSymbolOptical,
-                hitSize: toolbarHitSize,
-                onOpen: { pinControlsWhileMenuOpen() }
-            )
-        }
-    }
-
-    private var collectMenuItems: [SystemMenuButton.Item] {
-        var items = CollectType.enabledCases.map { type in
-            SystemMenuButton.Item(
-                title: type.buttonTitle,
-                symbol: type.statusSymbol,
-                isChecked: currentCollectType == type
-            ) {
-                applyCollectType(type)
-            }
-        }
-        if currentCollectType != .none {
-            items.append(
-                SystemMenuButton.Item(
-                    title: String(localized: "取消追番"),
-                    symbol: "trash",
-                    isDestructive: true
-                ) {
-                    applyCollectType(.none)
-                }
-            )
-        }
-        return items
-    }
-
     /// 顶栏那颗的符号＝当前状态（Colo 3984）。
     private var collectSymbolName: String {
         switch currentCollectType {
@@ -2427,14 +2239,6 @@ struct PlayerScreen: View {
         case .onHold: "hourglass"
         case .watched: "checkmark"
         case .dropped: "heart.slash.fill"
-        }
-    }
-
-    /// 实心状态符号视觉偏大，按光学补偿缩一档。
-    private var collectSymbolOptical: PlayerIconOptical {
-        switch currentCollectType {
-        case .watching, .wish, .dropped: .solid
-        default: .standard
         }
     }
 
@@ -2532,26 +2336,6 @@ struct PlayerScreen: View {
         return true
     }
 
-    /// 用户选的那一档（选中的勾看它，不跟着倒数变）。
-    private var sleepTimerRemaining: Int? {
-        guard let sleepTimerEnd = menu.sleepTimerEnd else { return nil }
-        let diff = Int(sleepTimerEnd.timeIntervalSinceNow)
-        return max(0, diff)
-    }
-
-    private var sleepTimerMinutes: Int? {
-        menu.sleepTimerChosenMinutes
-    }
-
-    /// 档位保持固定；正在倒数的那一项标题实时显示 mm:ss。
-    private func sleepTimerItemTitle(_ minutes: Int) -> String {
-        if menu.sleepTimerChosenMinutes == minutes,
-           let remaining = sleepTimerRemaining {
-            return String(format: "%02d:%02d", remaining / 60, remaining % 60)
-        }
-        return String(localized: "\(String(describing: minutes)) 分钟")
-    }
-
     /// 到点暂停。定时器是一次性的 Task，改定或取消都要把上一个收掉。
     private func startSleepTimer(minutes: Int) {
         noteInteraction()
@@ -2588,7 +2372,7 @@ struct PlayerScreen: View {
 
     private var skipPillBottomInset: CGFloat {
         let usesWide = surfaceWidth >= 600 || (isFullscreen && !usesInlineFullscreen)
-        let activeBarHeight = usesWide ? Self.landscapeTransportContentHeight : Self.portraitTransportHeight
+        let activeBarHeight = usesWide ? PlayerTransportMetrics.landscapeContentHeight : PlayerTransportMetrics.portraitHeight
         if controlsShown {
             return activeBarHeight + (isFullscreen ? fullscreenBottomPadding : 0) + 12
         }
@@ -2599,37 +2383,6 @@ struct PlayerScreen: View {
     private var controllerURLString: String? {
         guard let text = controller?.playbackURL, !text.isEmpty else { return nil }
         return text
-    }
-
-    /// 弹幕开关（L2 常驻工具栏层级）。
-    private var danmakuButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            noteInteraction()
-            handleDanmakuButton()
-        } content: {
-            Image(systemName: danmaku.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                .playerIcon(
-                    pointSize: l2SymbolSize,
-                    weight: .medium,
-                    optical: danmaku.danmakuEnabled ? .solid : .standard
-                )
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(danmaku.danmakuEnabled ? String(localized: "关闭弹幕") : String(localized: "打开弹幕"))
-    }
-
-    /// 全屏弹幕设置按钮（位于弹幕开关右侧）。
-    private var danmakuSettingsButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            noteInteraction()
-            openSheet(.danmakuSettings)
-        } content: {
-            Image(uiImage: danmakuSettingsIcon)
-                .renderingMode(.template)
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(String(localized: "弹幕设置"))
     }
 
     private func handleDanmakuButton() {
@@ -2683,120 +2436,6 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 弹幕设置图标只在主线程读写（`danmakuSettingsIcon` 是 View 的计算属性）：
-    /// 显式标 @MainActor，不再绕开编译器检查。
-    @MainActor private static var cachedDanmakuSettingsIcons: [String: UIImage] = [:]
-
-    private var danmakuSettingsIcon: UIImage {
-        let key = colorScheme == .dark ? "dark" : "light"
-        if let cached = Self.cachedDanmakuSettingsIcons[key] { return cached }
-        let rendered = Self.renderDanmakuSettingsIcon(scheme: colorScheme)
-        Self.cachedDanmakuSettingsIcons[key] = rendered
-        return rendered
-    }
-
-    private static func renderDanmakuSettingsIcon(scheme: ColorScheme) -> UIImage {
-        let dark = scheme == .dark
-        let renderer = ImageRenderer(
-            content: DanmakuSettingsGlyph(color: dark ? .white : .black)
-                .environment(\.colorScheme, scheme)
-        )
-        renderer.scale = 3
-        return (renderer.uiImage ?? UIImage()).withRenderingMode(.alwaysTemplate)
-    }
-
-    /// 「更多」菜单（L2 常驻工具栏层级，§5 / §6）：
-    /// 统一收纳弹幕设置、弹幕检索、片头快进（及秒数设置）、视频比例、定时关闭、播放信息、投屏、外部播放与一起看。
-    private var moreMenu: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            SystemMenuButton(
-                items: moreMenuItems,
-                title: nil,
-                symbol: "ellipsis",
-                accessibilityLabel: String(localized: "更多选项"),
-                tint: .white,
-                symbolSize: l2SymbolSize,
-                symbolWeight: .medium,
-                symbolOptical: .detailed,
-                hitSize: toolbarHitSize,
-                onOpen: { pinControlsWhileMenuOpen() }
-            )
-        }
-    }
-
-    private var moreMenuItems: [SystemMenuButton.Item] {
-        var items: [SystemMenuButton.Item] = [
-            SystemMenuButton.Item(
-                title: String(localized: "弹幕设置"),
-                symbol: "captions.bubble",
-                symbolImage: danmakuSettingsIcon
-            ) {
-                closeMenu()
-                openSheet(.danmakuSettings)
-            },
-            SystemMenuButton.Item(title: String(localized: "弹幕检索"), symbol: "bubble.left.and.bubble.right") {
-                closeMenu()
-                menu.resumesAfterDanmakuSearch = true
-                surface.pause()
-                openSheet(.danmakuSource)
-            },
-        ]
-
-        // 紧凑底栏不单摆超分键，窄窗口桌面端底栏收起超分时同样可从「更多」直达。
-        if !showsInlineSuperResolution {
-            items.append(
-                SystemMenuButton.Item(
-                    title: String(localized: "超分辨率"),
-                    symbol: "wand.and.stars",
-                    subtitle: settings.playbackSuperResolutionMode.title,
-                    selection: .init(options: SuperResolutionMode.allCases.map { mode in
-                        .init(
-                            title: mode.title,
-                            isSelected: settings.playbackSuperResolutionMode == mode
-                        ) {
-                            applySuperResolution(mode)
-                        }
-                    })
-                ) {}
-            )
-        }
-
-        items.append(contentsOf: [
-            SystemMenuButton.Item(
-                title: String(localized: "视频比例"),
-                symbol: "aspectratio",
-                subtitle: playback.aspectRatioMode.label,
-                selection: .init(options: PlayerAspectRatioMode.allCases.map { mode in
-                    .init(title: mode.label, isSelected: playback.aspectRatioMode == mode) {
-                        playback.aspectRatioMode = mode
-                    }
-                })
-            ) {},
-            SystemMenuButton.Item(title: String(localized: "播放信息"), symbol: "info.circle") {
-                closeMenu()
-                openSheet(.videoInfo)
-            },
-            SystemMenuButton.Item(title: String(localized: "远程投屏"), symbol: "airplayvideo") {
-                closeMenu()
-                openSheet(.airPlay)
-            },
-            SystemMenuButton.Item(title: String(localized: "外部播放"), symbol: "arrow.up.forward.app") {
-                closeMenu()
-                openSheet(.externalPlay)
-            },
-            SystemMenuButton.Item(
-                title: SyncplayManager.shared.isConnected
-                    ? String(localized: "一起看 · 已连接（\(SyncplayManager.shared.rttMs)ms）")
-                    : String(localized: "一起看"),
-                symbol: "person.2.wave.2"
-            ) {
-                closeMenu()
-                openSheet(.syncPlay)
-            },
-        ])
-        return items
-    }
-
     private func pinControlsWhileMenuOpen() {
         showControls()
         menu.menuOpen = true
@@ -2831,293 +2470,6 @@ struct PlayerScreen: View {
         return true
     }
 
-    /// 底栏（§1 / §2 / §6）：宽度断点严格读取左栏实际可用宽 `width`（而非外层窗口宽 `U`）。
-    private func transportBar(_ controller: PlayerController, width: CGFloat) -> some View {
-        Group {
-            if width >= 600 || (isFullscreen && !usesInlineFullscreen) {
-                landscapeTransport(controller)
-            } else {
-                portraitTransport(controller)
-            }
-        }
-    }
-
-    /// 紧凑底栏（手机竖屏与窄宽左栏）：全屏钮左侧使用统一的倍速符号按钮，非全屏底沿 `0` 额外留白。
-    private func portraitTransport(_ controller: PlayerController) -> some View {
-        let activeSegments = settings.aniSkipLookup ? controller.skipSegments : .empty
-        return HStack(spacing: 4) {
-            playPauseButton
-            scrubber(height: 40, skipSegments: activeSegments)
-            timeLabel
-            speedButton
-            fullscreenButton
-        }
-        .padding(.leading, controlLeadingPadding)
-        .padding(.trailing, controlTrailingPadding)
-        .frame(height: Self.portraitTransportHeight)
-        .padding(.bottom, isFullscreen ? fullscreenBottomPadding : Self.portraitTransportBottomInset)
-    }
-
-    /// 宽栏底栏（§1 / §2 / §6 / §8）：
-    /// - 「时间入轨」由 3 层减为 2 层（当前时间与总时长嵌入 `scrubber` 左右两端，省去 `28pt` 垂直高度）；
-    /// - 主栏收敛为 7–8 项，`episodesButton` 严格仅在 `isFullscreen == true` 时渲染；
-    /// - 非全屏底沿 `0` 额外留白，全屏避开左右与底部安全区及屏幕圆角。
-    private func landscapeTransport(_ controller: PlayerController) -> some View {
-        let activeSegments = settings.aniSkipLookup ? controller.skipSegments : .empty
-
-        return VStack(spacing: 0) {
-            PlayerLandscapeProgressRowView(
-                surface: surface,
-                isVisible: controlsShown,
-                externalSeekTarget: gesture.seekDragTarget,
-                skipSegments: activeSegments,
-                markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
-                isScrubbing: Binding(get: { controls.isScrubbing }, set: { controls.isScrubbing = $0 }),
-                scrubValue: Binding(get: { controls.scrubValue }, set: { controls.scrubValue = $0 }),
-                scrubFingerX: Binding(get: { controls.scrubFingerX }, set: { controls.scrubFingerX = $0 }),
-                onScrub: onScrub,
-                formatTime: timeText
-            )
-            .padding(.leading, controlLeadingPadding)
-            .padding(.trailing, controlTrailingPadding)
-            .frame(height: 36)
-
-            HStack(spacing: 4) {
-                playPauseButton
-                nextEpisodeButton(controller)
-                if showsDesktopVolume {
-                    desktopVolumeControl
-                }
-                danmakuButton
-                if isFullscreen {
-                    danmakuSettingsButton
-                }
-                danmakuField
-                    .frame(maxWidth: .infinity)
-                if showsInlineSuperResolution {
-                    superResolutionButton
-                }
-                speedButton
-                if isFullscreen {
-                    episodesButton
-                }
-                fullscreenButton
-            }
-            .padding(.leading, controlLeadingPadding)
-            .padding(.trailing, controlTrailingPadding)
-            .frame(height: 44)
-        }
-        .padding(.bottom, isFullscreen ? fullscreenBottomPadding : 0)
-    }
-
-    /// `当前 / 总长`，12 号白色、等宽数字（紧凑底栏在进度条右边）。
-    private var timeLabel: some View {
-        PlayerCompactTimeLabelView(
-            surface: surface,
-            isVisible: controlsShown,
-            externalSeekTarget: gesture.seekDragTarget,
-            isScrubbing: controls.isScrubbing,
-            scrubValue: controls.scrubValue,
-            formatTime: timeText
-        )
-    }
-
-    /// 桌面端独立静音切换与悬浮展开音量滑块（§8）。
-    private var desktopVolumeControl: some View {
-        let level = surface.isMuted ? 0 : currentEffectiveVolume
-        let symbol: String = if level <= 0.001 {
-            "speaker.slash.fill"
-        } else if level <= 0.4 {
-            "speaker.wave.1.fill"
-        } else {
-            "speaker.wave.2.fill"
-        }
-
-        return HStack(spacing: 4) {
-            PlayerIconButton(hitSize: toolbarHitSize) {
-                togglePlayerMute()
-                noteInteraction()
-            } content: {
-                Image(systemName: symbol)
-                    .playerIcon(pointSize: l2SymbolSize, weight: .medium, optical: .solid)
-                    .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .accessibilityLabel(level <= 0.001 ? String(localized: "取消静音") : String(localized: "静音"))
-
-            if pointer.isHoveringVolumeControl {
-                GeometryReader { proxy in
-                    let trackWidth = max(1, proxy.size.width)
-                    ZStack(alignment: .leading) {
-                        ZStack(alignment: .leading) {
-                            Rectangle()
-                                .fill(.white.opacity(0.3))
-                                .frame(height: 4)
-                            Rectangle()
-                                .fill(.white)
-                                .frame(width: trackWidth * level, height: 4)
-                        }
-                        .frame(width: trackWidth, height: 4, alignment: .leading)
-                        .clipShape(Capsule())
-
-                        Circle()
-                            .fill(.white)
-                            .frame(width: 10, height: 10)
-                            .offset(x: min(max(trackWidth * level - 5, 0), max(trackWidth - 10, 0)))
-                        Color.clear
-                            .contentShape(Rectangle())
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { drag in
-                                let ratio = min(max(drag.location.x / trackWidth, 0), 1)
-                                adjustPlayerVolume(to: Double(ratio))
-                                noteInteraction()
-                            }
-                    )
-                }
-                .frame(width: 68, height: 36)
-                .padding(.trailing, 4)
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
-                .accessibilityLabel(String(localized: "音量"))
-            }
-        }
-        .onContinuousHover { phase in
-            switch phase {
-            case .active:
-                pointer.volumeHoverDismissTask?.cancel()
-                pointer.volumeHoverDismissTask = nil
-                if !pointer.isHoveringVolumeControl {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        pointer.isHoveringVolumeControl = true
-                    }
-                }
-            case .ended:
-                pointer.volumeHoverDismissTask?.cancel()
-                pointer.volumeHoverDismissTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        pointer.isHoveringVolumeControl = false
-                    }
-                }
-            }
-        }
-    }
-
-    /// L1 传输主锚点（§5）：宽栏 `20pt .semibold`、紧凑栏 `18pt .semibold`，`.monochrome` 纯白高对比，
-    /// `.symbolEffect(.replace)` 切换，固定 `44 × 44pt` 热区。
-    private var playPauseButton: some View {
-        PlayerIconButton(hitSize: 44) {
-            surface.togglePlay()
-            flashPlayPauseHUD()
-            noteInteraction()
-        } content: {
-            Image(systemName: surface.isPlaying ? "pause.fill" : "play.fill")
-                .playerIcon(
-                    pointSize: l1SymbolSize,
-                    weight: .semibold,
-                    optical: .standard,
-                    renderingMode: .monochrome
-                )
-                .foregroundStyle(.white)
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .accessibilityLabel(surface.isPlaying ? String(localized: "暂停") : String(localized: "播放"))
-    }
-
-    private var fullscreenButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            toggleFullscreen()
-        } content: {
-            Image(systemName: isFullscreen
-                ? "arrow.down.right.and.arrow.up.left"
-                : "arrow.up.left.and.arrow.down.right")
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium, optical: .detailed)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(isFullscreen ? String(localized: "退出全屏") : String(localized: "全屏"))
-    }
-
-    /// 下一集（L2 常驻工具栏层级）。
-    private func nextEpisodeButton(_ controller: PlayerController) -> some View {
-        let hasNext = controller.currentEpisode < controller.episodes.count
-        return PlayerIconButton(hitSize: toolbarHitSize) {
-            guard hasNext else { return }
-            noteInteraction()
-            Task { await controller.selectEpisode(controller.currentEpisode + 1) }
-        } content: {
-            Image(systemName: "forward.end.fill")
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium, optical: .solid)
-                .foregroundStyle(.white.opacity(hasNext ? 1 : 0.35))
-        }
-        .disabled(!hasNext)
-        .accessibilityLabel(String(localized: "下一集"))
-    }
-
-    /// 超分辨率（纯白单色渲染，避免分层模式把星点染灰）。
-    private var superResolutionButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            SystemMenuButton(
-                selection: .init(options: SuperResolutionMode.allCases.map { mode in
-                    .init(title: mode.title, isSelected: settings.playbackSuperResolutionMode == mode) {
-                        applySuperResolution(mode)
-                    }
-                }),
-                title: nil,
-                symbol: "wand.and.stars",
-                accessibilityLabel: String(localized: "超分辨率 \(String(describing: settings.playbackSuperResolutionMode.title))"),
-                symbolSize: l2ComplexSymbolSize,
-                symbolWeight: .medium,
-                symbolOptical: .detailed,
-                hitSize: toolbarHitSize,
-                onOpen: { pinControlsWhileMenuOpen() }
-            )
-        }
-    }
-
-    /// 倍速（纯白单色渲染，避免分层模式把表盘刻度染灰）。
-    private var speedButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            SystemMenuButton(
-                selection: .init(options: PlaybackSpeed.all.map { rate in
-                    .init(
-                        title: speedText(rate),
-                        isSelected: abs(playback.playbackRate - Float(rate)) < 0.01
-                    ) {
-                        applySpeed(Float(rate))
-                        noteInteraction()
-                    }
-                }),
-                title: nil,
-                symbol: "speedometer",
-                accessibilityLabel: String(localized: "倍速 \(String(describing: speedText(Double(playback.playbackRate))))"),
-                symbolSize: l2ComplexSymbolSize,
-                symbolWeight: .medium,
-                symbolOptical: .standard,
-                hitSize: toolbarHitSize,
-                onOpen: { pinControlsWhileMenuOpen() }
-            )
-        }
-    }
-
-    private var episodesButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            if episodes.showsEpisodesPanel {
-                closeEpisodesPanel()
-            } else {
-                openEpisodesPanel()
-            }
-        } content: {
-            Image(systemName: "list.bullet")
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(String(localized: "选集"))
-    }
-
     private func openEpisodesPanel() {
         showControls()
         pinControlsWhileMenuOpen()
@@ -3132,125 +2484,6 @@ struct PlayerScreen: View {
         }
         closeMenu()
     }
-
-    /// 横屏底栏里的发弹幕：白 38% 底、圆角、13 号、右边一颗「发送」。
-    private var danmakuField: some View {
-        HStack(spacing: 0) {
-            TextField(
-                "",
-                text: Binding(get: { danmaku.danmakuDraft }, set: { danmaku.danmakuDraft = $0 }),
-                prompt: Text("发个友善的弹幕见证当下")
-                    .foregroundStyle(.white.opacity(0.7))
-            )
-            .font(.system(size: 13))
-            .foregroundStyle(.white)
-            .tint(.white)
-            .focused($danmakuFieldFocused)
-            .submitLabel(.send)
-            .onSubmit { sendDanmaku() }
-            .disabled(!danmaku.danmakuEnabled)
-            .padding(.leading, 10)
-            .padding(.trailing, 10)
-            .onChange(of: danmakuFieldFocused) { _, focused in
-                if focused {
-                    showControls()
-                    if surface.isPlaying {
-                        surface.pause()
-                        danmaku.pausedForDanmakuInput = true
-                    }
-                } else {
-                    if danmaku.pausedForDanmakuInput {
-                        danmaku.pausedForDanmakuInput = false
-                        let atEnd = surface.duration > 0
-                            && surface.currentTime >= surface.duration - 0.5
-                        if controllerPhase == .ready, !atEnd, !surface.isPlaying {
-                            surface.play()
-                        }
-                    }
-                    scheduleControlsHide()
-                }
-            }
-
-            Button {
-                if danmakuFieldFocused {
-                    endDanmakuInput()
-                } else {
-                    sendDanmaku()
-                }
-            } label: {
-                Text(danmakuFieldFocused ? String(localized: "取消") : String(localized: "发送"))
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(
-                        danmakuFieldFocused || canSendDanmaku
-                            ? .white
-                            : .white.opacity(0.55)
-                    )
-                    .padding(.horizontal, 12)
-                    .frame(maxHeight: .infinity)
-                    .background {
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 0,
-                            bottomLeadingRadius: 0,
-                            bottomTrailingRadius: 10,
-                            topTrailingRadius: 10,
-                            style: .continuous
-                        )
-                        .fill(.black.opacity(danmaku.danmakuEnabled ? 0.18 : 0.10))
-                    }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PlayerPressStyle())
-            .disabled(!danmakuFieldFocused && !canSendDanmaku)
-            .accessibilityLabel(danmakuFieldFocused ? String(localized: "取消") : String(localized: "发送弹幕"))
-        }
-        .frame(height: 33)
-        .background(.white.opacity(danmaku.danmakuEnabled ? 0.38 : 0.18),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private var canSendDanmaku: Bool {
-        danmaku.danmakuEnabled && !danmaku.danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func endDanmakuInput() {
-        danmakuFieldFocused = false
-        noteInteraction()
-        showControlsBriefly()
-    }
-
-    private func sendDanmaku() {
-        let text = danmaku.danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard danmaku.danmakuEnabled, !text.isEmpty else { return }
-        surface.danmakuOverlay?.sendLocal(text: text)
-        danmaku.danmakuDraft = ""
-        danmakuFieldFocused = false
-        noteInteraction()
-        showControlsBriefly()
-    }
-
-    /// 进度条（§6）：支持在轨道上绘制已获取的 AniSkip 片头/片尾浅色高亮区间锚点，拖拽时即可预判位置。
-    /// 拆为独立子 View，隔离 `surface.currentTime`/`surface.duration` 的 Observation 作用域，
-    /// 控制栏隐藏时不再触发整个 `PlayerScreen.body` 的 4Hz 重算。
-    private func scrubber(
-        height: CGFloat = 44,
-        skipSegments: SkipSegments = .empty
-    ) -> some View {
-        PlayerScrubberView(
-            surface: surface,
-            isVisible: controlsShown,
-            externalSeekTarget: gesture.seekDragTarget,
-            height: height,
-            skipSegments: skipSegments,
-            markerColor: KazumiPalette.accent(for: .dark, theme: settings.themeColor).opacity(0.75),
-            isScrubbing: Binding(get: { controls.isScrubbing }, set: { controls.isScrubbing = $0 }),
-            scrubValue: Binding(get: { controls.scrubValue }, set: { controls.scrubValue = $0 }),
-            scrubFingerX: Binding(get: { controls.scrubFingerX }, set: { controls.scrubFingerX = $0 }),
-            onScrub: onScrub,
-            formatTime: timeText
-        )
-    }
-
-    private func speedText(_ value: Double) -> String { PlaybackSpeed.label(value) }
 
     private func applySpeed(_ rate: Float) {
         playback.playbackRate = rate
@@ -3808,5 +3041,3 @@ struct PlayerScreen: View {
         }
     }
 }
-
-

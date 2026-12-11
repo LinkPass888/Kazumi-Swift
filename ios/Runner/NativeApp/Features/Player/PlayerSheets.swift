@@ -2,9 +2,10 @@
 //  PlayerSheets.swift
 //  Kazumi
 //
-//  从 PlayerScreen.swift 抽出：投屏、外部播放与播放信息三张小 sheet。
+//  从 PlayerScreen.swift 抽出：投屏、外部播放与播放信息三个弹窗
+//  （投屏/播放信息居中面板呈现，外部播放仍是系统分享 sheet）。
 //  PlayerScreen 只传 surface、菜单状态、媒体地址与方向结果；
-//  sheet 内的版面、文案、复制提示与关闭行为一行未改。
+//  弹窗内的版面、文案、复制提示与关闭行为一行未改。
 //
 
 import SwiftUI
@@ -13,6 +14,7 @@ import UIKit
 struct PlayerCastSheetView: View {
     var surface: PlayerSurfaceModel
     var mediaURL: String?
+    var onClose: () -> Void
 
     /// 远程投屏：AirPlay / DLNA 二选一，版面见 `CastSheet`（design-cast.md）。
     var body: some View {
@@ -22,7 +24,8 @@ struct PlayerCastSheetView: View {
             onPause: { surface.pause() },
             onSeek: { surface.seek(to: $0) },
             position: surface.currentTime,
-            duration: surface.duration
+            duration: surface.duration,
+            onClose: onClose
         )
     }
 }
@@ -48,7 +51,6 @@ struct PlayerVideoInfoSheet: View {
     var menu: PlayerMenuModel
     var mediaURL: String?
     var superResolutionTitle: String
-    var lastOrientationResult: String
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -66,7 +68,6 @@ struct PlayerVideoInfoSheet: View {
             (String(localized: "声道"), info?.audioChannels ?? "—"),
             (String(localized: "采样率"), info?.sampleRate ?? "—"),
             (String(localized: "容器"), info?.container ?? "—"),
-            (String(localized: "方向"), orientationSummary),
             // 超分到底有没有喂进 mpv：这里显示真正找到的着色器文件数
             // （Colo 2026-10-28：是 0 就是没挂上，是 6 但画面没变才是着色器本身的问题）。
             ("超分辨率", String(localized: "\(String(describing: superResolutionTitle)) · \(String(describing: surface.appliedShaderCount())) 颗着色器（已挂）")),
@@ -112,29 +113,6 @@ struct PlayerVideoInfoSheet: View {
             menu.mediaURLCopiedTask?.cancel()
             menu.mediaURLCopied = false
         }
-        .presentationDetents([.medium, .large])
-    }
-
-    /// 「方向」那一行的值：支持哪些、现在是哪个、上次请求什么结果。
-    /// 横屏切不回横屏时，一眼就能分出是系统没给还是我们没请求（Colo 2026-10-28）。
-    private var orientationSummary: String {
-        let supported = OrientationLock.mask
-        var names: [String] = []
-        if supported.contains(.portrait) { names.append(String(localized: "竖")) }
-        if supported.contains(.landscapeLeft) { names.append(String(localized: "横左")) }
-        if supported.contains(.landscapeRight) { names.append(String(localized: "横右")) }
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-        let current: String
-        switch scene?.effectiveGeometry.interfaceOrientation {
-        case .landscapeLeft: current = "横左"
-        case .landscapeRight: current = "横右"
-        case .portrait, .portraitUpsideDown: current = "竖"
-        default: current = "—"
-        }
-        let nameList = names.joined(separator: "+")
-        return String(localized: "支持 \(nameList) · 当前 \(current) · \(lastOrientationResult)")
     }
 
     /// 播放信息里的一条：左标题、右值。

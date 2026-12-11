@@ -9,8 +9,9 @@ struct DanmakuSourceSheet: View {
     let initialKeyword: String
     let currentEpisode: Int
     let onSelectEpisode: (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?
+    /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
+    let onClose: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var keyword: String
     @State private var animes: [DanmakuSearchAnime] = []
     @State private var selectedAnime: DanmakuSearchAnime?
@@ -22,11 +23,13 @@ struct DanmakuSourceSheet: View {
     init(
         initialKeyword: String,
         currentEpisode: Int = 1,
-        onSelectEpisode: @escaping (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?
+        onSelectEpisode: @escaping (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?,
+        onClose: @escaping () -> Void
     ) {
         self.initialKeyword = initialKeyword
         self.currentEpisode = max(1, currentEpisode)
         self.onSelectEpisode = onSelectEpisode
+        self.onClose = onClose
         _keyword = State(initialValue: initialKeyword)
     }
 
@@ -42,7 +45,7 @@ struct DanmakuSourceSheet: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("关闭") { dismiss() }
+                Button("关闭") { onClose() }
             }
         }
         .overlay {
@@ -241,7 +244,7 @@ struct DanmakuSourceSheet: View {
             errorMessage = String(localized: "弹幕源切换失败：\(failure)")
             loading = false
         } else {
-            dismiss()
+            onClose()
         }
     }
 }

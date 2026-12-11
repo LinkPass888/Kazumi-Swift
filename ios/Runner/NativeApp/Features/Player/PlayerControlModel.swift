@@ -9,7 +9,7 @@
 //  * 拖进度条（是否正在拖、目标时间、手指横坐标）；
 //  * 「跳过秒数」弹窗（是否打开、输入框内容、校验错误）。
 //
-//  注意：进度条子视图拿的是 Binding，PlayerScreen 里用
+//  注意：进度条子视图拿的是 Binding，PlayerTransportBar 里用
 //  Binding(get:set:) 桥接（@Observable 模型没有 $ 投影）。
 //
 

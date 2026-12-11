@@ -10,8 +10,8 @@
 //  * 桌面音量滑块的悬浮展开（是否悬浮、收起防抖定时器）。
 //
 //  只搬状态：handleSurfaceHover 还要碰控制栏显隐、画面锁与
-//  canHideControls，桌面音量滑块的悬浮逻辑内联在底栏视图里，
-//  都留在 PlayerScreen 里。
+//  canHideControls，留在 PlayerScreen 里；桌面音量滑块的悬浮
+//  逻辑内联在 PlayerTransportBar 的底栏视图里。
 //
 
 import SwiftUI

@@ -71,15 +71,13 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         }
     }
 
-    /// 上一次已触发 VO 重建时的物理 drawable 尺寸：避免尺寸变化途中连续重建多次 VO。
+    /// 上一次已触发 VO 重建时的物理 drawable 尺寸：相同尺寸不重复重建。
     private var committedDrawableSize: CGSize = .zero
     /// 非按钮触发的尺寸变化（物理转屏宽栏切换、分屏、折叠开合）和转回
     /// 竖屏的退出全屏走这条路：尺寸停稳 32ms 后去抖重配视频输出，
-    /// 只重建 1 次。按钮进全屏与不转屏的退出不走这里，走下面的钉住
-    /// （见 `beginTransition(to:)` / `beginExitTransition()`）。
-    /// 播放页不要在进出全屏 / 检测到横屏时立即调用引擎的 `requestRender()`
-    /// 绕过这两条路：转屏途中连建多次 VO 会掉帧，内核还会短暂报
-    /// seeking / core-idle 让加载提示误闪。
+    /// 只重建 1 次。按钮进出全屏不走这里：转屏进入走下面的钉住
+    /// （见 `beginTransition(to:)`），不转屏进出走跟随尺寸多次重建
+    /// （见 `beginSizeFollowTransition()`）。
     /// MPVKit 的 MoltenVK 上下文只在 mpv 建视频输出时读一次 drawableSize，
     /// 之后尺寸变了也不会自己跟上，重建之前旧帧只能靠 resizeAspect
     /// 等比缩放撑着。提交时再复核一遍尺寸没变，才真正重建，
@@ -110,16 +108,10 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         }
     }
 
-    // MARK: - 按钮转屏钉住
+    // MARK: - 转屏进全屏钉住
 
-    /// 钉住期间怎么判定落定：进全屏知道最终 bounds，停稳尺寸与目标
-    /// 对上才解钉；不转屏的退出最终 bounds 要等布局算完才知道，
-    /// 只看尺寸停稳。nil 表示没钉。
-    private enum PinSettleMode {
-        case target(CGSize)
-        case stability
-    }
-    private var pinSettleMode: PinSettleMode?
+    /// 按钮转屏进全屏钉住的最终 bounds 尺寸（pt），nil 表示没钉。
+    private var pinTargetBoundsSize: CGSize?
     /// 尺寸停稳检测计时：钉住期间 layout 一变就重置，停稳了才解钉。
     private var pinSettleTask: Task<Void, Never>?
     /// 钉住之后 bounds 动过没有：用来分辨「转屏还没开始」和「已经停稳」。
@@ -129,26 +121,9 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
     /// 停稳尺寸和目标对不上时已经多等了几轮：转屏动画可能还没开始，
     /// 不能一对不上就解钉；但也不能无限等，预算用完按被拒处理。
     private var pinMismatchRearms = 0
-    /// 推迟重建的钉住（横屏宽栏 / 内联进全屏、不转屏的退出）为
-    /// true：钉住期间不重建 VO，drawable 冻结在点按前的尺寸，
-    /// 解钉落定时才换尺寸 + 重建。drawable 绝不能在旧 VO 还在出帧
-    /// 时先改：VO 的视口只在创建时按 drawable 尺寸定死，旧视口
-    /// 画进新尺寸 drawable 只占一角（或被裁），contentsGravity
-    /// 再把整张 drawable 等比缩放进 bounds，画面就先小一截、
-    /// 位置偏、随呈现抽搐，重建后才突然对（LP 2026-12-11 真机
-    /// 验证：横屏进全屏先小屏抽搐再突变大，退出位置先错后对，
-    /// 同一个根因）。冻结后旧帧整张等比缩放，位置比例全程对，
-    /// 落定换帧只换清晰度。
-    private var pinRebuildDeferred = false
-    /// 推迟重建时最早允许解钉的时刻：布局动画若由 CA 插值呈现、
-    /// model bounds 一步到位，layout 不再连续变化，100ms 停稳计时
-    /// 会在动画中途解钉并重建，新帧照样半路落地回缩。给解钉设
-    /// 下限（动画 0.3 秒 + 余量），两种动画实现都盖得住。
-    private var pinEarliestSettleDate: Date?
 
-    /// 点全屏那一刻调用：按最终目标尺寸钉住 drawable。
+    /// 竖屏点全屏那一刻调用：按最终目标尺寸钉住 drawable 并立即重建一次 VO。
     ///
-    /// 转屏进入（`deferRebuildUntilSettled` 为 false）立即重建一次 VO：
     /// 为什么不能只靠去抖：转屏途中 bounds 逐帧抖动，每次 layout 都会把
     /// 去抖计时器取消重排，重建被推到落定那一刻，画面必然在落定时
     /// 从小图跳成大图——去抖压得再短也消不掉这个突变
@@ -157,42 +132,27 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
     /// 转屏平滑缩放，落定不再跳。重建仍只做一次，方法不变（切 vo 列表）。
     /// 这个钉法是原理推导（模拟 AVPlayerLayer 先按最终尺寸出图、动画里
     /// 靠 CA 缩放），同栈的开源播放器都是停稳后重建、接受中间小画面，
-    /// 没人这么做过；效果等真机验证。
-    ///
-    /// 已经横屏、只走 0.3 秒布局动画进入（为 true）冻结 drawable
-    /// 在点按前尺寸、不重建：cc50e08 只推迟了重建、却仍把 drawable
-    /// 先钉到全屏尺寸，旧 VO 的小视口画进大 drawable 只占一角，
-    /// 真机就是先小屏、抽搐、落定重建后突然变大（LP 2026-12-11）。
-    /// 冻结后旧帧整张等比缩放撑满动画单调放大，解钉落定时才换
-    /// drawable 尺寸并重建，新旧视频矩形同尺寸、不跳。
-    func beginTransition(to targetBoundsSize: CGSize, deferRebuildUntilSettled: Bool = false) {
+    /// 没人这么做过；竖屏这条已真机验证没问题，不要动。
+    /// 已经横屏 / 内联不转屏的进入不走这里，走跟随尺寸多次重建
+    /// （见 `beginSizeFollowTransition()`）。
+    func beginTransition(to targetBoundsSize: CGSize) {
         guard targetBoundsSize.width > 1, targetBoundsSize.height > 1 else { return }
         let scale = metalView.traitCollection.displayScale
         let scaleValue = scale > 0 ? scale : 1
-        let targetDrawableSize = CGSize(
+        let pinnedDrawableSize = CGSize(
             width: targetBoundsSize.width * scaleValue,
             height: targetBoundsSize.height * scaleValue
         )
-        let pinnedDrawableSize = Self.pinnedDrawableSize(
-            deferRebuildUntilSettled: deferRebuildUntilSettled,
-            currentDrawableSize: metalView.metalLayer.drawableSize,
-            targetDrawableSize: targetDrawableSize
-        )
-        // 钉住接管这次尺寸变化：去抖那条路先停掉，免得它在落定后再补一刀。
-        // 快速连点进全屏时新钉住直接覆盖旧钉住，每次点击至多重建一次。
+        // 钉住接管这次尺寸变化：去抖与跟随尺寸两条路先停掉，
+        // 免得它们在落定后再补一刀。快速连点进全屏时新钉住直接
+        // 覆盖旧钉住，每次点击至多重建一次。
         pendingSizeCommit?.cancel()
         pendingSizeCommit = nil
-        pinSettleMode = .target(targetBoundsSize)
+        endSizeFollowTransition()
+        pinTargetBoundsSize = targetBoundsSize
         pinSawLayoutChange = false
         pinGraceRearmed = false
         pinMismatchRearms = 0
-        pinRebuildDeferred = deferRebuildUntilSettled
-        // 布局动画 0.3 秒，解钉下限给到 0.45 秒：动画中途不解钉、
-        // 不重建（见 pinEarliestSettleDate）。转屏进入不设下限，
-        // 沿用停稳检测。
-        pinEarliestSettleDate = deferRebuildUntilSettled
-            ? Date().addingTimeInterval(0.45)
-            : nil
         metalView.pinnedDrawableSize = pinnedDrawableSize
         metalView.updateDrawableSize()
         // 还没有画面（首帧未到）时不重建、也不记 committed：drawable 已经
@@ -200,9 +160,7 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         // 的去抖路径对账，免得记了「已按目标重建」却其实没建过。
         // pinned 与 committed 相同说明 VO 已经按这个尺寸建好了
         // （快速转回原尺寸这类），跳过重建，画面尺寸本来就对。
-        // 推迟重建时 committed 保持旧尺寸，解钉时靠它判断要不要补建。
-        if !deferRebuildUntilSettled,
-           videoSize.width > 0, videoSize.height > 0,
+        if videoSize.width > 0, videoSize.height > 0,
            pinnedDrawableSize != committedDrawableSize {
             committedDrawableSize = pinnedDrawableSize
             engine?.reconfigureVideoOutputForSurfaceResize()
@@ -210,89 +168,13 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         armPinSettleTimer(after: .milliseconds(100))
     }
 
-    /// 钉住期间 drawable 停在哪个尺寸：立即重建（转屏进入）钉到
-    /// 目标尺寸，新 VO 创建时读到的就是它；推迟重建（布局动画
-    /// 进入）冻结在当前尺寸，旧 VO 的视口与 drawable 始终一致，
-    /// 旧帧整张等比缩放。当前尺寸无效（首帧未到）时退回目标
-    /// 尺寸，建 VO 时读到的仍是对的。纯函数，供单元测试。
-    static func pinnedDrawableSize(
-        deferRebuildUntilSettled: Bool,
-        currentDrawableSize: CGSize,
-        targetDrawableSize: CGSize
-    ) -> CGSize {
-        guard deferRebuildUntilSettled,
-              currentDrawableSize.width > 1, currentDrawableSize.height > 1
-        else { return targetDrawableSize }
-        return currentDrawableSize
-    }
-
-    /// 不转屏的退出全屏（横着拿落回宽栏 / 内联退出）点按那一刻
-    /// 调用：把 drawable 冻结在全屏尺寸，bounds 一步跳回小框时
-    /// 旧大图整张等比缩放当场落位，位置比例立刻对；尺寸停稳后
-    /// 解钉换 drawable 并重建一次，只换清晰度不换位置。
-    /// 以前退出不钉，layout 一变就把 drawable 改成小框尺寸，
-    /// 旧 VO 的全屏视口画进小 drawable 被裁、中心偏掉，去抖
-    /// 重建后才纠正（LP 2026-12-11 真机验证：位置先错后对）。
-    /// 冻结的是当前大图、不是预钉小图，与 51fe41b 删掉的那种
-    /// 「钉到回竖屏后的小画面框」不同：视口与 drawable 全程一致，
-    /// 不会出现三段定位。快速进出时覆盖进全屏的钉住：进全屏
-    /// 动画还没落定就退出，drawable 本来就冻结在小图尺寸，
-    /// 落回小框后与 committed 一致，解钉不重建。
-    func beginExitTransition() {
-        let currentDrawableSize = metalView.metalLayer.drawableSize
-        guard currentDrawableSize.width > 1, currentDrawableSize.height > 1 else {
-            cancelTransitionPin()
-            return
-        }
-        pendingSizeCommit?.cancel()
-        pendingSizeCommit = nil
-        pinSettleMode = .stability
-        pinSawLayoutChange = false
-        pinGraceRearmed = false
-        pinMismatchRearms = 0
-        pinRebuildDeferred = true
-        pinEarliestSettleDate = nil
-        metalView.pinnedDrawableSize = currentDrawableSize
-        metalView.updateDrawableSize()
-        armPinSettleTimer(after: .milliseconds(100))
-    }
-
-    /// 停稳计时实际等待时长：不早于解钉下限（推迟重建时防动画
-    /// 中途解钉）。纯函数，供单元测试。
-    static func pinSettleDelay(
-        requested: Duration,
-        earliestSettleDate: Date?,
-        now: Date
-    ) -> Duration {
-        guard let earliestSettleDate else { return requested }
-        let remaining = earliestSettleDate.timeIntervalSince(now)
-        guard remaining > 0 else { return requested }
-        return max(requested, .milliseconds(Int((remaining * 1000).rounded(.up))))
-    }
-
-    /// 解钉落定时要不要补建 VO：只有推迟重建、已有画面、且实际
-    /// drawable 与上次重建尺寸不同才补。纯函数，供单元测试。
-    static func shouldRebuildOnPinSettle(
-        rebuildDeferred: Bool,
-        drawableSize: CGSize,
-        committedDrawableSize: CGSize,
-        hasVideo: Bool
-    ) -> Bool {
-        rebuildDeferred && hasVideo && drawableSize != committedDrawableSize
-    }
-
     /// 尺寸停稳检测：layout 一变就重置计时，100ms 没再变才算停稳。
     /// 不用固定长超时——目标算错或转屏被拒时，错误尺寸只挂到停稳
     /// 加几轮耐心预算（见 settlePin），不会挂几秒。
     private func armPinSettleTimer(after delay: Duration) {
         pinSettleTask?.cancel()
-        let effectiveDelay = Self.pinSettleDelay(
-            requested: delay,
-            earliestSettleDate: pinEarliestSettleDate,
-            now: Date()
-        )
         pinSettleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: effectiveDelay)
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
             self.pinSettleTask = nil
             self.settlePin()
@@ -300,7 +182,7 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
     }
 
     private func settlePin() {
-        guard let mode = pinSettleMode else { return }
+        guard let target = pinTargetBoundsSize else { return }
         // 钉住之后 bounds 还没动过：转屏请求是异步的，动画可能还没开始，
         // 这时候解钉会把刚钉好的大图又打回小图。再宽限一轮；
         // 还不动就按停稳处理（转屏被拒且布局也没变的那种）。
@@ -309,50 +191,26 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
             armPinSettleTimer(after: .milliseconds(250))
             return
         }
-        let matchesTarget: Bool
-        switch mode {
-        case .target(let target):
-            let settled = bounds.size
-            matchesTarget = abs(settled.width - target.width) <= 1
-                && abs(settled.height - target.height) <= 1
-            // 对不上先别急着解钉：翻态后 layout 先变一轮（竖屏全窗口 /
-            // 横屏宽栏），系统转屏动画可能还没开始，这时解钉就前功尽弃、
-            // 又回到落定突变。再等几轮（4 × 150ms）；真被拒的话错误尺寸
-            // 也只多挂几百毫秒，requestOrientation 那边 3 秒超时还会退全屏。
-            if !matchesTarget, pinMismatchRearms < 4 {
-                pinMismatchRearms += 1
-                armPinSettleTimer(after: .milliseconds(150))
-                return
-            }
-        case .stability:
-            // 不转屏的退出：计时器被 layout 变化反复重置，能走到这里
-            // 就是尺寸已停稳，实际 bounds 即最终尺寸。
-            matchesTarget = true
+        let settled = bounds.size
+        let matchesTarget = abs(settled.width - target.width) <= 1
+            && abs(settled.height - target.height) <= 1
+        // 对不上先别急着解钉：翻态后 layout 先变一轮（竖屏全窗口），
+        // 系统转屏动画可能还没开始，这时解钉就前功尽弃、
+        // 又回到落定突变。再等几轮（4 × 150ms）；真被拒的话错误尺寸
+        // 也只多挂几百毫秒，requestOrientation 那边 3 秒超时还会退全屏。
+        if !matchesTarget, pinMismatchRearms < 4 {
+            pinMismatchRearms += 1
+            armPinSettleTimer(after: .milliseconds(150))
+            return
         }
-        let rebuildDeferred = pinRebuildDeferred
-        pinSettleMode = nil
-        pinRebuildDeferred = false
-        pinEarliestSettleDate = nil
+        pinTargetBoundsSize = nil
         metalView.pinnedDrawableSize = nil
-        // 解钉这一刻才让 drawable 跟回实际 bounds，并紧接着在下面
-        // 重建：改尺寸与重建同拍，旧 VO 不再往新尺寸里出帧。
+        // 解钉后 drawable 跟回实际 bounds（钉住期间它一直停在目标尺寸）。
         metalView.updateDrawableSize()
         if matchesTarget {
-            if Self.shouldRebuildOnPinSettle(
-                rebuildDeferred: rebuildDeferred,
-                drawableSize: metalView.metalLayer.drawableSize,
-                committedDrawableSize: committedDrawableSize,
-                hasVideo: videoSize.width > 0 && videoSize.height > 0
-            ) {
-                // 推迟到现在才重建（布局动画进入 / 不转屏退出）：
-                // 旧帧等比缩放出的视频矩形与新帧一致，换帧不跳。
-                committedDrawableSize = metalView.metalLayer.drawableSize
-                engine?.reconfigureVideoOutputForSurfaceResize()
-            } else {
-                // VO 已经按实际尺寸建好；committed 对齐到实际 drawable，
-                // 后面的去抖提交会被去重挡掉，不在落定后再重建一次。
-                committedDrawableSize = metalView.metalLayer.drawableSize
-            }
+            // VO 已经按目标尺寸建好；committed 对齐到实际 drawable，
+            // 后面的去抖提交会被去重挡掉，不在落定后再重建一次。
+            committedDrawableSize = metalView.metalLayer.drawableSize
         } else {
             // 停稳尺寸和目标对不上（转屏被拒、目标算错、中途转回）：
             // 走去抖路径在实际尺寸重建一次，把画面纠回来。
@@ -360,19 +218,117 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         }
     }
 
-    /// 转回竖屏退出时取消残留的进全屏钉住：快速进出时钉住可能还没解，
-    /// 全屏目标尺寸继续钉着 drawable 会和退出后的实际 bounds
-    /// 比例对不上。取消后 drawable 跟回实际 bounds，交给去抖路径
-    /// 在尺寸停稳后重建一次（已按实际尺寸建好时去重挡掉）。
-    /// 不转屏的退出不走这里，走 `beginExitTransition()` 冻结当前图。
-    /// 没钉住时是空操作。
-    func cancelTransitionPin() {
-        guard pinSettleMode != nil else { return }
+    // MARK: - 不转屏进出全屏跟随尺寸多次重建
+
+    /// 跟随尺寸模式开着没有：开着时 bounds 一变就同步 drawable
+    /// 并立即重建 VO，画面逐帧按当前尺寸出图。
+    private var followsSizeChanges = false
+    /// 跟随尺寸的停稳计时：layout 一变就重置，100ms 没再变就关模式。
+    private var followSettleTask: Task<Void, Never>?
+    /// 开模式之后 bounds 动过没有：分辨「翻态的 layout 还没到」
+    /// 和「已经停稳」。
+    private var followSawLayoutChange = false
+    /// 「还没开始动」的宽限只给一轮，免得真停稳了还一直等。
+    private var followGraceRearmed = false
+
+    /// 不转屏的进出全屏（已经横屏宽栏 / 内联进入，横着拿落回
+    /// 宽栏 / 内联退出）点按那一刻调用：回滚到多次重建。
+    ///
+    /// 这条路试过推迟重建、冻结 drawable 在点按前尺寸整张缩放，
+    /// 真机仍是先进小屏异常抽搐再突然变大、退出位置先错后对
+    /// （LP 2026-12-11，bc7423c），用户定案回滚到之前的多次重建：
+    /// 尺寸变化时立即重建跟上，画面在转场每一帧都按当前尺寸
+    /// 出图——当年就是这个手感，用户觉得反而丝滑。代价是转场
+    /// 中途轻微卡顿；当年伴随的加载圈 /「正在跳转」误闪已有
+    /// isStalled / isSeeking 防抖兜住，不再靠推迟重建躲。
+    /// 节流只靠去重：bounds 没变不触发 layout，drawable 与上次
+    /// 重建相同不重建；不加推迟、不加冻结。
+    /// 进入的 0.3 秒布局动画保留：不转屏没有系统动画，bounds
+    /// 一步跳就是突变，动画逐帧改 bounds、重建逐帧跟，画面
+    /// 连续放大。退出不带动画（用户定：一步缩小），bounds 一步
+    /// 跳回小框、同拍重建，位置立刻对。
+    func beginSizeFollowTransition() {
+        pendingSizeCommit?.cancel()
+        pendingSizeCommit = nil
+        // 覆盖残留的进全屏钉住（快速进出）：drawable 跟回实际 bounds。
         pinSettleTask?.cancel()
         pinSettleTask = nil
-        pinSettleMode = nil
-        pinRebuildDeferred = false
-        pinEarliestSettleDate = nil
+        pinTargetBoundsSize = nil
+        metalView.pinnedDrawableSize = nil
+        metalView.updateDrawableSize()
+        followsSizeChanges = true
+        followSawLayoutChange = false
+        followGraceRearmed = false
+        armFollowSettleTimer(after: .milliseconds(100))
+    }
+
+    /// 跟随尺寸时这一拍要不要立即重建：有画面、drawable 有效、
+    /// 且与上次重建尺寸不同才建，相同尺寸去重。纯函数，供单元测试。
+    static func shouldRebuildForSizeChange(
+        drawableSize: CGSize,
+        committedDrawableSize: CGSize,
+        hasVideo: Bool
+    ) -> Bool {
+        hasVideo
+            && drawableSize.width > 1 && drawableSize.height > 1
+            && drawableSize != committedDrawableSize
+    }
+
+    /// bounds 变了且在跟随尺寸模式：drawable 已由 layoutSubviews
+    /// 同步到当前 bounds，立即按这个尺寸重建，画面这一帧就对。
+    private func rebuildForFollowedSizeChange() {
+        let drawableSize = metalView.metalLayer.drawableSize
+        guard Self.shouldRebuildForSizeChange(
+            drawableSize: drawableSize,
+            committedDrawableSize: committedDrawableSize,
+            hasVideo: videoSize.width > 0 && videoSize.height > 0
+        ) else { return }
+        committedDrawableSize = drawableSize
+        engine?.reconfigureVideoOutputForSurfaceResize()
+    }
+
+    private func armFollowSettleTimer(after delay: Duration) {
+        followSettleTask?.cancel()
+        followSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.followSettleTask = nil
+            self.settleSizeFollowTransition()
+        }
+    }
+
+    private func settleSizeFollowTransition() {
+        guard followsSizeChanges else { return }
+        // 开模式后 bounds 还没动过：翻态的 layout 可能还没到，
+        // 再宽限一轮；还不动就按停稳处理（尺寸本来就没变的那种）。
+        if !followSawLayoutChange, !followGraceRearmed {
+            followGraceRearmed = true
+            armFollowSettleTimer(after: .milliseconds(250))
+            return
+        }
+        endSizeFollowTransition()
+        // 落定尺寸若还没建过（最后一拍被去重或首帧刚到），
+        // 交给去抖路径补一次；已建好时去重挡掉。
+        scheduleSizeCommit()
+    }
+
+    private func endSizeFollowTransition() {
+        followSettleTask?.cancel()
+        followSettleTask = nil
+        followsSizeChanges = false
+    }
+
+    /// 转回竖屏退出时取消残留的转场状态：快速进出时进全屏钉住
+    /// 或跟随尺寸可能还没结束，钉住的目标尺寸继续挂着 drawable
+    /// 会和退出后的实际 bounds 比例对不上。取消后 drawable 跟回
+    /// 实际 bounds，交给去抖路径在尺寸停稳后重建一次
+    /// （已按实际尺寸建好时去重挡掉）。没在转场中时是空操作。
+    func cancelTransition() {
+        guard pinTargetBoundsSize != nil || followsSizeChanges else { return }
+        pinSettleTask?.cancel()
+        pinSettleTask = nil
+        pinTargetBoundsSize = nil
+        endSizeFollowTransition()
         metalView.pinnedDrawableSize = nil
         metalView.updateDrawableSize()
         scheduleSizeCommit()
@@ -427,11 +383,18 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
             // 钉住期间 updateDrawableSize 写的是钉住尺寸，不跟 bounds 走；
             // 弹幕 overlay 矩形照常按 bounds 算（下面那段）。
             metalView.updateDrawableSize()
-            if pinSettleMode != nil {
-                // 按钮转场钉住中：drawable 停在钉住尺寸，不排去抖提交，
+            if pinTargetBoundsSize != nil {
+                // 转屏进全屏钉住中：drawable 停在钉住尺寸，不排去抖提交，
                 // 只重置停稳计时，等落定解钉。
                 pinSawLayoutChange = true
                 armPinSettleTimer(after: .milliseconds(100))
+            } else if followsSizeChanges {
+                // 不转屏进出全屏跟随尺寸：drawable 已同步到当前 bounds，
+                // 立即按这个尺寸重建，画面逐帧跟上；停稳计时重置，
+                // 100ms 没再变就关模式。
+                followSawLayoutChange = true
+                rebuildForFollowedSizeChange()
+                armFollowSettleTimer(after: .milliseconds(100))
             } else {
                 // 非按钮尺寸变化：bounds 连续抖动多次也只在停稳 32ms 后
                 // 重建 1 次 VO，消除连建多次 swapchain 的卡顿与闪屏。
@@ -550,21 +513,18 @@ struct MPVPlayerContainer: UIViewRepresentable {
             surface.prepareForPlaybackRestart()
             return true
         }
-        // 按钮进出全屏的钉住通道：页面在点下去那一刻同步调用，
-        // 赶在翻全屏态和发转屏请求之前，越早钉住转场越平滑。
-        // 不转屏的退出冻结当前图，转回竖屏的退出只取消残留钉住
-        // （见 exitFullscreen）。
-        surface.onBeginFullscreenTransition = { [weak host] targetBoundsSize, deferRebuild in
-            host?.beginTransition(
-                to: targetBoundsSize,
-                deferRebuildUntilSettled: deferRebuild
-            )
+        // 按钮进出全屏的转场通道：页面在点下去那一刻同步调用，
+        // 赶在翻全屏态和发转屏请求之前。转屏进入钉住最终尺寸
+        // 立即重建；不转屏进出跟随尺寸多次重建；转回竖屏的退出
+        // 只取消残留转场状态（见 exitFullscreen）。
+        surface.onBeginFullscreenTransition = { [weak host] targetBoundsSize in
+            host?.beginTransition(to: targetBoundsSize)
         }
-        surface.onBeginExitTransition = { [weak host] in
-            host?.beginExitTransition()
+        surface.onBeginSizeFollowTransition = { [weak host] in
+            host?.beginSizeFollowTransition()
         }
         surface.onCancelFullscreenTransition = { [weak host] in
-            host?.cancelTransitionPin()
+            host?.cancelTransition()
         }
         engine.start(in: host.metalView)
         host.engine = engine

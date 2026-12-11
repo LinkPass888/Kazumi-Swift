@@ -40,9 +40,6 @@ struct SyncPlaySheet: View {
                 }
             }
         }
-        .frame(maxWidth: 600)
-        .frame(maxWidth: .infinity)
-        .presentationDetents([.medium, .large])
     }
 
     // MARK: - 未连接表单
