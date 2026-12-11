@@ -42,20 +42,28 @@ struct PopularScreen: View {
                     respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
                 )
                 let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
+                // 竖栏在右侧时，货架封面正常穿过竖栏下方，不在竖栏前截断（LP 2026-12-12）；
+                // 放宽的只是货架横向滚动区，Hero 与货架标题仍按安全区排布。
+                let shelfTrailingBleed = usesVerticalToolbar
+                    ? max(0, rawSize.width - (viewport.contentOffsetX + viewport.contentWidth))
+                    : 0
                 feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
                                 posterViewportOffsetX: viewport.posterOffsetX,
-                                usesVerticalToolbar: usesVerticalToolbar))
-                    // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
-                    .frame(width: viewportSize.width, height: viewportSize.height)
-                    .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
-                    .frame(width: rawSize.width, height: rawSize.height)
+                                usesVerticalToolbar: usesVerticalToolbar,
+                                shelfTrailingBleed: shelfTrailingBleed))
+                    // 纵向 ScrollView 视口放宽到原始宽度，货架才有地方穿过竖栏；
+                    // 内容布局尺寸仍是安全区宽度，左缘对齐安全区左缘。
+                    .frame(width: rawSize.width, height: rawSize.height, alignment: .topLeading)
+                    .offset(x: viewport.contentOffsetX)
                     .background {
-                        // 探针量未补偿的视口；仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
+                        // 探针量未补偿的原始视口：抵消 feed 的偏移，回到原始视口左缘；
+                        // 仅在根页激活时采集，避免 push/pop 动画滑移或旋转中间态污染偏移。
                         PopularWindowProbe(
                             isActive: router.selectedDestination == .popular && router.popularPath.isEmpty,
                             layoutSize: rawSize,
                             safeAreaInsets: insets
                         ) { windowMetrics = $0 }
+                            .offset(x: -viewport.contentOffsetX)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -157,6 +165,7 @@ struct PopularScreen: View {
             .refreshable {
                 await controller.refresh()
             }
+            .frame(width: layout.size.width)
         } else if layout.mode == .columns {
             HStack(alignment: .top, spacing: Self.columnSpacing) {
                 heroScroll {
@@ -166,7 +175,7 @@ struct PopularScreen: View {
                 .frame(width: layout.cardWidth)
 
                 ScrollView {
-                    LazyVStack(spacing: 0) { shelves(layout, firstSpacing: 0) }
+                    LazyVStack(alignment: .leading, spacing: 0) { shelves(layout, firstSpacing: 0) }
                         .scrollTargetLayout()
                         .padding(.top, 12)
                         .padding(.bottom, 16)
@@ -176,13 +185,18 @@ struct PopularScreen: View {
                 .refreshable {
                     await controller.refresh()
                 }
-                .frame(width: layout.shelfWidth)
+                .frame(width: layout.shelfWidth + layout.shelfBleedWidth)
             }
-            .padding(.horizontal, Self.sidePadding)
+            .padding(.leading, Self.sidePadding)
+            .padding(.trailing, layout.shelfTrailingBleed > 0 ? 0 : Self.sidePadding)
         } else {
             heroScroll {
-                LazyVStack(spacing: 0) {
-                    if showsHero { hero(layout).id(FeedTarget.hero) }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if showsHero {
+                        hero(layout)
+                            .padding(.leading, Self.sidePadding)
+                            .id(FeedTarget.hero)
+                    }
                     shelves(layout, firstSpacing: showsHero ? 14 : 0)
                 }
                 .scrollTargetLayout()
@@ -226,7 +240,7 @@ struct PopularScreen: View {
             ? max(PopularPosterTile.width, min(180, 0.4 * layout.shelfWidth))
             : layout.defaultTileWidth
         if isShowingSkeleton {
-            loadingShelf(width: layout.shelfWidth, tileWidth: tileWidth)
+            loadingShelf(width: layout.shelfWidth + layout.shelfBleedWidth, tileWidth: tileWidth)
                 .padding(.top, firstSpacing)
         } else {
             let rows = controller.rows.filter { !$0.items.isEmpty }
@@ -234,6 +248,8 @@ struct PopularScreen: View {
                 PopularShelf(
                     row: row,
                     tileWidth: tileWidth,
+                    viewportWidth: layout.shelfWidth,
+                    trailingBleed: layout.shelfBleedWidth,
                     zoomNamespace: zoomNamespace,
                     suppressedZoomIDs: controller.shelfSuppressedZoomIDs[row.id] ?? [],
                     onMore: { router.push(.popularList($0)) }
@@ -341,13 +357,16 @@ struct PopularScreen: View {
         let posterViewportOffsetX: CGFloat
         /// 系统把工具栏放在侧边竖栏（如 iPhone Duo 合起/展开）时，轮播视口有硬边界。
         let usesVerticalToolbar: Bool
+        /// 右侧竖栏占去的宽度；货架封面穿过竖栏下方，不在此截断。无竖栏或竖栏在左侧时为 0。
+        let shelfTrailingBleed: CGFloat
 
         init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0,
-             usesVerticalToolbar: Bool = false) {
+             usesVerticalToolbar: Bool = false, shelfTrailingBleed: CGFloat = 0) {
             self.size = size
             self.posterViewportWidth = posterViewportWidth ?? size.width
             self.posterViewportOffsetX = posterViewportOffsetX
             self.usesVerticalToolbar = usesVerticalToolbar
+            self.shelfTrailingBleed = shelfTrailingBleed
         }
 
         struct HorizontalViewport {
@@ -433,6 +452,13 @@ struct PopularScreen: View {
 
         var shelfWidth: CGFloat {
             mode == .columns ? insetWidth - columnSpacing - cardWidth : size.width
+        }
+
+        /// 货架横向滚动区实际向右延伸的量：分栏时货架右缘离安全区右缘还差一个 sidePadding，
+        /// 一并补上，封面才能穿到原始宽度右缘；无竖栏时不延伸，非 Duo 形态不变。
+        var shelfBleedWidth: CGFloat {
+            guard shelfTrailingBleed > 0 else { return 0 }
+            return shelfTrailingBleed + (mode == .columns ? sidePadding : 0)
         }
 
         var defaultTileWidth: CGFloat { mode == .wideStack ? 132 : PopularPosterTile.width }

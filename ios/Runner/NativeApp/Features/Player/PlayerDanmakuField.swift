@@ -4,8 +4,9 @@
 //
 //  宽栏底栏里的弹幕输入入口与键盘附件栏输入条
 //  （LP 2026-12-11 定：点底栏输入框不再抬升，键盘正上方
-//  直接显示输入框，右侧取消，回车发送；底栏输入框右侧
-//  的发送按钮删掉）。
+//  直接显示输入框，右侧取消，回车发送；LP 2026-12-12
+//  底栏输入框右侧的发送按钮恢复，与附件栏取消/回车
+//  发送共存）。
 //
 //  入口与附件栏整套走 UIKit，不用 SwiftUI 的
 //  .toolbar(.keyboard)：播放状态每 250ms 刷新一拍 SwiftUI
@@ -37,8 +38,9 @@ import SwiftUI
 import UIKit
 
 /// 横屏底栏里的发弹幕入口：白 38% 底、圆角、13 号，
-/// 占满原宽度，没有发送按钮。点它弹键盘，键盘上方附件栏
-/// 输入框镜像草稿，右侧取消。
+/// 右侧一颗「发送」（黑 18% 底段，删除前口径恢复）。
+/// 点输入框弹键盘，键盘上方附件栏输入框镜像草稿，
+/// 右侧取消；点发送发草稿并收键盘，空草稿置灰不可点。
 struct PlayerDanmakuField: View {
     var danmaku: PlayerDanmakuModel
     var surface: PlayerSurfaceModel
@@ -53,6 +55,7 @@ struct PlayerDanmakuField: View {
         DanmakuEntryField(
             draft: danmaku.danmakuDraft,
             isEnabled: danmaku.danmakuEnabled,
+            canSend: canSendDanmaku,
             isComposing: danmakuFieldFocused.wrappedValue,
             onDraftChange: { danmaku.danmakuDraft = $0 },
             onBegin: beginDanmakuInput,
@@ -61,6 +64,13 @@ struct PlayerDanmakuField: View {
             onSend: sendDanmaku
         )
         .frame(height: 33)
+    }
+
+    /// 能否发送（删除前口径）：弹幕开且草稿非空。
+    private var canSendDanmaku: Bool {
+        danmaku.danmakuEnabled
+            && !danmaku.danmakuDraft
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func beginDanmakuInput() {
@@ -94,8 +104,8 @@ struct PlayerDanmakuField: View {
         onShowControlsBriefly()
     }
 
-    /// 回车发送：发完清空草稿并收键盘。草稿为空时回车
-    /// 不发送也不收键盘，留在输入态（返回 false）。
+    /// 回车/发送按钮发送：发完清空草稿并收键盘。草稿为空
+    /// 时不发送也不收键盘，留在输入态（返回 false）。
     private func sendDanmaku() -> Bool {
         let text = danmaku.danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard danmaku.danmakuEnabled, !text.isEmpty else { return false }
@@ -107,12 +117,15 @@ struct PlayerDanmakuField: View {
     }
 }
 
-/// UIKit 入口输入框 + 键盘附件栏（镜像输入框 + 取消）。
+/// UIKit 入口（输入框 + 右侧发送按钮）+ 键盘附件栏
+/// （镜像输入框 + 取消）。发送按钮同走 UIKit，免得
+/// SwiftUI 4Hz 刷新重建吞点按。
 /// 控件只建一次，SwiftUI 每 250ms 刷新只更新
 /// 草稿镜像与回调，不重建控件，点按不会被吞。
 private struct DanmakuEntryField: UIViewRepresentable {
     var draft: String
     var isEnabled: Bool
+    var canSend: Bool
     /// PlayerScreen 侧的「弹幕输入中」。点画面空白收键盘
     /// 时它先变 false，这里据此 resign 第一响应者。
     var isComposing: Bool
@@ -125,18 +138,26 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UITextField {
+    func makeUIView(context: Context) -> UIView {
         let coordinator = context.coordinator
         coordinator.apply(self)
+
+        // 容器承载整条底：白 38% 底、圆角 10（删除前
+        // SwiftUI 版是 HStack 外包这层底），输入框透明，
+        // 发送按钮黑 18% 右段贴容器右缘，容器裁圆角。
+        let container = UIView()
+        container.backgroundColor = UIColor.white.withAlphaComponent(0.38)
+        container.layer.cornerRadius = 10
+        container.layer.cornerCurve = .continuous
+        container.clipsToBounds = true
+        container.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        container.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let entry = UITextField()
         entry.font = .systemFont(ofSize: 13)
         entry.textColor = .white
         entry.tintColor = .white
-        entry.backgroundColor = UIColor.white.withAlphaComponent(0.38)
-        entry.layer.cornerRadius = 10
-        entry.layer.cornerCurve = .continuous
-        entry.clipsToBounds = true
+        entry.backgroundColor = .clear
         entry.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
         entry.leftViewMode = .always
         entry.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
@@ -159,17 +180,74 @@ private struct DanmakuEntryField: UIViewRepresentable {
             for: .editingChanged
         )
         entry.inputAccessoryView = coordinator.makeAccessoryBar()
+        entry.translatesAutoresizingMaskIntoConstraints = false
+
+        // 发送按钮（LP 2026-12-12 恢复，删除前口径）：
+        // footnote semibold 白字、左右内边距 12、黑 18%
+        // 底段；空草稿白 55% 置灰不可点，弹幕关闭时底
+        // 降到黑 10%。聚焦态也显示「发送」（附件栏已有
+        // 取消），点它发送并收键盘。
+        var sendConfiguration = UIButton.Configuration.plain()
+        sendConfiguration.title = String(localized: "发送")
+        sendConfiguration.baseForegroundColor = .white
+        sendConfiguration.background.backgroundColor =
+            UIColor.black.withAlphaComponent(0.18)
+        sendConfiguration.background.cornerRadius = 0
+        sendConfiguration.contentInsets = NSDirectionalEdgeInsets(
+            top: 0, leading: 12, bottom: 0, trailing: 12
+        )
+        sendConfiguration.titleTextAttributesTransformer =
+            UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = .systemFont(ofSize: 13, weight: .semibold)
+                return attributes
+            }
+        let send = UIButton(configuration: sendConfiguration)
+        send.accessibilityLabel = String(localized: "发送弹幕")
+        send.translatesAutoresizingMaskIntoConstraints = false
+        send.setContentHuggingPriority(.required, for: .horizontal)
+        send.setContentCompressionResistancePriority(.required, for: .horizontal)
+        send.configurationUpdateHandler = { button in
+            var configuration = button.configuration
+            configuration?.baseForegroundColor = button.isEnabled
+                ? .white
+                : UIColor.white.withAlphaComponent(0.55)
+            button.configuration = configuration
+        }
+        send.addAction(
+            UIAction { [weak coordinator] _ in
+                MainActor.assumeIsolated {
+                    coordinator?.sendTapped()
+                }
+            },
+            for: .touchUpInside
+        )
+
+        container.addSubview(entry)
+        container.addSubview(send)
+        NSLayoutConstraint.activate([
+            entry.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            entry.topAnchor.constraint(equalTo: container.topAnchor),
+            entry.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            entry.trailingAnchor.constraint(equalTo: send.leadingAnchor),
+            send.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            send.topAnchor.constraint(equalTo: container.topAnchor),
+            send.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
         coordinator.entryField = entry
-        return entry
+        coordinator.sendButton = send
+        return container
     }
 
-    func updateUIView(_ entry: UITextField, context: Context) {
+    func updateUIView(_ container: UIView, context: Context) {
         let coordinator = context.coordinator
         coordinator.apply(self)
+        guard let entry = coordinator.entryField else { return }
 
         entry.isEnabled = isEnabled
-        entry.backgroundColor = UIColor.white
+        container.backgroundColor = UIColor.white
             .withAlphaComponent(isEnabled ? 0.38 : 0.18)
+        coordinator.refreshSendButton(isEnabled: isEnabled, canSend: canSend)
         // 草稿镜像：附件栏输入框同步显示；入口正在编辑时
         // 不回写入口，免得光标被打回。
         if !entry.isFirstResponder, entry.text != draft {
@@ -178,6 +256,9 @@ private struct DanmakuEntryField: UIViewRepresentable {
         if let mirror = coordinator.mirrorField, mirror.text != draft {
             mirror.text = draft
         }
+        // 附件栏安全区随窗口/转屏刷新（SwiftUI 4Hz 刷新
+        // 顺带校准，转屏后下一拍即对齐）。
+        coordinator.refreshAccessorySafeAreaInsets()
         // PlayerScreen 侧收键盘（点画面空白）：resign 第一
         // 响应者，结束逻辑走 delegate 统一处理。
         if !isComposing {
@@ -188,7 +269,11 @@ private struct DanmakuEntryField: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         weak var entryField: UITextField?
+        weak var sendButton: UIButton?
         private(set) weak var mirrorField: UITextField?
+        private weak var accessoryBar: UIView?
+        private var accessoryLeadingConstraint: NSLayoutConstraint?
+        private var accessoryTrailingConstraint: NSLayoutConstraint?
 
         private var onDraftChange: (String) -> Void = { _ in }
         private var onBegin: () -> Void = {}
@@ -198,8 +283,11 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
         /// 已进入输入态（begin 已报、end 未报），防重复报。
         private var isComposing = false
+        /// 弹幕开关（apply 时同步），打字即时刷新发送钮用。
+        private var isEnabled = true
 
         func apply(_ field: DanmakuEntryField) {
+            isEnabled = field.isEnabled
             onDraftChange = field.onDraftChange
             onBegin = field.onBegin
             onEnd = field.onEnd
@@ -265,10 +353,19 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
             bar.contentView.addSubview(mirror)
             bar.contentView.addSubview(cancel)
+            // 附件栏本身铺满键盘宽度，内容按左右安全区内缩
+            // （LP 2026-12-12 真机：横屏时输入框/取消会被
+            // 摄像头挡）。左右约束存下来，安全区数值在
+            // updateUIView 与开始编辑时按窗口真实值刷新，
+            // 横屏左右两向（岛在左/右）都避。
+            let leading = mirror.leadingAnchor.constraint(
+                equalTo: bar.contentView.leadingAnchor, constant: 12
+            )
+            let trailing = cancel.trailingAnchor.constraint(
+                equalTo: bar.contentView.trailingAnchor, constant: -4
+            )
             NSLayoutConstraint.activate([
-                mirror.leadingAnchor.constraint(
-                    equalTo: bar.contentView.leadingAnchor, constant: 12
-                ),
+                leading,
                 mirror.centerYAnchor.constraint(
                     equalTo: bar.contentView.centerYAnchor
                 ),
@@ -276,17 +373,53 @@ private struct DanmakuEntryField: UIViewRepresentable {
                 cancel.leadingAnchor.constraint(
                     equalTo: mirror.trailingAnchor, constant: 4
                 ),
-                cancel.trailingAnchor.constraint(
-                    equalTo: bar.contentView.trailingAnchor, constant: -4
-                ),
+                trailing,
                 cancel.centerYAnchor.constraint(
                     equalTo: bar.contentView.centerYAnchor
                 ),
                 cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
                 cancel.heightAnchor.constraint(equalToConstant: 44),
             ])
+            accessoryBar = bar
+            accessoryLeadingConstraint = leading
+            accessoryTrailingConstraint = trailing
             mirrorField = mirror
             return bar
+        }
+
+        /// 附件栏内容左右避让：安全区取入口所在窗口的真实值
+        /// （与 PlayerScreen 控制层同一口径，不受 SwiftUI
+        /// ignoresSafeArea 影响），与附件栏自身 safeAreaInsets
+        /// 逐边取大。原边距（左 12、右 4）叠在安全区之外，
+        /// 无侧边安全区时与改前一致。
+        func refreshAccessorySafeAreaInsets() {
+            let windowInsets = entryField?.window?.safeAreaInsets ?? .zero
+            let barInsets = accessoryBar?.safeAreaInsets ?? .zero
+            accessoryLeadingConstraint?.constant =
+                12 + max(windowInsets.left, barInsets.left)
+            accessoryTrailingConstraint?.constant =
+                -(4 + max(windowInsets.right, barInsets.right))
+        }
+
+        /// 发送按钮状态：空草稿/弹幕关闭置灰不可点，
+        /// 弹幕关闭时黑底段降到 10%（删除前口径）。
+        func refreshSendButton(isEnabled: Bool, canSend: Bool) {
+            guard let sendButton else { return }
+            sendButton.isEnabled = canSend
+            var configuration = sendButton.configuration
+            configuration?.background.backgroundColor = UIColor.black
+                .withAlphaComponent(isEnabled ? 0.18 : 0.10)
+            sendButton.configuration = configuration
+        }
+
+        /// 点发送按钮：发送草稿并收键盘（续播在
+        /// endDanmakuInput 统一处理）；未在输入态时
+        /// （点画面收键盘后草稿还在）同样可发。
+        func sendTapped() {
+            guard onSend() else { return }
+            mirrorField?.text = ""
+            entryField?.text = ""
+            entryField?.resignFirstResponder()
         }
 
         func resignIfComposing() {
@@ -296,6 +429,12 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
         @objc func draftChanged(_ sender: UITextField) {
             mirrorField?.text = sender.text
+            let text = (sender.text ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            refreshSendButton(
+                isEnabled: isEnabled,
+                canSend: isEnabled && !text.isEmpty
+            )
             onDraftChange(sender.text ?? "")
         }
 
@@ -309,6 +448,7 @@ private struct DanmakuEntryField: UIViewRepresentable {
         // MARK: - UITextFieldDelegate
 
         func textFieldDidBeginEditing(_ textField: UITextField) {
+            refreshAccessorySafeAreaInsets()
             guard !isComposing else { return }
             isComposing = true
             onBegin()

@@ -185,6 +185,13 @@ struct PlayerLandscapeProgressRowView: View {
                     .lineLimit(1)
                     .frame(minWidth: timeMinWidth, alignment: .trailing)
             }
+            // 两侧时间各向内 2pt（LP 2026-12-12）：原时间标签
+            // 刚好超出画面边缘一点点。整行左右各加 2pt 内边距，
+            // 中间进度轨随之同步收缩 4pt；拖动热区、时间气泡、
+            // AniSkip 标记都在 scrubber 的 GeometryReader 内按
+            // 新轨宽计算，自动对齐。紧凑栏时间标签不在边缘
+            // （右侧还有倍速/全屏钮），无此问题，不动。
+            .padding(.horizontal, 2)
         } else {
             Color.clear
                 .frame(height: 36)
