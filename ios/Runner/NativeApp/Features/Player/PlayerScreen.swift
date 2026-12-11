@@ -342,29 +342,30 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        // 「更多」菜单弹窗改居中面板（约六成宽，见 PlayerCenteredPanel）；
-        // 外部播放是系统分享面板，改不了形态，仍走 sheet。
-        // 关闭后的恢复播放与控制层计时统一在 activeSheet 的 onChange 里处理，
-        // 面板点外/关闭按钮与分享面板下滑都汇到 activeSheet 置 nil 这一条路。
-        .overlay {
-            // Group 包一层再挂 .animation：直接写在 if let 后面没有可依附的
-            // 视图表达式，编译器报 reference to member 'animation' cannot be
-            // resolved without a contextual type（CI cd36841）。面板的
-            // transition 靠这个 animation 驱动进出场。
-            Group {
-                if let sheet = menu.activeSheet, sheet != .externalPlay {
-                    PlayerCenteredPanel(
-                        screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
-                        onClose: {
-                            dismissKeyboard()
-                            menu.activeSheet = nil
-                        }
-                    ) {
-                        sheetContent(sheet)
-                    }
-                }
+        // 「更多」菜单弹窗是居中面板（约六成宽，见 PlayerCenteredPanel），
+        // 用透明背景的 fullScreenCover 呈现，不挂 overlay：五个面板的
+        // 内容都是为 sheet 设计的 NavigationStack + Form/List 根视图，
+        // 塞进播放页 overlay 后会参与播放页的布局/安全区/工具栏传播，
+        // 真机表现是把播放器挤出去、面板本身不弹出，activeSheet 还
+        // 残留着把侧滑返回关掉，退出重进又叠出第二个播放页同时放
+        // （LP 2026-12-11 真机反馈）。cover 是独立呈现层，不参与
+        // 播放页布局，内容回到跟原来 sheet 一样的呈现语义；开合
+        // 动画关掉系统那套滑动，面板自己淡入缩放（见
+        // PlayerCenteredPanel）。外部播放是系统分享面板，改不了
+        // 形态，仍走 sheet。关闭后的恢复播放与控制层计时统一在
+        // activeSheet 的 onChange 里处理，面板点外/关闭按钮与分享
+        // 面板下滑都汇到 activeSheet 置 nil 这一条路。
+        .fullScreenCover(item: Binding(
+            get: { menu.activeSheet != .externalPlay ? menu.activeSheet : nil },
+            set: { if $0 == nil { menu.activeSheet = nil } }
+        )) { sheet in
+            PlayerCenteredPanel(
+                screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                onClose: { closeSheet() }
+            ) {
+                sheetContent(sheet)
             }
-            .animation(.easeOut(duration: 0.2), value: menu.activeSheet)
+            .presentationBackground(.clear)
         }
         .sheet(item: Binding(
             get: { menu.activeSheet == .externalPlay ? PlayerSheet.externalPlay : nil },
@@ -695,6 +696,12 @@ struct PlayerScreen: View {
             }
         }
         .onDisappear {
+            // 面板状态不许残留到下一次进页面：activeSheet 非 nil 会
+            // 关掉侧滑返回、让呈现层和页面生命周期纠缠，退出重进
+            // 可能叠出两个播放页（LP 2026-12-11 真机反馈）。
+            menu.activeSheet = nil
+            menu.resumesAfterDanmakuSearch = false
+            menu.resumesAfterDanmakuSettings = false
             if isPlaybackFailed {
                 SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
             }
@@ -773,8 +780,7 @@ struct PlayerScreen: View {
                         // 左边不放东西，也不再加「取消」（Colo 2026-10-27）。
                         ToolbarItem(placement: .topBarTrailing) {
                             Button {
-                                dismissKeyboard()
-                                menu.activeSheet = nil
+                                closeSheet()
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 17, weight: .regular))
@@ -796,11 +802,11 @@ struct PlayerScreen: View {
                     initialKeyword: danmakuInitialKeyword,
                     currentEpisode: controller?.currentEpisode ?? episode,
                     onSelectEpisode: applyManualDanmaku,
-                    onClose: { menu.activeSheet = nil }
+                    onClose: { closeSheet() }
                 )
             }
         case .airPlay:
-            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onClose: { menu.activeSheet = nil })
+            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onClose: { closeSheet() })
         case .externalPlay:
             PlayerExternalPlaySheet(mediaURL: controllerURLString)
         case .syncPlay:
@@ -808,7 +814,7 @@ struct PlayerScreen: View {
                 settings: settings,
                 isPresented: Binding(
                     get: { menu.activeSheet == .syncPlay },
-                    set: { if !$0 { menu.activeSheet = nil } }
+                    set: { if !$0 { closeSheet() } }
                 ),
                 surface: surface
             )
@@ -817,7 +823,8 @@ struct PlayerScreen: View {
                 surface: surface,
                 menu: menu,
                 mediaURL: controllerURLString,
-                superResolutionTitle: settings.playbackSuperResolutionMode.title
+                superResolutionTitle: settings.playbackSuperResolutionMode.title,
+                onClose: { closeSheet() }
             )
         }
     }
@@ -1721,14 +1728,13 @@ struct PlayerScreen: View {
             exitFullscreen()
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
-            // 没有系统转屏动画平滑缩放，bounds 一步跳到全屏就是突变，
-            // 翻态自己带动画，画面框逐帧长到全屏；容器跟随尺寸
-            // 多次重建，画面逐帧按当前尺寸出图（与横屏宽栏进入
-            // 同一条路，LP 2026-12-11 定案回滚多次重建）。
-            surface.onBeginSizeFollowTransition?()
-            withAnimation(.easeInOut(duration: 0.3)) {
-                isFullscreen = true
-            }
+            // 不带布局动画、只重建一次：点下去立刻按全屏尺寸钉住
+            // drawable 并重建 VO，再翻态，bounds 一步到位、位置
+            // 一步对。跟随尺寸多次重建试过，退出时先缩到偏了的
+            // 位置、重建后才回正，还会闪「正在跳转」，用户定案
+            // 改回单次重建（LP 2026-12-11）。
+            surface.onBeginPinnedTransition?(hostWindowSize(fallback: containerSize))
+            isFullscreen = true
         } else {
             // 点下去立刻翻全屏态，再发转屏请求：转屏动画里 PlayerStageLayout
             // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
@@ -1738,22 +1744,12 @@ struct PlayerScreen: View {
             // 全屏的最终尺寸钉住 drawable 立即重建一次 VO，转屏
             // 全程大图、落定不跳；只靠尺寸停稳后去抖重建消不掉
             // 落定那一下的突变（LP 2026-12-11 真机验证）。
-            // 已经横屏不转屏时走跟随尺寸多次重建：推迟重建 /
-            // 冻结画面试过，真机仍先小屏抽搐再突变大，用户定案
-            // 回滚多次重建（LP 2026-12-11，bc7423c）。
-            if isWindowLandscapeRight {
-                // 已经横屏：请求横屏不会再转，没有系统动画平滑缩放，
-                // 画面框从宽栏左列一步跳到全屏就是突变（屏幕越大
-                // 尺寸差越大，LP 2026-12-11 真机验证）。翻态带动画
-                // 逐帧改 bounds，容器逐帧重建跟上，画面连续放大。
-                surface.onBeginSizeFollowTransition?()
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    isFullscreen = true
-                }
-            } else {
-                surface.onBeginFullscreenTransition?(fullscreenTransitionTargetSize)
-                isFullscreen = true
-            }
+            // 已经横屏不转屏时同样单次重建：点下去立刻按全屏
+            // 尺寸钉住 drawable 并重建一次，再翻态，不带布局
+            // 动画。多次重建试过，退出先偏位再回正、还闪
+            // 「正在跳转」，用户定案改回单次（LP 2026-12-11）。
+            surface.onBeginPinnedTransition?(fullscreenTransitionTargetSize)
+            isFullscreen = true
             enterLandscape()
         }
         showControls()
@@ -1788,11 +1784,6 @@ struct PlayerScreen: View {
         windowInterfaceOrientation?.isLandscape ?? false
     }
 
-    /// 窗口是不是已经横在进全屏要去的那一侧（landscapeRight）：
-    /// 是的话点全屏不会再转屏、没有系统动画，翻态得自己带动画补渐变。
-    private var isWindowLandscapeRight: Bool {
-        windowInterfaceOrientation == .landscapeRight
-    }
 
     /// 退出全屏 / 离开播放页时，要不要把界面显式转回竖屏。
     ///
@@ -1837,7 +1828,7 @@ struct PlayerScreen: View {
     /// 转屏进全屏钉住的目标尺寸：全屏时宿主铺满窗口
     /// （`PlayerStageLayout` 全屏分支把播放器放到整个 bounds，
     /// 外层又忽略四边安全区），横屏最终尺寸就是窗口长边为宽、
-    /// 短边为高。已经横屏的进入不钉、走跟随尺寸多次重建。
+    /// 短边为高。已经横屏 / 内联的进入同样按目标尺寸钉住单次重建。
     private var fullscreenTransitionTargetSize: CGSize {
         let window = hostWindowSize(fallback: containerSize)
         return CGSize(
@@ -1846,19 +1837,47 @@ struct PlayerScreen: View {
         )
     }
 
+    /// 不转屏退出时落回的小画面框尺寸：与 `PlayerStageLayout`
+    /// 非全屏分支同一套算法（宽形态左栏 16:9、竖形态顶部
+    /// 16:9），总尺寸用 `containerSize`——全屏期间它记的仍是
+    /// 安全区内的舞台尺寸，正是退出后舞台的 bounds。点退出那
+    /// 一刻按这个尺寸钉住 drawable 单次重建，翻态后 bounds
+    /// 一步落到这里，位置一步对（LP 2026-12-11 定案）。
+    private var exitTransitionTargetSize: CGSize {
+        let total = containerSize
+        guard total.width > 0, total.height > 0 else { return .zero }
+        let ratio = max(playback.aspectRatioMode.frameAspectRatio, 0.1)
+        if total.width > total.height {
+            let sidebarWidth = min(total.width * 0.5, Self.wideSidebarWidth(for: total.width))
+            let leftWidth = max(1, total.width - sidebarWidth)
+            let idealPlayerHeight = (leftWidth / ratio).rounded()
+            let maxPlayerHeight = max(180, total.height - Self.minWideInfoHeight)
+            let playerHeight = min(total.height, min(idealPlayerHeight, maxPlayerHeight))
+            return CGSize(width: leftWidth, height: playerHeight)
+        }
+        let playerHeight = min(
+            (total.width / ratio).rounded(),
+            (total.height * 0.65).rounded()
+        )
+        return CGSize(width: total.width, height: playerHeight)
+    }
+
     private func exitFullscreen() {
         guard isFullscreen else { return }
-        // 退出绝不预钉小图：把 drawable 钉到回竖屏后的小画面框、
-        // bounds 还停在横屏全屏，转屏中途比例对不上，三段定位错误
-        // （LP 2026-12-11 真机验证）。分两条路：
-        // 不转屏的退出（内联 / 横着拿落回宽栏）走跟随尺寸多次
-        // 重建：bounds 一步跳回小框、同拍按小框尺寸重建，位置
-        // 立刻对。冻结当前图试过，真机位置仍先错后对，用户定案
-        // 回滚多次重建（LP 2026-12-11，bc7423c）。
-        // 转回竖屏的退出原样不变：只取消残留的转场状态，靠系统
-        // 转屏动画 + 容器去抖重建。
+        // 分两条路：
+        // 不转屏的退出（内联 / 横着拿落回宽栏）：点下去立刻按
+        // 落回的 16:9 小画面框尺寸钉住 drawable 并只重建一次，
+        // 再翻态，bounds 一步跳回小框、位置一步对，不带动画。
+        // 多次重建试过，先缩到偏了的位置、重建后才回正，用户
+        // 定案改回单次重建（LP 2026-12-11）。这里钉小图和转回
+        // 竖屏那条不同：没有转屏动画中途的中间 bounds，翻态
+        // 同一拍 bounds 就落到小框，不会出现三段定位。
+        // 转回竖屏的退出原样不变：绝不预钉小图（bounds 还停在
+        // 横屏全屏、转屏中途比例对不上，三段定位错误，
+        // LP 2026-12-11 真机验证），只取消残留的转场状态，靠
+        // 系统转屏动画 + 容器去抖重建。
         if usesInlineFullscreen || !needsPortraitOnExit {
-            surface.onBeginSizeFollowTransition?()
+            surface.onBeginPinnedTransition?(exitTransitionTargetSize)
         } else {
             surface.onCancelFullscreenTransition?()
         }
@@ -2102,7 +2121,25 @@ struct PlayerScreen: View {
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
-            menu.activeSheet = sheet
+            if sheet == .externalPlay {
+                menu.activeSheet = sheet
+            } else {
+                // 居中面板不要系统 cover 的上滑动画：关掉呈现动画，
+                // 面板自己淡入缩放。外部播放的分享 sheet 保留原动画。
+                withTransaction(Transaction(animation: nil)) {
+                    menu.activeSheet = sheet
+                }
+            }
+        }
+    }
+
+    /// 关居中面板：收键盘 + 无动画置空 activeSheet（系统 cover 的
+    /// 下滑动画关掉，面板直接消失）。恢复播放与控制层计时在
+    /// activeSheet 的 onChange 里统一处理。
+    private func closeSheet() {
+        dismissKeyboard()
+        withTransaction(Transaction(animation: nil)) {
+            menu.activeSheet = nil
         }
     }
 

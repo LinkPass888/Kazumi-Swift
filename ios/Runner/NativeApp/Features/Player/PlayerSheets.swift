@@ -51,6 +51,7 @@ struct PlayerVideoInfoSheet: View {
     var menu: PlayerMenuModel
     var mediaURL: String?
     var superResolutionTitle: String
+    var onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -95,7 +96,7 @@ struct PlayerVideoInfoSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        menu.activeSheet = nil
+                        onClose()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 17, weight: .regular))

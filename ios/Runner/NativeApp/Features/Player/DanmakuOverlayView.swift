@@ -482,10 +482,25 @@ final class DanmakuOverlayView: UIView {
         guard let clock else { return lastNow }
         let sample = max(0, clock.currentPlaybackTime)
         let stamp = CACurrentMediaTime()
-        // 首次采样、暂停、缓冲或换内核：直接对齐绝对时间。
-        // 缓冲时内核仍可能报 isPlaying；必须单独看 isStalled，否则弹幕会继续走、
-        // 数据恢复后再被绝对时间拽回去，看起来就是左右晃动。
-        if !sampleFilled || !clock.isPlayingNow || clock.isStalledNow {
+        // 缓冲：冻结外推。内核仍可能报 isPlaying，必须单独看
+        // isStalledNow（原始 coreIdle，第一拍就冻）。冻结时若
+        // smoothTime 已外推到采样前面一小段（缓冲开始前那几帧），
+        // 就停在原地等采样追上来，不要硬对齐回退——真机就是
+        // 加载时弹幕先往前滚动、再被拽回去（LP 2026-12-11）。
+        // 超出外推能解释的范围（seek 回退、换集）才硬对齐。
+        // 恢复后漂移走下面 PLL 平滑收敛，不可见回跳。
+        if sampleFilled, clock.isPlayingNow, clock.isStalledNow {
+            lastSample = sample
+            sampleTime = sample
+            sampleStamp = stamp
+            lastFrameStamp = stamp
+            if smoothTime < sample || smoothTime - sample > 0.6 {
+                smoothTime = sample
+            }
+            return smoothTime
+        }
+        // 首次采样、暂停或换内核：直接对齐绝对时间。
+        if !sampleFilled || !clock.isPlayingNow {
             lastSample = sample
             sampleTime = sample
             sampleStamp = stamp

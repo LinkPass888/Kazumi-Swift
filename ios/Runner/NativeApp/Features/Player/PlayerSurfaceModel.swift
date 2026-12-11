@@ -160,22 +160,17 @@ final class PlayerSurfaceModel {
     /// 模型不能因此消耗恢复额度或清掉就绪状态。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onRecoverFromStall: (@MainActor (Double) -> Bool)?
-    /// 竖屏点全屏那一刻，把宿主视图的最终目标尺寸（pt）交给容器钉住：
-    /// 容器立刻按目标尺寸重建一次视频输出，整个转屏动画里都是大图，
-    /// 靠系统转屏动画平滑缩放，落定不再跳（LP 2026-12-11 真机验证：
-    /// 只靠尺寸停稳后去抖重建，画面必然在落定时突然变大）。
+    /// 按钮进出全屏点下去那一刻，把目标尺寸（pt）交给容器钉住：
+    /// 容器立刻按目标尺寸只重建一次视频输出，翻态后 bounds 一步
+    /// 落到目标尺寸、位置一步对。竖屏转屏进入整个动画里都是大图，
+    /// 靠系统转屏动画平滑缩放，落定不再跳；不转屏进出不带布局
+    /// 动画、单次重建（多次重建退出先偏位再回正、还闪「正在
+    /// 跳转」，LP 2026-12-11 定案）。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
-    @ObservationIgnored var onBeginFullscreenTransition: (@MainActor (CGSize) -> Void)?
-    /// 不转屏的进出全屏（已经横屏宽栏 / 内联进入，横着拿落回宽栏 /
-    /// 内联退出）点按那一刻：容器进入跟随尺寸模式，bounds 一变就
-    /// 同步 drawable 并立即重建，画面逐帧按当前尺寸出图（回滚到
-    /// 多次重建，LP 2026-12-11 定案：推迟重建 / 冻结画面真机仍是
-    /// 先小屏抽搐再突变大、退出位置先错后对）。
-    /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
-    @ObservationIgnored var onBeginSizeFollowTransition: (@MainActor () -> Void)?
-    /// 转回竖屏退出那一刻取消残留的转场状态（进全屏钉住 / 跟随
-    /// 尺寸），drawable 跟回实际 bounds，之后交给容器去抖路径在
-    /// 尺寸停稳后重建一次。没在转场中时是空操作。
+    @ObservationIgnored var onBeginPinnedTransition: (@MainActor (CGSize) -> Void)?
+    /// 转回竖屏退出那一刻取消残留的进全屏钉住，drawable 跟回实际
+    /// bounds，之后交给容器去抖路径在尺寸停稳后重建一次。
+    /// 没在转场中时是空操作。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onCancelFullscreenTransition: (@MainActor () -> Void)?
     /// 已起播后，真实进度上次推进的时刻（单调时钟，系统校时 / 休眠都不影响）。
@@ -726,5 +721,11 @@ final class PlayerSurfaceModel {
 extension PlayerSurfaceModel: PlayerClockProvider {
     var currentPlaybackTime: Double { currentTime }
     var isPlayingNow: Bool { isPlaying }
-    var isStalledNow: Bool { isStalled }
+    /// 弹幕时钟看未防抖的原始 coreIdle，不看给加载圈用的
+    /// `isStalled`（3 拍防抖，约 0.75 秒）：防抖期间播放时间
+    /// 已停滞、弹幕时钟却还按墙钟外推往前滚，防抖一到又被
+    /// 绝对时间硬拽回去，真机就是加载时弹幕先往前滚动再回退
+    /// （LP 2026-12-11）。原始 idle 第一拍就冻结外推；转屏重建
+    /// 那一下的短暂 idle 也只是弹幕跟着画面一起停一拍，不回跳。
+    var isStalledNow: Bool { wantsPlaying && !corePaused && coreIdle }
 }
