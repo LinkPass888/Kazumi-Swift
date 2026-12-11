@@ -347,15 +347,21 @@ struct PlayerScreen: View {
         // 关闭后的恢复播放与控制层计时统一在 activeSheet 的 onChange 里处理，
         // 面板点外/关闭按钮与分享面板下滑都汇到 activeSheet 置 nil 这一条路。
         .overlay {
-            if let sheet = menu.activeSheet, sheet != .externalPlay {
-                PlayerCenteredPanel(
-                    screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
-                    onClose: {
-                        dismissKeyboard()
-                        menu.activeSheet = nil
+            // Group 包一层再挂 .animation：直接写在 if let 后面没有可依附的
+            // 视图表达式，编译器报 reference to member 'animation' cannot be
+            // resolved without a contextual type（CI cd36841）。面板的
+            // transition 靠这个 animation 驱动进出场。
+            Group {
+                if let sheet = menu.activeSheet, sheet != .externalPlay {
+                    PlayerCenteredPanel(
+                        screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                        onClose: {
+                            dismissKeyboard()
+                            menu.activeSheet = nil
+                        }
+                    ) {
+                        sheetContent(sheet)
                     }
-                ) {
-                    sheetContent(sheet)
                 }
             }
             .animation(.easeOut(duration: 0.2), value: menu.activeSheet)
