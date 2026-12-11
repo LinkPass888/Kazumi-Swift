@@ -85,10 +85,10 @@ struct CastSheet: View {
 
     private var spacing: CGFloat { 16 }
 
-    /// 卡片底色：居中面板用 groupedRow 实面；深色玻璃上换半透白，
-    /// 玻璃透得出来。
+    /// 卡片底色：居中面板用 groupedRow 实面；抽屉里内容跟外观
+    /// 走（和选集抽屉一样），深色半透白、浅色浅灰实面。
     private var cardFill: Color {
-        onGlass ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+        onGlass ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
     }
 
     var body: some View {
@@ -516,13 +516,18 @@ struct CastSheet: View {
     }
 
     private func limitationRow(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
+        // 限制说明直接压在玻璃上（抽屉）：两种外观都用白色系，
+        // 免得浅色外观下黑字压深玻璃。
+        let captionColor = onGlass
+            ? KazumiPalette.glassSecondaryText
+            : KazumiPalette.secondaryText(for: colorScheme)
+        return HStack(alignment: .top, spacing: 6) {
             Image(systemName: "info.circle")
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(captionColor)
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(captionColor)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

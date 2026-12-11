@@ -46,19 +46,25 @@ struct DanmakuSourceSheet: View {
         // 播放页 pop 掉（LP 2026-12-11）。标题行自绘：抽屉
         // 居左、居中面板居中，关闭统一 X。
         VStack(spacing: 0) {
+            // 二级页（选完番剧进分集列表）标题行左侧给返回箭头
+            // 回一级检索结果（LP 2026-12-11 真机反馈：二级页
+            // 无法返回；原来内容行里那颗小 chevron 热区太小又
+            // 不在标题行，找不到也点不中）。一级仍只有标题 + X。
             if onGlass {
                 PlayerDrawerHeader(
                     title: selectedAnime == nil
                         ? String(localized: "弹幕检索")
                         : String(localized: "选择分集"),
-                    onClose: onClose
+                    onClose: onClose,
+                    onBack: selectedAnime == nil ? nil : { backToSearchResults() }
                 )
             } else {
                 PlayerCenteredPanelHeader(
                     title: selectedAnime == nil
                         ? String(localized: "弹幕检索")
                         : String(localized: "选择分集"),
-                    onClose: onClose
+                    onClose: onClose,
+                    onBack: selectedAnime == nil ? nil : { backToSearchResults() }
                 )
             }
             Group {
@@ -94,15 +100,36 @@ struct DanmakuSourceSheet: View {
     private var searchContent: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
+                // 输入框不用 .roundedBorder：深色玻璃上它是纯黑
+                // 实底（LP 2026-12-11 真机反馈）。与屏蔽编辑器
+                // 同款：玻璃上半透白、非玻璃 groupedRow 实面。
                 TextField("番剧名称", text: $keyword)
                     .submitLabel(.search)
                     .onSubmit { Task { await search() } }
-                    .textFieldStyle(.roundedBorder)
-                Button("搜索") {
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background { searchFieldBackground }
+                // 搜索按钮主题色填充，字色与其它页面一致走
+                // onAccent（深色档深主题色、浅色档白色，
+                // LP 2026-12-11）；
+                // 不用 .borderedProminent，它的字色不跟 onAccent。
+                Button {
                     Task { await search() }
+                } label: {
+                    Text("搜索")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(
+                            canSearch ? KazumiPalette.onAccent(for: colorScheme) : Color.white
+                        )
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(canSearch ? KazumiPalette.accent(for: colorScheme) : Color.gray)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(!canSearch)
             }
             .padding()
 
@@ -134,26 +161,56 @@ struct DanmakuSourceSheet: View {
                 .buttonStyle(.plain)
                 // 玻璃上列表行不要系统实底（深色下整片黑，LP
                 // 2026-12-11 真机反馈）；非玻璃给回系统底不变。
-                .listRowBackground(onGlass ? Color.clear : Color(UIColor.systemBackground))
+                .listRowBackground(rowBackground)
             }
             .listStyle(.plain)
             .scrollContentBackground(onGlass ? .hidden : .automatic)
         }
     }
 
+    private var canSearch: Bool {
+        !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 检索输入框底：与屏蔽编辑器输入框同一套，不要
+    /// .roundedBorder 的纯黑实底。抽屉内容跟外观走：深色
+    /// 外观半透白，浅色外观 groupedRow 白面黑字。
+    @ViewBuilder
+    private var searchFieldBackground: some View {
+        if onGlass && colorScheme == .dark {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        } else {
+            KazumiPalette.cardShape(cornerRadius: 12, scheme: colorScheme, bordered: false)
+        }
+    }
+
+    /// 列表行底：深色抽屉里透明透玻璃；浅色抽屉里给选集
+    /// 格子同款浅灰实面，黑字才压得住；非玻璃照旧系统底。
+    private var rowBackground: Color {
+        guard onGlass else { return Color(UIColor.systemBackground) }
+        return colorScheme == .dark
+            ? Color.clear
+            : KazumiPalette.contentCardSurface(for: colorScheme)
+    }
+
+    /// 二级页回一级：清掉选中番剧与分集，检索结果列表还在，
+    /// 不用重新搜。
+    private func backToSearchResults() {
+        selectedAnime = nil
+        episodes = []
+        errorMessage = nil
+    }
+
     private func episodeContent(_ anime: DanmakuSearchAnime) -> some View {
         VStack(spacing: 0) {
+            // 返回在标题行左侧（见 body 的 onBack），这里只留
+            // 番剧名，不再重复一颗小 chevron。
             HStack(spacing: 10) {
-                Button {
-                    selectedAnime = nil
-                    episodes = []
-                    errorMessage = nil
-                } label: {
-                    Image(systemName: "chevron.left")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回")
+                // 番剧名直接压在玻璃上（抽屉）：两种外观都用
+                // 白色，免得浅色外观下黑字压深玻璃。
                 Text(anime.animeTitle)
+                    .foregroundStyle(onGlass ? KazumiPalette.glassPrimaryText : Color.primary)
                     .lineLimit(1)
                 Spacer()
             }
@@ -171,27 +228,27 @@ struct DanmakuSourceSheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             Text(episode.episodeTitle)
-                                .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                                .foregroundStyle(isCurrent ? KazumiPalette.accent(for: colorScheme) : .primary)
                                 .fontWeight(isCurrent ? .semibold : .regular)
                             if isCurrent {
                                 Text("当前集")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(Color.accentColor.opacity(0.14))
+                                            .fill(KazumiPalette.accent(for: colorScheme).opacity(0.14))
                                     )
                             }
                             Spacer()
                             Image(systemName: "captions.bubble")
-                                .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+                                .foregroundStyle(isCurrent ? KazumiPalette.accent(for: colorScheme) : .secondary)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(onGlass ? Color.clear : Color(UIColor.systemBackground))
+                    .listRowBackground(rowBackground)
                     .id(episode.episodeID)
                 }
                 .listStyle(.plain)

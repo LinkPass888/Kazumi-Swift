@@ -17,8 +17,15 @@ struct SyncPlaySheet: View {
     var onGlass = false
 
     private var rowBackground: Color {
-        // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）。
-        onGlass ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+        // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）；
+        // 抽屉里内容跟外观走，深色半透白、浅色浅灰实面。
+        onGlass ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
+    }
+
+    /// 分组标题/页脚直接压在玻璃上（抽屉）：两种外观都用白色
+    /// 系次级色；居中面板照旧系统次级色。
+    private var sectionCaptionColor: Color {
+        onGlass ? KazumiPalette.glassSecondaryText : Color.secondary
     }
 
     @State private var syncplay = SyncplayManager.shared
@@ -87,8 +94,10 @@ struct SyncPlaySheet: View {
                 }
             } header: {
                 Text("服务器")
+                    .foregroundStyle(sectionCaptionColor)
             } footer: {
                 Text("支持标准 Syncplay 协议服务端。可使用官方免注册公共服务器或自建节点。")
+                    .foregroundStyle(sectionCaptionColor)
             }
             .listRowBackground(rowBackground)
 
@@ -104,8 +113,10 @@ struct SyncPlaySheet: View {
                 SecureField("房间口令（可选）", text: $settings.syncPlayPassword)
             } header: {
                 Text("房间信息")
+                    .foregroundStyle(sectionCaptionColor)
             } footer: {
                 Text("与好友输入完全相同的房间名与口令即可加入同一房间，播放与拖拽自动同步。")
+                    .foregroundStyle(sectionCaptionColor)
             }
             .listRowBackground(rowBackground)
 
@@ -177,6 +188,7 @@ struct SyncPlaySheet: View {
                 .padding(.vertical, 4)
             } header: {
                 Text("当前连接状态")
+                    .foregroundStyle(sectionCaptionColor)
             }
             .listRowBackground(rowBackground)
 
@@ -216,6 +228,7 @@ struct SyncPlaySheet: View {
                 }
             } header: {
                 Text("房间成员（\(max(1, syncplay.members.count)) 人）")
+                    .foregroundStyle(sectionCaptionColor)
             }
             .listRowBackground(rowBackground)
 

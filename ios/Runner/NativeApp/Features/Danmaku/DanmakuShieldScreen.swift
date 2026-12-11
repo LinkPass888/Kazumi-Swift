@@ -61,8 +61,8 @@ struct DanmakuShieldScreen: View {
 /// 设置页整页与播放页弹窗（全屏抽屉精简版、非全屏居中完整版）
 /// 共用这一份，不要再各写一遍。
 struct DanmakuShieldEditor: View {
-    /// 全屏抽屉的深色玻璃上：输入框与胶囊改半透白，不要实底
-    /// 盖住玻璃（LP 2026-12-11）。设置页与居中面板为 false。
+    /// 全屏抽屉里（玻璃底钉深色、内容跟外观走）：深色外观
+    /// 输入框与胶囊改半透白。设置页与居中面板为 false。
     var onGlass = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -122,7 +122,13 @@ struct DanmakuShieldEditor: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(.white)
+                        // 主题色填充上的字色与其它页面一致走
+                        // onAccent：深色档是深主题色（不是纯黑）、
+                        // 浅色档白色（LP 2026-12-11）；置灰时仍
+                        // 白字压灰底。
+                        .foregroundStyle(
+                            canAdd ? KazumiPalette.onAccent(for: colorScheme) : Color.white
+                        )
                         .frame(width: 44, height: 44)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -355,29 +361,35 @@ struct DanmakuShieldEditor: View {
         }
     }
 
+    /// 抽屉里内容跟外观走（和选集抽屉一样）：下面几处半透白
+    /// 只在深色外观成立，浅色外观胶囊/输入框都在浅色行面上，
+    /// 照非玻璃口径走，黑字才压得住。
+    private var onDarkGlass: Bool { onGlass && colorScheme == .dark }
+
     /// 类型小字颜色：弱一档的次级色；深色玻璃上用半透白，
     /// 免得亮画面透上来糊掉。
     private var typeLabelColor: Color {
-        onGlass ? Color.white.opacity(0.55) : Color.secondary
+        onDarkGlass ? Color.white.opacity(0.55) : Color.secondary
     }
 
-    /// 编辑模式胶囊底：红 tint，浅色/深色玻璃都认得出在
-    /// 删除状态，又不盖住规则文字。
+    /// 编辑模式胶囊底：红 tint，浅色/深色都认得出在删除
+    /// 状态，又不盖住规则文字；深色玻璃上略提一档。
     private var editingCapsuleFill: Color {
-        Color.red.opacity(onGlass ? 0.28 : 0.14)
+        Color.red.opacity(onDarkGlass ? 0.28 : 0.14)
     }
 
     /// 胶囊底：照详情页标签 primary 6% 透明；深色玻璃上
     /// 略提一档到半透白 10%，免得亮画面透上来糊成一片。
     private var capsuleFill: Color {
-        onGlass ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
+        onDarkGlass ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
     }
 
     /// 输入框底：灰底页面只留 groupedRow 实面、不描边
-    /// （Colo 3532）；深色玻璃上换半透白，玻璃透得出来。
+    /// （Colo 3532）；深色玻璃上换半透白，玻璃透得出来；
+    /// 浅色抽屉里行面是浅灰，输入框照旧 groupedRow 白面。
     @ViewBuilder
     private var inputBackground: some View {
-        if onGlass {
+        if onDarkGlass {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(0.08))
         } else {

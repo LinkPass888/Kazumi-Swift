@@ -65,6 +65,10 @@ struct PlayerScreen: View {
     /// 分得清是系统没给（被拒＋原因），还是我们没请求（一直「未请求」）。
     @State private var lastOrientationResult = String(localized: "未请求")
     @FocusState private var danmakuFieldFocused: Bool
+    /// 底栏弹幕输入聚焦时的键盘高与闩锁：见 PlayerKeyboardLiftTracker。
+    /// 舞台靠它忽略键盘区、底栏靠它算抬多高，播放器尺寸不动。
+    @State private var danmakuKeyboardHeight: CGFloat = 0
+    @State private var danmakuKeyboardShown = false
 
     /// 播放器画面区在窗口坐标系（`.global`）下的矩形，供非全屏原生侧滑返回避让。
     @State private var playerAreaWindowFrame: CGRect = .zero
@@ -361,14 +365,28 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        // 面板开着时键盘不许动播放舞台：键盘安全区会传导进
-        // scaffold，containerSize 记录与舞台布局一起被压矮，
-        // 全屏弹键盘画面缩到中间、控制按钮全挤过去（LP
-        // 2026-12-11 真机反馈）。面板与舞台同页 overlay，这句
-        // 把键盘 inset 从整页拿掉，面板自己量键盘高度避让
-        // （见 PlayerPanelKeyboardHeight），抽屉内部照常抬高；
-        // 没开面板时不忽略，底栏弹幕输入框的键盘避让保持原样。
-        .ignoresSafeArea(.keyboard, edges: menu.activeSheet != nil ? .bottom : [])
+        // 面板开着、或底栏弹幕输入聚焦时，键盘不许动播放舞台：
+        // 键盘安全区会传导进 scaffold，containerSize 记录与舞台
+        // 布局一起被压矮，全屏弹键盘画面缩到中间、控制按钮全
+        // 挤过去（LP 2026-12-11 真机反馈，先是五弹窗、后是发
+        // 送弹幕输入框，同一条路径）。这句把键盘 inset 从整页
+        // 拿掉，面板与底栏各自量键盘高度避让（见
+        // PlayerPanelKeyboardHeight / PlayerKeyboardLiftTracker）；
+        // danmakuKeyboardShown 闩锁盖住发送/取消后键盘收起的
+        // 动画段，焦点丢了也不先压矮再弹回。两者都不在时不
+        // 忽略，下方分组与跳秒对话框的键盘避让保持原样。
+        .ignoresSafeArea(
+            .keyboard,
+            edges: menu.activeSheet != nil || danmakuFieldFocused || danmakuKeyboardShown
+                ? .bottom : []
+        )
+        .modifier(
+            PlayerKeyboardLiftTracker(
+                isActive: danmakuFieldFocused,
+                height: $danmakuKeyboardHeight,
+                shown: $danmakuKeyboardShown
+            )
+        )
     }
 
     var body: some View {
@@ -1214,6 +1232,24 @@ struct PlayerScreen: View {
         max(16, max(containerInsets.bottom, sameOrientationSafeSnapshot.bottom))
     }
 
+    /// 弹幕输入弹键盘时底栏要抬多高：舞台忽略键盘区后底栏还
+    /// 在原地，只把底栏（连同底部渐变遮罩）抬到键盘上方 8pt，
+    /// 播放器与顶栏不动、按钮不挤不变形。按底栏底边与键盘顶
+    /// 边的实际重叠算：全屏底栏贴窗口下缘，整段键盘高都要
+    /// 抬；非全屏画面在页面上方、底栏本来就在键盘上方时重叠
+    /// 为负，抬升为 0，输入框原地可见。竖屏手机底栏没有弹幕
+    /// 输入框，不进这条路径。
+    private var danmakuBarKeyboardLift: CGFloat {
+        guard danmakuFieldFocused, danmakuKeyboardHeight > 0 else { return 0 }
+        let windowHeight = windowSize.height > 0
+            ? windowSize.height
+            : UIScreen.main.bounds.height
+        let keyboardTop = windowHeight - danmakuKeyboardHeight
+        let barBottom = playerAreaWindowFrame.maxY
+            - (isFullscreen ? fullscreenBottomPadding : 0)
+        return max(0, barBottom - keyboardTop + 8)
+    }
+
     /// 当前控制栏可见时顶栏占用的总高度（供弹幕顶距避让计算）。
     private var activeTopBarOccupiedHeight: CGFloat {
         controlsShown ? (effectiveTopBarPadding + 44) : 0
@@ -1295,6 +1331,7 @@ struct PlayerScreen: View {
                     fullscreenBottomPadding: fullscreenBottomPadding,
                     colorScheme: colorScheme,
                     danmakuFieldFocused: $danmakuFieldFocused,
+                    keyboardLift: danmakuBarKeyboardLift,
                     onReturn: {
                         logLifecycleSnapshot("returnButton.tapped")
                         if isPlaybackFailed {
@@ -1335,10 +1372,14 @@ struct PlayerScreen: View {
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
                     }
                     .background(alignment: .bottom) {
+                        // 弹幕输入弹键盘时遮罩跟底栏一起抬，渐变
+                        // 还压在底栏背后，不留在键盘后面。
                         PlayerBottomControlMask(fadeHeight: maskFades.bottom)
                             .frame(width: maskWidth)
+                            .offset(y: -danmakuBarKeyboardLift)
                             .opacity(controlsShown ? 1 : 0)
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
+                            .animation(.easeOut(duration: 0.25), value: danmakuBarKeyboardLift)
                     }
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
             }

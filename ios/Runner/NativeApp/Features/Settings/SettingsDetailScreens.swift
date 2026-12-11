@@ -410,10 +410,15 @@ struct DanmakuSettingsScreen: View {
     /// 关键词屏蔽直接嵌在第一页就地展开，不另起子页
     /// （LP 2026-12-11）。
     var inPlayerPanel = false
-    /// 行底色：全屏抽屉在深色玻璃上用半透白，不要实底盖住玻璃；
-    /// 完整版照旧 groupedRow。
+    /// 行底色：全屏抽屉内容跟外观走（和选集抽屉一样），表面色
+    /// 深色半透白、浅色浅灰实面；完整版照旧 groupedRow。
     private var rowBackground: Color {
-        isSlim ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+        isSlim ? KazumiPalette.glassSurface(for: colorScheme) : KazumiPalette.groupedRow(for: colorScheme)
+    }
+    /// 分组标题/页脚直接压在玻璃上（抽屉精简版）：两种外观都
+    /// 用白色系次级色；完整版/居中面板照旧系统次级色。
+    private var sectionCaptionColor: Color {
+        isSlim ? KazumiPalette.glassSecondaryText : Color.secondary
     }
     @Environment(SettingsStore.self) private var settings
     @Environment(AppRouter.self) private var router
@@ -475,11 +480,13 @@ struct DanmakuSettingsScreen: View {
             } header: {
                 if inPlayerPanel {
                     Text("关键词屏蔽")
+                        .foregroundStyle(sectionCaptionColor)
                 }
             } footer: {
                 Text("按关键词过滤掉不想看的弹幕，规则可同步到 WebDAV。")
+                    .foregroundStyle(sectionCaptionColor)
             }
-            Section("弹幕显示") {
+            Section {
                 Group {
                     Toggle("显示弹幕", isOn: enabledBinding)
                     sliderRow(
@@ -511,8 +518,11 @@ struct DanmakuSettingsScreen: View {
                     Toggle("弹幕去重", isOn: dedupBinding)
                 }
                 .listRowBackground(rowBackground)
+            } header: {
+                Text("弹幕显示")
+                    .foregroundStyle(sectionCaptionColor)
             }
-            Section("弹幕样式") {
+            Section {
                 Group {
                     Toggle("弹幕描边", isOn: borderBinding)
                     sliderRow(
@@ -546,6 +556,9 @@ struct DanmakuSettingsScreen: View {
                     )
                 }
                 .listRowBackground(rowBackground)
+            } header: {
+                Text("弹幕样式")
+                    .foregroundStyle(sectionCaptionColor)
             }
             if !isSlim {
             Section {

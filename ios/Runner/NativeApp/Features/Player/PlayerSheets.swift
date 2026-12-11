@@ -83,10 +83,12 @@ struct PlayerVideoInfoSheet: View {
                     // 其余信息行顺序不变。
                     mediaURLRow(mediaURL)
                     Divider()
+                        .background(onGlass ? Color.white.opacity(0.2) : Color.clear)
                         .padding(.leading, 16)
                     ForEach(rows.indices, id: \.self) { index in
                         if index > 0 {
                             Divider()
+                                .background(onGlass ? Color.white.opacity(0.2) : Color.clear)
                                 .padding(.leading, 16)
                         }
                         infoRow(rows[index])
@@ -109,15 +111,25 @@ struct PlayerVideoInfoSheet: View {
         }
     }
 
+    /// 信息行直接压在玻璃上（抽屉）：两种外观都用白色系，
+    /// 免得浅色外观下黑字压深玻璃；居中面板照旧语义色。
+    private var captionColor: Color {
+        onGlass ? KazumiPalette.glassSecondaryText : KazumiPalette.secondaryText(for: colorScheme)
+    }
+    private var valueColor: Color {
+        onGlass ? KazumiPalette.glassPrimaryText : Color.primary
+    }
+
     /// 播放信息里的一条：左标题、右值。
     private func infoRow(_ row: (title: String, value: String)) -> some View {
         HStack(spacing: 16) {
             Text(row.title)
                 .font(.footnote)
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(captionColor)
             Spacer(minLength: 12)
             Text(row.value)
                 .font(.system(size: 15).monospacedDigit())
+                .foregroundStyle(valueColor)
                 .multilineTextAlignment(.trailing)
         }
         .frame(minHeight: 44)
@@ -143,7 +155,7 @@ struct PlayerVideoInfoSheet: View {
             HStack(spacing: 16) {
                 Text("媒体地址")
                     .font(.footnote)
-                    .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                    .foregroundStyle(captionColor)
                 Spacer(minLength: 12)
                 Text(menu.mediaURLCopied ? "已复制" : (urlString ?? "—"))
                     .font(.system(size: 15).monospacedDigit())
@@ -153,7 +165,7 @@ struct PlayerVideoInfoSheet: View {
                     .foregroundStyle(
                         menu.mediaURLCopied
                             ? KazumiPalette.accent(for: colorScheme)
-                            : Color.primary
+                            : valueColor
                     )
             }
             .frame(minHeight: 44)

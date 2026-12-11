@@ -48,6 +48,9 @@ struct PlayerControlLayer: View {
     /// 子视图自己取只会拿到 .dark，弹幕设置图标缓存深浅键会变）。
     var colorScheme: ColorScheme
     var danmakuFieldFocused: FocusState<Bool>.Binding
+    /// 弹幕输入弹键盘时底栏抬升量（PlayerScreen 按键盘高与
+    /// 底栏位置算），只抬底栏，顶栏与画面不动。
+    var keyboardLift: CGFloat
     var onReturn: () -> Void
     var onOpenSheet: (PlayerSheet) -> Void
     var onHandleDanmakuButton: () -> Void
@@ -145,6 +148,7 @@ struct PlayerControlLayer: View {
                         leadingPadding: leadingPadding,
                         trailingPadding: trailingPadding,
                         fullscreenBottomPadding: fullscreenBottomPadding,
+                        keyboardLift: keyboardLift,
                         colorScheme: colorScheme,
                         onNoteInteraction: onNoteInteraction,
                         onFlashPlayPauseHUD: onFlashPlayPauseHUD,

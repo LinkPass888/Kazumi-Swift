@@ -65,9 +65,9 @@ struct PlayerEpisodesPane: View {
                                     title: pageTitle,
                                     symbol: "",
                                     accessibilityLabel: pageAccessibilityLabel,
-                                    tint: .accentColor,
+                                    tint: KazumiPalette.accent(for: colorScheme),
                                     showsChevron: true,
-                                    menuTint: .accentColor,
+                                    menuTint: KazumiPalette.accent(for: colorScheme),
                                     capsule: true
                                 )
                             } else {
@@ -185,7 +185,7 @@ struct PlayerEpisodesPane: View {
         }
     }
 
-    /// 网格里一格：当前集用主题色底与白字，其余白底。
+    /// 网格里一格：当前集主题色底 + onAccent 字（与详情页标签条同组合：深色档深主题色字、浅色档白字），其余系统底。
     private func episodeGridCell(index: Int) -> some View {
         let number = index + 1
         let isCurrent = number == controller.currentEpisode
@@ -203,7 +203,7 @@ struct PlayerEpisodesPane: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(solid ? Color.accentColor : Color(.secondarySystemBackground))
+                    .fill(solid ? KazumiPalette.accent(for: colorScheme) : Color(.secondarySystemBackground))
             )
             .overlay(alignment: .topTrailing) {
                 // 已下载一颗下箭头、下载中一颗虚线下箭头、排队中一颗钟（Colo 5090 / LP 5187）。
@@ -263,22 +263,22 @@ struct PlayerEpisodesPane: View {
             .contentShape(Rectangle())
     }
 
-    /// 格子里的数字颜色：实心时白字，其余跟着系统。
+    /// 格子里的数字颜色：实心时 onAccent（深主题色/白，随明暗），其余跟着系统。
     /// LP 5187：已下载不再变浅，数字跟普通集一个色。
     private func cellForeground(
         solid: Bool,
         isCurrent: Bool,
         lite: DownloadLiteStatus
     ) -> Color {
-        if solid { return .white }
-        if isCurrent { return Color.accentColor }
+        if solid { return KazumiPalette.onAccent(for: colorScheme) }
+        if isCurrent { return KazumiPalette.accent(for: colorScheme) }
         return .primary
     }
 
     /// 描边：实心时不描；选择态里正在播描主题色，其余跟系统分隔线。
     private func cellStroke(solid: Bool, isCurrent: Bool) -> Color {
         if solid { return .clear }
-        if isCurrent && episodes.isChoosingDownloads { return Color.accentColor }
+        if isCurrent && episodes.isChoosingDownloads { return KazumiPalette.accent(for: colorScheme) }
         return Color(.separator)
     }
 
@@ -294,7 +294,7 @@ struct PlayerEpisodesPane: View {
         } label: {
             Image(systemName: "arrow.down.circle")
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
                 .frame(width: 44, height: 32)
                 .background(
                     Capsule(style: .continuous)
@@ -339,7 +339,7 @@ struct PlayerEpisodesPane: View {
             }
             .buttonStyle(PlayerPressStyle())
             .font(.system(size: 14))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(KazumiPalette.accent(for: colorScheme))
             .frame(minWidth: 56, minHeight: 44)
             .disabled(selectable == 0)
 
@@ -348,12 +348,12 @@ struct PlayerEpisodesPane: View {
             } label: {
                 Text(episodes.downloadSelection.isEmpty ? "下载" : String(localized: "下载 \(String(describing: episodes.downloadSelection.count)) 集"))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                     .padding(.horizontal, 12)
                     .frame(height: 32)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.accentColor)
+                            .fill(KazumiPalette.accent(for: colorScheme))
                     )
                     .frame(height: 44)
                     .contentShape(Rectangle())
