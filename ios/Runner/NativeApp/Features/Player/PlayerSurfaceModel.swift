@@ -160,12 +160,18 @@ final class PlayerSurfaceModel {
     /// 模型不能因此消耗恢复额度或清掉就绪状态。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onRecoverFromStall: (@MainActor (Double) -> Bool)?
-    /// 点全屏 / 退出全屏那一刻，把宿主视图的最终目标尺寸（pt）交给容器钉住：
+    /// 点全屏那一刻，把宿主视图的最终目标尺寸（pt）交给容器钉住：
     /// 容器立刻按目标尺寸重建一次视频输出，整个转屏动画里都是大图，
     /// 靠系统转屏动画平滑缩放，落定不再跳（LP 2026-12-11 真机验证：
     /// 只靠尺寸停稳后去抖重建，画面必然在落定时突然变大）。
+    /// 退出全屏不钉（钉小图会三段定位错误，见 exitFullscreen），
+    /// 只取消可能残留的进全屏钉住，走下面这个回调。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onBeginFullscreenTransition: (@MainActor (CGSize) -> Void)?
+    /// 退出全屏那一刻取消残留的进全屏钉住，drawable 跟回实际 bounds，
+    /// 之后交给容器去抖路径在尺寸停稳后重建一次。没钉住时是空操作。
+    /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
+    @ObservationIgnored var onCancelFullscreenTransition: (@MainActor () -> Void)?
     /// 已起播后，真实进度上次推进的时刻（单调时钟，系统校时 / 休眠都不影响）。
     @ObservationIgnored private var lastRealProgressAt: TimeInterval = 0
     @ObservationIgnored private var lastRealProgressTime = 0.0

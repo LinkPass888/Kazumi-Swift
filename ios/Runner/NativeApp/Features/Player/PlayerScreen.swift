@@ -43,9 +43,8 @@ struct PlayerScreen: View {
     /// 交给播放内核的代理（LP 5331：设置里手填的那个）。nil = 不走。
     /// 不现取：得在「开关或地址端口改了 / 回前台」时才重读一次。
     @State private var proxyURL: String?
-    /// 画面量出来的宽度与尺寸：底栏宽窄断点与左栏画面比例均按左栏局部几何判断。
+    /// 画面量出来的宽度：底栏宽窄断点与左栏画面比例均按左栏局部几何判断。
     @State private var surfaceWidth: CGFloat = 0
-    @State private var surfaceSize: CGSize = .zero
     /// 播放区所在容器的尺寸（全屏时要按它铺满，见 `boxAspectRatio`）。
     @State private var containerSize: CGSize = .zero
     /// 播放页四周的安全区内缩（全屏时画面要绕过刘海，按它算窗口尺寸）。
@@ -84,10 +83,6 @@ struct PlayerScreen: View {
     @State private var isFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
-    /// 进全屏前竖屏画面框的尺寸快照：退出全屏钉住 drawable 时按它算目标，
-    /// 保证和回竖屏后宿主的实际尺寸严丝合缝。只在竖屏进全屏时记；
-    /// 横屏宽栏进的、或没记上，退出时按布局公式算。
-    @State private var preFullscreenSurfaceSize: CGSize?
     /// 画面手势那一组状态：见 `PlayerGestureModel`。
     @State private var gesture = PlayerGestureModel()
     /// 片头片尾弹窗：AniSkip 的时间轴 + 倒数 / 撤销 / 切集三态。
@@ -140,11 +135,48 @@ struct PlayerScreen: View {
             playerArea(controller)
                 .layoutValue(key: PlayerStageRoleKey.self, value: .player)
             if !isFullscreen, isWideSplitLayout {
-                widePlayerInfoCard(controller)
+                PlayerWideInfoCard(
+                    title: nowPlayingMeta(controller).title,
+                    bangumiID: bangumiID,
+                    bangumiInfo: bangumiInfo,
+                    currentEpisode: controller.currentEpisode,
+                    totalEpisodes: controller.episodes.count
+                )
                     .layoutValue(key: PlayerStageRoleKey.self, value: .wideInfo)
             }
             if !isFullscreen {
-                episodeArea(controller)
+                PlayerEpisodeArea(
+                    controller: controller,
+                    episodes: episodes,
+                    commentsModel: commentsModel,
+                    title: nowPlayingMeta(controller).title,
+                    isWideSplitLayout: isWideSplitLayout,
+                    isFullscreen: isFullscreen,
+                    containerTopInset: containerInsets.top,
+                    currentCollectType: currentCollectType,
+                    collectSymbolName: collectSymbolName,
+                    onCommentsTabSelected: {
+                        commentsModel.ensureDefaultEpisode(currentEpisode: controller.currentEpisode, episodeCount: controller.episodes.count)
+                        commentsModel.loadIfNeeded(bangumiID: bangumiID, currentEpisode: controller.currentEpisode, episodeCount: controller.episodes.count)
+                    },
+                    onApplyCommentsSort: { commentsModel.applySort() },
+                    onSelectCommentEpisode: { episode in commentsModel.switchEpisode(episode, bangumiID: bangumiID, currentEpisode: controller.currentEpisode, episodeCount: controller.episodes.count) },
+                    onReloadComments: { Task { await commentsModel.reload(bangumiID: bangumiID, currentEpisode: controller.currentEpisode, episodeCount: controller.episodes.count) } },
+                    onSwitchEpisode: { episode in switchEpisode(to: episode, controller: controller) },
+                    onPersistProgress: { persistProgress(controller) },
+                    onPrepareForNewEpisode: { surface.prepareForNewEpisode() },
+                    onDownloadsQueued: { count in
+                        surface.hudToastMessage = String(localized: "已加入下载队列（\(count) 集）")
+                    },
+                    onReturnToSources: {
+                        SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                        dismiss()
+                    },
+                    onApplyCollectType: applyCollectType,
+                    onPresentSourceSwitcher: { fallbackTitle in
+                        presentSourceSwitcherSheet(controller, fallbackTitle: fallbackTitle)
+                    }
+                )
                     .layoutValue(key: PlayerStageRoleKey.self, value: .episodes)
             }
         }
@@ -188,7 +220,24 @@ struct PlayerScreen: View {
 
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        episodesPanel(controller)
+                        PlayerEpisodesDrawer(
+                            controller: controller,
+                            episodes: episodes,
+                            surfaceWidth: surfaceWidth,
+                            isFullscreen: isFullscreen,
+                            fullscreenBottomPadding: fullscreenBottomPadding,
+                            controlTrailingPadding: controlTrailingPadding,
+                            onSwitchEpisode: { episode in switchEpisode(to: episode, controller: controller) },
+                            onPersistProgress: { persistProgress(controller) },
+                            onPrepareForNewEpisode: { surface.prepareForNewEpisode() },
+                            onDownloadsQueued: { count in
+                                surface.hudToastMessage = String(localized: "已加入下载队列（\(count) 集）")
+                            },
+                            onReturnToSources: {
+                                SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                                dismiss()
+                            }
+                        )
                     }
                     .ignoresSafeArea(.container, edges: .all)
                     .transition(.move(edge: .trailing))
@@ -232,9 +281,9 @@ struct PlayerScreen: View {
                             // 不在这里立即重建视频输出：转屏途中尺寸会连续报
                             // 多次，每次都重建 VO 会掉帧，内核还会短暂报
                             // seeking / core-idle，界面就闪「正在跳转…」。
-                            // 按钮进出全屏在点下去那一刻就已按最终尺寸钉住
-                            // drawable 并重建（见 toggleFullscreen）；物理
-                            // 转屏这类非按钮尺寸变化交给容器 32ms 去抖，
+                            // 按钮进全屏在点下去那一刻就已按最终尺寸钉住
+                            // drawable 并重建（见 toggleFullscreen）；退出
+                            // 全屏和物理转屏这类尺寸变化交给容器 32ms 去抖，
                             // 尺寸停稳后只重建一次。
                         } else if !usesInlineFullscreen, isFullscreen, sawLandscape {
                             sawLandscape = false
@@ -281,8 +330,8 @@ struct PlayerScreen: View {
         // （LP 2026-10-28；Colo 4282 / @developer3）。选集、评论那几颗菜单
         // 在行上显式写了自己那份主题色，不受这句影响。
         .tint(.primary)
-        .overlay(alignment: .top) { toastView }
-        .overlay { skipSecondsDialog }
+        .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
+        .overlay { PlayerSkipSecondsDialog(controls: controls) }
         .sheet(item: Binding(get: { menu.activeSheet }, set: { menu.activeSheet = $0 }), onDismiss: {
             scheduleControlsHide()
             if menu.resumesAfterDanmakuSearch {
@@ -359,7 +408,7 @@ struct PlayerScreen: View {
         .onChange(of: controller?.currentEpisode) { _, _ in
             gesture.playPauseHUD = nil
             if let controller {
-                environment.downloads.clearFailures(recordKey: downloadRecordKey(controller))
+                environment.downloads.clearFailures(recordKey: PlayerEpisodesPane.downloadRecordKey(controller))
             }
         }
         .onChange(of: controller?.danmakuMessage) { _, message in
@@ -390,8 +439,9 @@ struct PlayerScreen: View {
             }
         }
         // 退出全屏时把选集窗口收掉：它只属于横屏，留着会压在竖屏的选集区上。
-        // 进出全屏不立即重建视频输出，理由同上 onChange(of: proxy.size)：
-        // 容器去抖后只重建一次，这里立即调用只会绕过去抖、转屏途中多建几次。
+        // 这里不立即重建视频输出，理由同上 onChange(of: proxy.size)：
+        // 进全屏的钉住重建在 toggleFullscreen 里，退出走容器去抖只重建
+        // 一次，这里立即调用只会绕过去抖、转屏途中多建几次。
         .onChange(of: isFullscreen) { _, fullscreen in
             if !fullscreen, episodes.showsEpisodesPanel {
                 closeEpisodesPanel()
@@ -708,9 +758,9 @@ struct PlayerScreen: View {
             }
             .presentationDetents([.medium, .large])
         case .airPlay:
-            airPlaySheet
+            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString)
         case .externalPlay:
-            externalPlaySheet
+            PlayerExternalPlaySheet(mediaURL: controllerURLString)
         case .syncPlay:
             SyncPlaySheet(
                 settings: settings,
@@ -721,7 +771,13 @@ struct PlayerScreen: View {
                 surface: surface
             )
         case .videoInfo:
-            videoInfoSheet
+            PlayerVideoInfoSheet(
+                surface: surface,
+                menu: menu,
+                mediaURL: controllerURLString,
+                superResolutionTitle: settings.playbackSuperResolutionMode.title,
+                lastOrientationResult: lastOrientationResult
+            )
         }
     }
 
@@ -1117,14 +1173,14 @@ struct PlayerScreen: View {
             }
 
             // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
-            if showsLoadingHUD,
+            if surface.showsLoadingHUD,
                gesture.playPauseHUD == nil,
                surface.errorMessage == nil,
                controller.playbackURL != nil {
-                loadingAtCenterLine {
+                PlayerLoadingCenterLine {
                     PlayerLoadingHUD(
                         bytesPerSecond: surface.downloadSpeed,
-                        info: playbackLoadingInfo,
+                        info: surface.playbackLoadingInfo,
                         reservesSpeedLine: false
                     )
                 }
@@ -1132,7 +1188,10 @@ struct PlayerScreen: View {
             }
 
             if let error = surface.errorMessage {
-                errorOverlay(error, controller: controller)
+                PlayerErrorOverlay(message: error, controller: controller, surface: surface) {
+                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                    dismiss()
+                }
             }
 
             GeometryReader { proxy in
@@ -1148,14 +1207,14 @@ struct PlayerScreen: View {
                 controlLayer(controller, width: proxy.size.width)
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .background(alignment: .top) {
-                        topMask(fadeHeight: maskFades.top)
+                        PlayerTopControlMask(fadeHeight: maskFades.top)
                             .frame(width: maskWidth)
                             .offset(y: -Self.maskTopOvershoot)
                             .opacity(controlsShown ? 1 : 0)
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
                     }
                     .background(alignment: .bottom) {
-                        bottomMask(fadeHeight: maskFades.bottom)
+                        PlayerBottomControlMask(fadeHeight: maskFades.bottom)
                             .frame(width: maskWidth)
                             .opacity(controlsShown ? 1 : 0)
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
@@ -1166,12 +1225,12 @@ struct PlayerScreen: View {
 
             // 仅播放/暂停 HUD 置于画面正中央；其余手势/跳转/超分/倍速/状态提示保持在画面上 1/4 高度。
             if let gestureHUD = gesture.gestureHUD {
-                hudAtQuarter { gestureOverlay(gestureHUD) }
+                PlayerHUDQuarterContainer { PlayerGestureHUDView(hud: gestureHUD) }
             } else if let seekHUD = gesture.seekHUD {
-                hudAtQuarter { seekOverlay(seekHUD, target: gesture.seekDragTarget) }
+                PlayerHUDQuarterContainer { PlayerSeekHUDView(seconds: seekHUD, targetText: gesture.seekDragTarget.map { timeText($0) }) }
             }
             if let superResolutionHUD = feedback.superResolutionHUD {
-                hudAtQuarter {
+                PlayerHUDQuarterContainer {
                     Text(superResolutionHUD)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
@@ -1183,7 +1242,7 @@ struct PlayerScreen: View {
                 .transition(.opacity)
             }
             if let playPauseHUD = gesture.playPauseHUD, gesture.gestureHUD == nil, gesture.seekHUD == nil {
-                hudAtCenter { playPauseBubble(playPauseHUD) }
+                PlayerHUDCenterContainer { PlayerPlayPauseBubble(symbol: playPauseHUD) }
                     .transition(.opacity)
             }
 
@@ -1197,14 +1256,14 @@ struct PlayerScreen: View {
             }
 
             if playback.isTemporarySpeed {
-                hudAtQuarter { temporarySpeedCapsule }
+                PlayerHUDQuarterContainer { PlayerTemporarySpeedCapsule(rate: surface.desiredRate) }
                     .transition(.opacity)
             }
             if let message = surface.hudToastMessage {
-                hudAtQuarter {
-                    hudToastBubble(message)
+                PlayerHUDQuarterContainer {
+                    PlayerHUDToastBubble(message: message)
                         .task(id: "\(gesture.hudToastSerial)|\(message)") {
-                            await hideToast(message, slot: .hud)
+                            await surface.hideToast(message, slot: .hud)
                         }
                 }
                 .transition(.opacity)
@@ -1232,7 +1291,6 @@ struct PlayerScreen: View {
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { size in
-            surfaceSize = size
             surfaceWidth = size.width
         }
     }
@@ -1528,34 +1586,6 @@ struct PlayerScreen: View {
         return (top, bottom)
     }
 
-    private func topMask(fadeHeight: CGFloat) -> some View {
-        LinearGradient(
-            stops: [
-                .init(color: .black.opacity(0.8), location: 0),
-                .init(color: .black.opacity(0.4), location: 0.5),
-                .init(color: .clear, location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: fadeHeight)
-        .allowsHitTesting(false)
-    }
-
-    private func bottomMask(fadeHeight: CGFloat) -> some View {
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black.opacity(0.4), location: 0.5),
-                .init(color: .black.opacity(0.8), location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: fadeHeight)
-        .allowsHitTesting(false)
-    }
-
     /// 右边缘那颗：抓当前这一帧存进相册（L2 常驻工具栏层级）。
     private var screenshotButton: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
@@ -1655,7 +1685,7 @@ struct PlayerScreen: View {
         skipButton(seconds: settings.buttonSkipTime, isForward: true)
             .gesture(
                 LongPressGesture(minimumDuration: 1.0)
-                    .onEnded { _ in presentSkipSecondsDialog() }
+                    .onEnded { _ in controls.presentSkipSecondsDialog(currentSeconds: settings.buttonSkipTime) }
                     .exclusively(
                         before: TapGesture().onEnded {
                             surface.skipForward(seconds: Double(settings.buttonSkipTime))
@@ -1683,10 +1713,14 @@ struct PlayerScreen: View {
     /// 免得留下一个「竖着也算全屏」的状态。
     private func toggleFullscreen() {
         if isFullscreen {
-            exitFullscreen(pinTransition: true)
+            exitFullscreen()
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
-            isFullscreen = true
+            // 没有系统转屏动画平滑缩放，bounds 一步跳到全屏就是突变，
+            // 翻态自己带动画，画面框逐帧长到全屏。
+            withAnimation(.easeInOut(duration: 0.3)) {
+                isFullscreen = true
+            }
         } else {
             // 点下去立刻翻全屏态，再发转屏请求：转屏动画里 PlayerStageLayout
             // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
@@ -1695,11 +1729,18 @@ struct PlayerScreen: View {
             // 钉住要在翻态和发请求之前：容器按横屏全屏的最终尺寸立即
             // 重建一次 VO，转屏全程大图、落定不跳。只靠尺寸停稳后去抖
             // 重建消不掉落定那一下的突变（LP 2026-12-11 真机验证）。
-            preFullscreenSurfaceSize = containerSize.width <= containerSize.height
-                ? surfaceSize
-                : nil
             surface.onBeginFullscreenTransition?(fullscreenTransitionTargetSize)
-            isFullscreen = true
+            if isWindowLandscapeRight {
+                // 已经横屏：请求横屏不会再转，没有系统动画平滑缩放，
+                // 画面框从宽栏左列一步跳到全屏就是突变（屏幕越大
+                // 尺寸差越大，LP 2026-12-11 真机验证）。翻态带动画，
+                // 钉住的最终尺寸大图在动画里被 CA 平滑缩放，落定不跳。
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    isFullscreen = true
+                }
+            } else {
+                isFullscreen = true
+            }
             enterLandscape()
         }
         showControls()
@@ -1720,14 +1761,24 @@ struct PlayerScreen: View {
         requestOrientation(.landscapeRight)
     }
 
-    /// 窗口现在是不是横的：直接问 UIKit，不依赖 SwiftUI 的尺寸回调有没有送到。
-    private var isWindowLandscape: Bool {
+    /// 窗口现在的界面方向：直接问 UIKit，不依赖 SwiftUI 的尺寸回调有没有送到。
+    private var windowInterfaceOrientation: UIInterfaceOrientation? {
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
-        guard let scene else { return false }
         // `UIWindowScene.interfaceOrientation` 在 iOS 26 弃用，改看有效几何里的那一个。
-        return scene.effectiveGeometry.interfaceOrientation.isLandscape
+        return scene?.effectiveGeometry.interfaceOrientation
+    }
+
+    /// 窗口现在是不是横的。
+    private var isWindowLandscape: Bool {
+        windowInterfaceOrientation?.isLandscape ?? false
+    }
+
+    /// 窗口是不是已经横在进全屏要去的那一侧（landscapeRight）：
+    /// 是的话点全屏不会再转屏、没有系统动画，翻态得自己带动画补渐变。
+    private var isWindowLandscapeRight: Bool {
+        windowInterfaceOrientation == .landscapeRight
     }
 
     /// 退出全屏 / 离开播放页时，要不要把界面显式转回竖屏。
@@ -1782,41 +1833,26 @@ struct PlayerScreen: View {
         )
     }
 
-    /// 退出全屏回竖屏钉住的目标尺寸：优先进全屏前的画面框快照；
-    /// 没有快照（横屏宽栏进的全屏）就按 `PlayerStageLayout` 竖屏分支的
-    /// 公式算：宽 = 竖屏容器宽，高 = min(宽 / 画面比例, 容器高 × 0.65)，
-    /// 容器尺寸由窗口短长边减竖屏安全区快照得到。
-    private var portraitTransitionTargetSize: CGSize {
-        if let snapshot = preFullscreenSurfaceSize,
-           snapshot.width > 1, snapshot.height > 1 {
-            return snapshot
-        }
-        let window = hostWindowSize(fallback: containerSize)
-        let insets = portraitSafeInsetsSnapshot
-        let containerWidth = min(window.width, window.height)
-            - insets.leading - insets.trailing
-        let containerHeight = max(window.width, window.height)
-            - insets.top - insets.bottom
-        let ratio = max(playback.aspectRatioMode.frameAspectRatio, 0.1)
-        let playerHeight = min(
-            (containerWidth / ratio).rounded(),
-            (containerHeight * 0.65).rounded()
-        )
-        return CGSize(width: containerWidth, height: playerHeight)
-    }
-
-    /// `pinTransition` 只给用户主动退出（按钮 / Esc）传 true：物理转回
-    /// 竖屏的兜底退出不钉，继续走容器去抖路径
-    /// （那时转屏已经在进行中，钉了也赶不上动画开头）。
-    private func exitFullscreen(pinTransition: Bool = false) {
+    private func exitFullscreen() {
         guard isFullscreen else { return }
-        // 按钮退出且要转回竖屏时，先按回竖屏后的画面框尺寸钉住 drawable
-        // 并立即重建，转屏全程画面尺寸就对，落定不跳。手机横着拿退出
-        // （不转屏、落到横屏宽栏）不钉，走现有去抖路径。
-        if pinTransition, !usesInlineFullscreen, needsPortraitOnExit {
-            surface.onBeginFullscreenTransition?(portraitTransitionTargetSize)
+        // 退出不钉：把 drawable 钉到回竖屏后的小画面框、bounds 还停在
+        // 横屏全屏，转屏中途小 drawable 与中间 bounds 比例对不上，CA
+        // 等比缩放就先小、再过放大偏位、解钉重建后才对（LP 2026-12-11
+        // 真机验证三段定位错误）。进全屏钉大图是缩小显示没事，退出
+        // 钉小图是放大显示，比例一错就露馅。退出走容器去抖重建：
+        // 转屏中旧大图等比缩放撑着，尺寸停稳后只重建一次。
+        // 快速进出时进全屏的钉住可能还没解，一并取消，免得残留的
+        // 全屏目标尺寸在退出动画里继续钉着 drawable。
+        surface.onCancelFullscreenTransition?()
+        if usesInlineFullscreen || (isWindowLandscape && !needsPortraitOnExit) {
+            // 不转屏的退出（内联全屏 / 手机横着拿落回宽栏）：没有系统
+            // 动画，翻态带动画，画面框逐帧缩回，和进全屏的渐变对称。
+            withAnimation(.easeInOut(duration: 0.3)) {
+                isFullscreen = false
+            }
+        } else {
+            isFullscreen = false
         }
-        isFullscreen = false
         sawLandscape = false
         if !usesInlineFullscreen {
             if needsPortraitOnExit {
@@ -2190,7 +2226,10 @@ struct PlayerScreen: View {
                     surface: surface
                 )
             } else {
-                statusOverlay(controller)
+                PlayerStatusOverlay(controller: controller, surface: surface, isFullscreen: isFullscreen) {
+                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
+                    dismiss()
+                }
             }
         }
     }
@@ -2520,173 +2559,6 @@ struct PlayerScreen: View {
         menu.sleepTimerChosenMinutes = nil
     }
 
-    /// 远程投屏：AirPlay / DLNA 二选一，版面见 `CastSheet`（design-cast.md）。
-    private var airPlaySheet: some View {
-        CastSheet(
-            mediaURL: controllerURLString,
-            onPlay: { surface.play() },
-            onPause: { surface.pause() },
-            onSeek: { surface.seek(to: $0) },
-            position: surface.currentTime,
-            duration: surface.duration
-        )
-    }
-
-    /// 外部播放：把这一集的地址交给系统分享面板，装了 VLC、Infuse 这类播放器就能在那里打开。
-    @ViewBuilder
-    private var externalPlaySheet: some View {
-        if let urlString = controllerURLString, let url = URL(string: urlString) {
-            ShareSheet(items: [url])
-                .presentationDetents([.medium, .large])
-        } else {
-            ContentUnavailableView("还没有解析出地址", systemImage: "play.slash")
-                .presentationDetents([.height(200)])
-        }
-    }
-
-    /// 播放信息：这一集文件的实际编码规格 + 媒体地址，只读。
-    /// 值从 mpv 现读，拿不到的项写「—」；深浅色跟着主题走。
-    private var videoInfoSheet: some View {
-        let info = surface.playbackInfo()
-        let mediaURL = controllerURLString
-        let rows: [(title: String, value: String)] = [
-            (String(localized: "视频编码"), info?.videoCodec ?? "—"),
-            (String(localized: "分辨率"), info?.resolution ?? "—"),
-            (String(localized: "帧率"), info?.frameRate ?? "—"),
-            (String(localized: "码率"), info?.videoBitrate ?? "—"),
-            (String(localized: "音频编码"), info?.audioCodec ?? "—"),
-            (String(localized: "声道"), info?.audioChannels ?? "—"),
-            (String(localized: "采样率"), info?.sampleRate ?? "—"),
-            (String(localized: "容器"), info?.container ?? "—"),
-            (String(localized: "方向"), orientationSummary),
-            // 超分到底有没有喂进 mpv：这里显示真正找到的着色器文件数
-            // （Colo 2026-10-28：是 0 就是没挂上，是 6 但画面没变才是着色器本身的问题）。
-            ("超分辨率", String(localized: "\(String(describing: settings.playbackSuperResolutionMode.title)) · \(String(describing: surface.appliedShaderCount())) 颗着色器（已挂）")),
-        ]
-        return NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(rows.indices, id: \.self) { index in
-                        if index > 0 {
-                            Divider()
-                                .padding(.leading, 16)
-                        }
-                        infoRow(rows[index])
-                    }
-                    Divider()
-                        .padding(.leading, 16)
-                    mediaURLRow(mediaURL)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 20)
-            }
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-            .navigationTitle("播放信息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        menu.activeSheet = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭")
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onDisappear {
-            // 关掉时把「已复制」与定时器收干净，下次打开不带着上一次的状态。
-            menu.mediaURLCopiedTask?.cancel()
-            menu.mediaURLCopied = false
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    /// 「方向」那一行的值：支持哪些、现在是哪个、上次请求什么结果。
-    /// 横屏切不回横屏时，一眼就能分出是系统没给还是我们没请求（Colo 2026-10-28）。
-    private var orientationSummary: String {
-        let supported = OrientationLock.mask
-        var names: [String] = []
-        if supported.contains(.portrait) { names.append(String(localized: "竖")) }
-        if supported.contains(.landscapeLeft) { names.append(String(localized: "横左")) }
-        if supported.contains(.landscapeRight) { names.append(String(localized: "横右")) }
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-        let current: String
-        switch scene?.effectiveGeometry.interfaceOrientation {
-        case .landscapeLeft: current = "横左"
-        case .landscapeRight: current = "横右"
-        case .portrait, .portraitUpsideDown: current = "竖"
-        default: current = "—"
-        }
-        let nameList = names.joined(separator: "+")
-        return String(localized: "支持 \(nameList) · 当前 \(current) · \(lastOrientationResult)")
-    }
-
-    /// 播放信息里的一条：左标题、右值。
-    private func infoRow(_ row: (title: String, value: String)) -> some View {
-        HStack(spacing: 16) {
-            Text(row.title)
-                .font(.footnote)
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-            Spacer(minLength: 12)
-            Text(row.value)
-                .font(.system(size: 15).monospacedDigit())
-                .multilineTextAlignment(.trailing)
-        }
-        .frame(minHeight: 44)
-        .padding(.horizontal, 16)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// 媒体地址：点一下复制完整地址；复制后右侧闪一下「已复制」并震一下。
-    /// 屏上只显示一行、中间截断，长地址不会把排版撑破。
-    private func mediaURLRow(_ urlString: String?) -> some View {
-        Button {
-            guard let urlString else { return }
-            UIPasteboard.general.string = urlString
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            menu.mediaURLCopied = true
-            menu.mediaURLCopiedTask?.cancel()
-            menu.mediaURLCopiedTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1200))
-                guard !Task.isCancelled else { return }
-                menu.mediaURLCopied = false
-            }
-        } label: {
-            HStack(spacing: 16) {
-                Text("媒体地址")
-                    .font(.footnote)
-                    .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                Spacer(minLength: 12)
-                Text(menu.mediaURLCopied ? "已复制" : (urlString ?? "—"))
-                    .font(.system(size: 15).monospacedDigit())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .multilineTextAlignment(.trailing)
-                    .foregroundStyle(
-                        menu.mediaURLCopied
-                            ? KazumiPalette.accent(for: colorScheme)
-                            : Color.primary
-                    )
-            }
-            .frame(minHeight: 44)
-            .padding(.horizontal, 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(urlString == nil)
-        .accessibilityLabel("媒体地址")
-        .accessibilityValue(menu.mediaURLCopied ? "已复制" : (urlString ?? String(localized: "不可用")))
-        .accessibilityHint("点按复制完整地址")
-    }
-
     /// 片头片尾跳过胶囊的右边距与底边距：
     /// 右缘紧贴右侧垂直居中的截图按钮热区左缘（`controlTrailingPadding + toolbarHitSize`，与相机图标留约 10pt 视觉间距），
     /// 彻底错开截图按钮所在的垂直列，既不重叠也不拉得过远。
@@ -2917,111 +2789,6 @@ struct PlayerScreen: View {
     private func closeMenu() {
         menu.menuOpen = false
         menu.probeSawMenu = false
-    }
-
-    private func errorOverlay(_ message: String, controller: PlayerController) -> some View {
-        // 错误要整块居中（LP 5485：符号、文字、按钮原来都偏上）：
-        // 1/4 那条线是给转圈的加载提示留的，出错时用它会显得没居中。
-        ZStack {
-            Color.black.opacity(0.55)
-            errorContent(message, controller: controller)
-                .padding(.horizontal, 24)
-        }
-        .allowsHitTesting(true)
-    }
-
-    private func errorContent(_ message: String, controller: PlayerController) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(.orange)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.9))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            HStack(spacing: 12) {
-                Button("重新加载") {
-                    surface.errorMessage = nil
-                    Task { await controller.retry() }
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("返回选源") {
-                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-    }
-
-    private func statusOverlay(_ controller: PlayerController) -> some View {
-        // 全屏下的失败要能点（重新加载 / 看原因），所以放在 `loadingAtCenterLine`
-        // 外面——那一层是 `allowsHitTesting(false)` 的，只给纯提示用。
-        if case .failed(let message) = controller.phase, isFullscreen {
-            return AnyView(
-                errorContent(message, controller: controller)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            )
-        }
-        // 圈跟加载信息、集数一起从正中那条线往下排（LP 4913）。
-        return AnyView(loadingAtCenterLine {
-        VStack(spacing: 10) {
-            switch controller.phase {
-            case .idle, .searchingSource, .resolvingChapters, .parsingMedia:
-                // 解析阶段还没有 mpv，拿不到网速，所以只转圈（`bytesPerSecond` 默认 0）。
-                PlayerLoadingHUD(info: phaseTitle(controller.phase), reservesSpeedLine: false)
-                // 切集时先亮一下目标集数，代替原版的「正在加载${集标题}」
-                // （原生这边只有 URL，没有集标题）。
-                if showsEpisodeLoadingLine(controller.phase) {
-                    Text(String(localized: "正在加载第 \(String(describing: controller.currentEpisode)) 集"))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                // Camo 5208：本集还没下完、这轮要走在线解析，说一句。
-                // 位置跟上面那行同处；起播成功或失败（phase 变化）就收。
-                if controller.isEpisodeIncomplete {
-                    Text("本集下载未完成，正在尝试在线播放")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                // 原来这儿挂着内核日志的最后一行。LP 4810：屏蔽掉，
-                // 画面上只留圈（+ 网速），日志照旧进 KazumiLogBuffer 给排查用。
-            case .failed:
-                // 失败提示不压在画面正中间：挪到下面「选集」那一块里
-                // （平时列剧集的位置），跟页面一起推进来（LP 3286 / Colo 3287）。
-                // 全屏那一份在上面单独处理（那一块不画）。
-                EmptyView()
-            case .ready:
-                EmptyView()
-            }
-        }
-        })
-    }
-
-    private func phaseTitle(_ phase: PlayerController.Phase) -> String {
-        switch phase {
-        case .idle: String(localized: "准备中…")
-        case .searchingSource: String(localized: "正在查找播放源…")
-        case .resolvingChapters: String(localized: "正在加载剧集列表…")
-        case .parsingMedia: String(localized: "正在解析播放地址…")
-        case .ready: ""
-        case .failed: ""
-        }
-    }
-
-    /// 「正在加载第 N 话」只在真正要播某一集时出现；查找播放源阶段还没定集数。
-    private func showsEpisodeLoadingLine(_ phase: PlayerController.Phase) -> Bool {
-        switch phase {
-        case .idle, .resolvingChapters, .parsingMedia: true
-        case .searchingSource, .ready, .failed: false
-        }
-    }
-
-    /// 查找播放源阶段顶行已经是「正在查找播放源…」，不再叠一行同义的日志。
-    private func showsLogLine(_ phase: PlayerController.Phase) -> Bool {
-        phase != .searchingSource
     }
 
     // MARK: - 播放条
@@ -3329,26 +3096,6 @@ struct PlayerScreen: View {
                 .foregroundStyle(.white)
         }
         .accessibilityLabel(String(localized: "选集"))
-    }
-
-    /// 全屏右侧选集抽屉（§7 G3）：
-    /// 避开上下与右侧安全区，四角连续圆角 `RoundedRectangle(cornerRadius: 28, style: .continuous)` 液态玻璃悬浮面板。
-    private func episodesPanel(_ controller: PlayerController) -> some View {
-        let available = max(surfaceWidth, 360)
-        let panelWidth = min(available * 0.9, min(max(available / 3, 320), 420))
-        let panelShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        return episodesPane(controller, centersCurrentEpisode: true)
-            .frame(width: panelWidth)
-            .frame(maxHeight: .infinity)
-            .background {
-                GlassBackdrop()
-                    .clipShape(panelShape)
-            }
-            .clipShape(panelShape)
-            .shadow(color: .black.opacity(0.32), radius: 18, y: 6)
-            .padding(.top, isFullscreen ? fullscreenBottomPadding : 16)
-            .padding(.bottom, isFullscreen ? fullscreenBottomPadding : 16)
-            .padding(.trailing, isFullscreen ? controlTrailingPadding : 16)
     }
 
     private func openEpisodesPanel() {
@@ -3718,156 +3465,6 @@ struct PlayerScreen: View {
 
     // MARK: - 提示
 
-    /// 加载符号该不该出现。
-    ///
-    /// 三件事都算「在加载」：起播还没真正开始、中途卡住（网卡缓冲）、正在 seek。
-    ///
-    /// 判据只看引擎推过来的相位（`isLoadingFirstFrame`）：打开中、等首帧才转，
-    /// 到「在播」就收，播完 / 暂停 / 拖进度各按自己的标志走（Fuck 4816 提的那两种）。
-    /// 唯一的例外是「有画面但暂停着」：那时画面已经在了，不该用圈盖住它。
-    private var showsLoadingHUD: Bool {
-        // 缓冲 / 拖进度：短暂提示，跟首帧那套逻辑分开（LP 4818 第 7 条）。
-        if surface.isSeeking || surface.isStalled { return true }
-        return surface.isLoadingFirstFrame
-    }
-
-    /// 加载圈下面那行「到底在等什么」。
-    ///
-    /// 速度没出来时以前是「— KB/s」，看不出是在连源、等首帧还是卡在缓冲。
-    /// 这里按状态说人话；速度出来后 HUD 会多一行实时速率。
-    private var playbackLoadingInfo: String? {
-        if surface.isSeeking {
-            return String(localized: "正在跳转…")
-        }
-        if surface.isStalled {
-            return String(localized: "正在缓冲…")
-        }
-        if surface.isLoadingFirstFrame {
-            return surface.downloadSpeed > 0
-                ? String(localized: "正在缓冲…")
-                : String(localized: "正在连接播放源…")
-        }
-        return nil
-    }
-
-    /// 加载符号的**圆心**钉在画面正中那条线上——跟两侧快进快退同一水平，
-    /// 加载信息与网速顺着往下排（LP 4913）。
-    ///
-    /// 钉的是圆心不是整块的中心：下面多一行 / 少一行字时，圈本身一动不动
-    /// （LP 4870 说的「跳了一下」）。
-    private func loadingAtCenterLine<Content: View>(
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        let resolved = content()
-        return GeometryReader { proxy in
-            resolved
-                .frame(maxWidth: .infinity)
-                .padding(.top, proxy.size.height / 2 - PlayerLoadingHUD.circleHeight / 2)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        .allowsHitTesting(false)
-    }
-
-    /// 画面上 1/4 高度 HUD 容器（亮度/音量、快进秒数、超分、长按倍速、动作结果提示）。
-    private func hudAtQuarter<Content: View>(
-        interactive: Bool = false,
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        let resolved = content()
-        return GeometryReader { proxy in
-            resolved
-                .position(x: proxy.size.width / 2, y: proxy.size.height / 4)
-        }
-        .allowsHitTesting(interactive)
-    }
-
-    /// 画面正中央 HUD 容器（仅用于播放 / 暂停反馈气泡）。
-    private func hudAtCenter<Content: View>(
-        interactive: Bool = false,
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        let resolved = content()
-        return GeometryReader { proxy in
-            resolved
-                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-        }
-        .allowsHitTesting(interactive)
-    }
-
-    /// 亮度 / 音量的竖滑指示（L3 胶囊层级：`15pt .semibold` 图标 + `13pt .semibold monospacedDigit` 数值，胶囊高 `≥ 32pt`）。
-    private func gestureOverlay(_ hud: GestureHUDValue) -> some View {
-        let value = max(0, min(1, hud.value))
-        return HStack(spacing: 8) {
-            Image(systemName: hud.symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(hud.symbolColor)
-                .contentTransition(.symbolEffect(.replace))
-
-            ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(.white.opacity(0.3))
-                Rectangle()
-                    .fill(.white)
-                    .frame(width: 120 * value)
-            }
-            .frame(width: 120, height: 8)
-            .clipShape(Capsule())
-
-            Text("\(Int((value * 100).rounded()))")
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 32)
-        .playerGlass(in: Capsule(style: .continuous))
-        .shadow(color: .black.opacity(0.28), radius: 8, y: 2)
-        .allowsHitTesting(false)
-        .transition(.opacity)
-    }
-
-    /// 横滑 / 两侧跳转的进度：横滑显示目标时间与偏移，双击只显示偏移。
-    private func seekOverlay(_ seconds: Int, target: Double?) -> some View {
-        HStack(spacing: 8) {
-            if let target {
-                Text(timeText(target))
-                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                Text(seconds > 0 ? "+\(seconds)s" : "\(seconds)s")
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
-            } else {
-                Text(seconds > 0 ? "+\(seconds)s" : "\(seconds)s")
-                    .font(.system(size: 16, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(minHeight: 32)
-        .playerGlass(in: Capsule(style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .transition(.opacity)
-    }
-
-    /// 中央播放 / 暂停反馈浮层：恢复原始小符号尺寸（12pt .semibold）与圆角玻璃气泡。
-    private func playPauseBubble(_ symbol: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-            Text(symbol == "play.fill" ? "暂停" : "播放")
-                .font(.footnote.weight(.medium))
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .playerGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .allowsHitTesting(false)
-        .transition(.opacity)
-    }
-
     /// 双击两侧：闪一下秒数。
     private func flashSeekHUD(_ seconds: Int) {
         withAnimation(.easeOut(duration: 0.2)) {
@@ -3974,1283 +3571,7 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 长按加速的浮层：顶部正中一颗胶囊，写当前倍数（L3：胶囊整体高度 `≥ 32pt`）。
-    private var temporarySpeedCapsule: some View {
-        Text(PlaybackSpeed.label(Double(surface.desiredRate)))
-            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .frame(minWidth: 52, minHeight: 32)
-            .playerGlass(in: Capsule(style: .continuous))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    /// 提示挂在哪：顶部那条是说明性的话，画面 1/4 那条是动作结果（LP 4668）。
-    private enum ToastSlot {
-        case top
-        case hud
-    }
-
-    /// 提示气泡本身：顶部那条和 HUD 那条线共用，只是位置不同。
-    private func toastBubble(_ message: String) -> some View {
-        Text(message)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            )
-    }
-
-    /// 画面 1/4 处那句动作结果（倍速 / 收藏 / 定时关闭 / 已标记本集看过）。
-    ///
-    /// 玻璃跟其它 HUD 走同一个 `playerGlass` 入口：`ultraThinMaterial` 在深色画面上
-    /// 偏灰发亮，跟旁边倍速胶囊、播放暂停气泡并排就露馅（LP 2026-11-08）。
-    /// 形状和 14pt 圆角照旧，只换材质。
-    private func hudToastBubble(_ message: String) -> some View {
-        Text(message)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .playerGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    /// 2 秒后自己收；task 以文案为 id，快速连点时上一条定时器自然作废。
-    private func hideToast(_ message: String, slot: ToastSlot) async {
-        try? await Task.sleep(for: .seconds(2))
-        guard !Task.isCancelled else { return }
-        switch slot {
-        case .top:
-            if surface.toastMessage == message { surface.toastMessage = nil }
-        case .hud:
-            if surface.hudToastMessage == message { surface.hudToastMessage = nil }
-        }
-    }
-
-    @ViewBuilder
-    private var toastView: some View {
-        if let message = surface.toastMessage {
-            toastBubble(message)
-                .padding(.top, 8)
-                .task(id: message) { await hideToast(message, slot: .top) }
-        }
-    }
-
-    /// 「跳过秒数」弹框：对应原版 player_item_panel 的 _showForwardChange。
-    @ViewBuilder
-    private var skipSecondsDialog: some View {
-        if controls.isEditingSkipSeconds {
-            ZStack {
-                Color.black.opacity(0.4)
-                    .ignoresSafeArea()
-                    .onTapGesture { dismissSkipSecondsDialog() }
-                VStack(spacing: 14) {
-                    Text("跳过秒数")
-                        .font(.headline)
-                    HStack(spacing: 8) {
-                        TextField("秒", text: Binding(get: { controls.skipSecondsInput }, set: { controls.skipSecondsInput = $0 }))
-                            .keyboardType(.decimalPad)
-                            .textFieldStyle(.roundedBorder)
-                            .multilineTextAlignment(.leading)
-                        Text("秒")
-                            .foregroundStyle(.secondary)
-                    }
-                    if let error = controls.skipSecondsError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    HStack(spacing: 12) {
-                        Button("取消") { dismissSkipSecondsDialog() }
-                            .buttonStyle(.bordered)
-                        Spacer(minLength: 0)
-                        Button("确定") { commitSkipSeconds() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: 320)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(.regularMaterial)
-                )
-                .padding(40)
-            }
-            .transition(.opacity)
-        }
-    }
-
-    private func presentSkipSecondsDialog() {
-        controls.skipSecondsInput = "\(settings.buttonSkipTime)"
-        controls.skipSecondsError = nil
-        withAnimation(.easeOut(duration: 0.15)) {
-            controls.isEditingSkipSeconds = true
-        }
-    }
-
-    private func dismissSkipSecondsDialog() {
-        withAnimation(.easeOut(duration: 0.15)) {
-            controls.isEditingSkipSeconds = false
-        }
-    }
-
-    private func commitSkipSeconds() {
-        let normalized = controls.skipSecondsInput
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "。", with: ".")
-            .replacingOccurrences(of: ",", with: ".")
-        guard let rawValue = Double(normalized), rawValue.isFinite else {
-            controls.skipSecondsError = String(localized: "请输入数字")
-            return
-        }
-        let value = Int(rawValue.rounded(.toNearestOrAwayFromZero))
-        guard value > 0 else {
-            controls.skipSecondsError = String(localized: "请输入大于0的数字")
-            return
-        }
-        settings.buttonSkipTime = value
-        dismissSkipSecondsDialog()
-    }
-
     // MARK: - 选集与评论
-
-    /// 宽屏非全屏（Duo 展开 / iPad / 手机横屏 / 桌面窗口）左栏视频下方的番剧信息区：
-    /// 专注承载完整标题、评分、集数/开播信息、标签与可滚动简介；换源/追番/缓存操作统一置于右栏选集顶部就近操作。
-    private func widePlayerInfoCard(_ controller: PlayerController) -> some View {
-        let meta = nowPlayingMeta(controller)
-        let episodeNumber = max(1, controller.currentEpisode)
-        let accent = KazumiPalette.accent(for: colorScheme)
-        let entry = environment.library.entry(for: bangumiID)
-        let rating = entry?.rating ?? bangumiInfo.item?.ratingScore ?? 0
-        let airDate = !(entry?.airDate.isEmpty ?? true)
-            ? (entry?.airDate ?? "")
-            : (bangumiInfo.item?.airDate ?? "")
-        let summary = !(entry?.summary.isEmpty ?? true)
-            ? (entry?.summary ?? "")
-            : (bangumiInfo.item?.summary ?? "")
-        let tags: [String] = if let entry, !entry.tags.isEmpty {
-            entry.tags
-        } else if let info = bangumiInfo.item {
-            info.tags.map(\.name).filter { !$0.isEmpty }
-        } else {
-            []
-        }
-        let totalEpisodes = controller.episodes.count
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(meta.title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if settings.showRating, rating > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(String(format: "%.1f", rating))
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                    }
-                    .foregroundStyle(accent)
-                    .fixedSize()
-                }
-            }
-
-            HStack(spacing: 6) {
-                Text(String(localized: "正在播放 第 \(String(describing: episodeNumber)) 集"))
-                    .font(.footnote.weight(.medium).monospacedDigit())
-                    .foregroundStyle(accent)
-                if totalEpisodes > 0 {
-                    Text("·")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text(String(localized: "共 \(String(describing: totalEpisodes)) 集"))
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if !airDate.isEmpty {
-                    Text("·")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text(airDate)
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            if !tags.isEmpty || !summary.isEmpty {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !tags.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(Array(tags.prefix(8)), id: \.self) { tag in
-                                        Text(tag)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                Capsule(style: .continuous)
-                                                    .fill(Color(.secondarySystemBackground))
-                                            )
-                                    }
-                                }
-                            }
-                        }
-                        if !summary.isEmpty {
-                            Text(summary)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineSpacing(3)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.bottom, 8)
-                }
-            } else {
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // 仅向下延伸至底部安全区，禁止向左侧（.leading）安全区外溢浅色背景，
-        // 保证手机横屏非全屏时左侧灵动岛安全区从顶到底保持完整纯黑，不会上黑下白漏出半截灵动岛。
-        .background(Color(.systemBackground), ignoresSafeAreaEdges: .bottom)
-    }
-
-    private func wideCollectMenuButton(accent: Color) -> some View {
-        Menu {
-            ForEach(CollectType.enabledCases, id: \.rawValue) { type in
-                Button {
-                    applyCollectType(type)
-                } label: {
-                    if currentCollectType == type {
-                        Label(type.buttonTitle, systemImage: "checkmark")
-                    } else {
-                        Label(type.buttonTitle, systemImage: type.statusSymbol)
-                    }
-                }
-            }
-            if currentCollectType != .none {
-                Divider()
-                Button(role: .destructive) {
-                    applyCollectType(.none)
-                } label: {
-                    Label(String(localized: "取消追番"), systemImage: "trash")
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: collectSymbolName)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(currentCollectType == .none ? String(localized: "追番") : currentCollectType.buttonTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
-            .frame(height: 36)
-            .contentShape(Rectangle())
-        }
-        .tint(accent)
-        .accessibilityLabel(String(localized: "追番状态"))
-    }
-
-    private func wideDownloadButton(_ controller: PlayerController, accent: Color) -> some View {
-        let hasEpisodes = !controller.episodes.isEmpty
-        return Group {
-            if episodes.isChoosingDownloads {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        episodes.isChoosingDownloads = false
-                        episodes.downloadSelection.removeAll()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(String(localized: "结束多选"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(Capsule(style: .continuous).fill(Color(.secondarySystemBackground)))
-                    .frame(height: 36)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PlayerPressStyle())
-                .accessibilityLabel(String(localized: "结束多选"))
-            } else {
-                Menu {
-                    Button {
-                        guard hasEpisodes else { return }
-                        if episodes.detailTab != .episodes {
-                            episodes.detailTab = .episodes
-                        }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            episodes.isChoosingDownloads = true
-                            episodes.downloadSelection.removeAll()
-                        }
-                    } label: {
-                        Label("选择剧集缓存", systemImage: "checklist")
-                    }
-                    .disabled(!hasEpisodes)
-
-                    Button {
-                        persistProgress(controller)
-                        environment.router.push(.download)
-                    } label: {
-                        Label("下载管理", systemImage: "arrow.down.circle")
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(String(localized: "缓存剧集"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(Capsule(style: .continuous).fill(Color(.secondarySystemBackground)))
-                    .frame(height: 36)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(String(localized: "下载剧集"))
-            }
-        }
-    }
-
-    /// 选集区（`episodeArea`）：
-    /// - 手机竖屏下栏顶部展示 `40pt`「标题＋换源/追番/下载」紧凑条；
-    /// - 宽屏非全屏（Duo 展开 / iPad / 手机横屏 / 桌面窗口）顶部预留安全间距并就近放置「换源/换线、追番、缓存剧集」胶囊行，下方紧跟「选集 / 评论」分段栏与内容。
-    private func episodeArea(_ controller: PlayerController) -> some View {
-        VStack(spacing: 0) {
-            if isWideSplitLayout {
-                wideEpisodeActionBar(controller)
-                    .padding(.top, max(10, 18 - containerInsets.top))
-            } else {
-                episodeAreaHeader(controller)
-                    .padding(.top, 6)
-            }
-
-            Picker("", selection: Binding(get: { episodes.detailTab }, set: { episodes.detailTab = $0 })) {
-                ForEach(PlayerDetailTab.allCases) { tab in
-                    Text(LocalizedStringKey(tab.rawValue)).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 8)
-            .onChange(of: episodes.detailTab) { _, tab in
-                if tab == .comments {
-                    ensureDefaultCommentEpisode(controller)
-                    loadCommentsIfNeeded()
-                }
-            }
-            .onChange(of: commentsModel.isCommentsAscending) { _, _ in applyCommentsSort() }
-
-            switch episodes.detailTab {
-            case .episodes:
-                episodesPane(controller)
-            case .comments:
-                commentsPane
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
-        .overlay(alignment: .leading) {
-            if isWideSplitLayout {
-                Rectangle()
-                    .fill(Color(.separator).opacity(0.45))
-                    .frame(width: 0.5)
-            }
-        }
-    }
-
-    /// 宽屏非全屏右栏顶部的就近操作栏：放置在「选集 / 评论」分段栏正上方，使切换线路/换源与缓存剧集紧贴选集网格且不挤占标题宽度。
-    private func wideEpisodeActionBar(_ controller: PlayerController) -> some View {
-        let meta = nowPlayingMeta(controller)
-        let accent = KazumiPalette.accent(for: colorScheme)
-
-        return HStack(spacing: 6) {
-            episodeSourceAndRoadMenu(
-                controller,
-                titleFallback: meta.title,
-                accent: accent,
-                maxBadgeWidth: 200
-            )
-            Spacer(minLength: 4)
-            wideCollectMenuButton(accent: accent)
-                .fixedSize(horizontal: true, vertical: false)
-            wideDownloadButton(controller, accent: accent)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-    }
-
-    /// 选集区顶部 `40pt`「状态＋换源」紧凑条（§6 F3）：
-    /// 左侧展示当前番剧标题与集数定位，右侧放置「当前采集源/线路快切菜单胶囊」、「追番」与「下载」按钮。
-    private func episodeAreaHeader(_ controller: PlayerController) -> some View {
-        let meta = nowPlayingMeta(controller)
-        let episodeNumber = max(1, controller.currentEpisode)
-        let accent = KazumiPalette.accent(for: colorScheme)
-
-        return HStack(spacing: 6) {
-            Text("\(meta.title) · \(String(localized: "第\(String(describing: episodeNumber))集"))")
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 4) {
-                episodeSourceAndRoadMenu(controller, titleFallback: meta.title, accent: accent)
-                episodeCollectMenuButton(accent: accent)
-                episodeDownloadHeaderButton(controller, accent: accent)
-            }
-            .layoutPriority(1)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-    }
-
-    /// 1 次点击展开「线路切换 ＋ 采集规则源快切 ＋ 全部规则选源面板」菜单胶囊（§6 F3）。
-    private func episodeSourceAndRoadMenu(
-        _ controller: PlayerController,
-        titleFallback: String,
-        accent: Color,
-        maxBadgeWidth: CGFloat = 112
-    ) -> some View {
-        let currentPlugin = controller.effectivePluginName
-        let currentRoadName: String? = controller.roads.indices.contains(controller.selectedRoad)
-            ? Self.roadName(controller.roads[controller.selectedRoad])
-            : nil
-        let badgeTitle: String = {
-            let ruleLabel = currentPlugin.isEmpty ? String(localized: "换源") : currentPlugin
-            if controller.roads.count > 1, let currentRoadName {
-                return "\(ruleLabel) · \(currentRoadName)"
-            }
-            return ruleLabel
-        }()
-
-        return Menu {
-            if !controller.roads.isEmpty {
-                Section(String(localized: "切换线路")) {
-                    ForEach(Array(controller.roads.enumerated()), id: \.offset) { index, road in
-                        Button {
-                            guard index != controller.selectedRoad else { return }
-                            persistProgress(controller)
-                            episodes.downloadSelection.removeAll()
-                            surface.prepareForNewEpisode()
-                            Task { await controller.selectRoad(index) }
-                        } label: {
-                            if index == controller.selectedRoad {
-                                Label(Self.roadItemTitle(road), systemImage: "checkmark")
-                            } else {
-                                Text(Self.roadItemTitle(road))
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !environment.plugins.pluginList.isEmpty {
-                Section(String(localized: "切换采集源")) {
-                    ForEach(environment.plugins.pluginList, id: \.name) { plugin in
-                        Button {
-                            guard plugin.name != currentPlugin else { return }
-                            persistProgress(controller)
-                            episodes.downloadSelection.removeAll()
-                            surface.prepareForNewEpisode()
-                            Task {
-                                await controller.switchPlugin(
-                                    named: plugin.name,
-                                    preferredTitle: titleFallback
-                                )
-                            }
-                        } label: {
-                            if plugin.name == currentPlugin {
-                                Label(plugin.name, systemImage: "checkmark")
-                            } else {
-                                Text(plugin.name)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section {
-                Button {
-                    presentSourceSwitcherSheet(controller, fallbackTitle: titleFallback)
-                } label: {
-                    Label(String(localized: "全部规则源对比…"), systemImage: "square.stack.3d.up")
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(badgeTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: maxBadgeWidth, minHeight: 32)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color(.secondarySystemBackground))
-            )
-            .frame(height: 36)
-            .contentShape(Rectangle())
-        }
-        .tint(accent)
-        .accessibilityLabel(String(localized: "切换采集源或线路，当前 \(badgeTitle)"))
-    }
-
-    /// 选集区顶部追番菜单按钮（胶囊高 `32pt`，触控高 `40pt ≥ 36pt`）。
-    private func episodeCollectMenuButton(accent: Color) -> some View {
-        Menu {
-            ForEach(CollectType.enabledCases, id: \.rawValue) { type in
-                Button {
-                    applyCollectType(type)
-                } label: {
-                    if currentCollectType == type {
-                        Label(type.buttonTitle, systemImage: "checkmark")
-                    } else {
-                        Label(type.buttonTitle, systemImage: type.statusSymbol)
-                    }
-                }
-            }
-            if currentCollectType != .none {
-                Divider()
-                Button(role: .destructive) {
-                    applyCollectType(.none)
-                } label: {
-                    Label(String(localized: "取消追番"), systemImage: "trash")
-                }
-            }
-        } label: {
-            Image(systemName: collectSymbolName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 36, height: 32)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color(.secondarySystemBackground))
-                )
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .tint(accent)
-        .accessibilityLabel(String(localized: "追番状态"))
-    }
-
-    /// 选集区顶部下载切换按钮（胶囊高 `32pt`，触控高 `40pt ≥ 36pt`）。
-    private func episodeDownloadHeaderButton(_ controller: PlayerController, accent: Color) -> some View {
-        let hasEpisodes = !controller.episodes.isEmpty
-        return Group {
-            if episodes.isChoosingDownloads {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        episodes.isChoosingDownloads = false
-                        episodes.downloadSelection.removeAll()
-                    }
-                } label: {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .frame(width: 36, height: 32)
-                        .background(Capsule(style: .continuous).fill(Color(.secondarySystemBackground)))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PlayerPressStyle())
-                .accessibilityLabel(String(localized: "结束多选"))
-            } else {
-                Menu {
-                    Button {
-                        guard hasEpisodes else { return }
-                        if episodes.detailTab != .episodes {
-                            episodes.detailTab = .episodes
-                        }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            episodes.isChoosingDownloads = true
-                            episodes.downloadSelection.removeAll()
-                        }
-                    } label: {
-                        Label("选择剧集缓存", systemImage: "checklist")
-                    }
-                    .disabled(!hasEpisodes)
-
-                    Button {
-                        persistProgress(controller)
-                        environment.router.push(.download)
-                    } label: {
-                        Label("下载管理", systemImage: "arrow.down.circle")
-                    }
-                } label: {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .frame(width: 36, height: 32)
-                        .background(Capsule(style: .continuous).fill(Color(.secondarySystemBackground)))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(String(localized: "下载剧集"))
-            }
-        }
-    }
-
-    /// 剧集没能加载时，这句话和「重试」就放在平时列剧集的位置（LP 3286 / Colo 3287）。
-    /// 「返回选源」先留着：用户还能退回去挑别的来源。
-    private func episodeFailure(_ message: String, controller: PlayerController) -> some View {
-        VStack(spacing: 12) {
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            HStack(spacing: 10) {
-                Button("重试") {
-                    Task { await controller.retry() }
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("返回选源") {
-                    SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
-                    dismiss()
-                }
-                    .buttonStyle(.bordered)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .tint(KazumiPalette.accent(for: colorScheme))
-    }
-
-    @ViewBuilder
-    private func episodesPane(
-        _ controller: PlayerController,
-        centersCurrentEpisode: Bool = false
-    ) -> some View {
-        let total = controller.episodes.count
-        let pageSize = 100
-        let pages = max(1, (total + pageSize - 1) / pageSize)
-        let currentPage = min(episodes.episodeGridPage, max(0, pages - 1))
-        let lo = currentPage * pageSize
-        let hi = min(total, lo + pageSize)
-        let pageSelection = SystemMenuButton.Selection(options: (0 ..< pages).map { page in
-            let a = page * pageSize + 1
-            let b = min(total, (page + 1) * pageSize)
-            return SystemMenuButton.Selection.Option(
-                title: String(localized: "\(String(describing: a))–\(String(describing: b)) 集"),
-                isSelected: episodes.episodeGridPage == page
-            ) {
-                episodes.episodeGridPage = page
-            }
-        })
-        let pageTitle = String(localized: "\(String(describing: lo + 1))–\(String(describing: hi)) 集")
-        let pageAccessibilityLabel = String(
-            localized: "快速跳转，现在显示第 \(String(describing: lo + 1)) 到 \(String(describing: hi)) 集"
-        )
-        // 非全屏态下 `episodeAreaHeader` 已承载线路/规则快切与下载入口；此处仅在全屏抽屉、多页分块或下载多选态展示操作条。
-        let showsSecondaryToolbar = isFullscreen
-            ? (total > 0 || controller.roads.count > 1 || pages > 1)
-            : (pages > 1 || episodes.isChoosingDownloads)
-
-        VStack(spacing: 0) {
-            if showsSecondaryToolbar {
-                HStack(spacing: 8) {
-                    if isFullscreen && (controller.roads.count > 1 || Self.selectedRoadHasNoName(controller)) {
-                        roadMenu(controller)
-                    }
-                    if pages > 1 && !episodes.isChoosingDownloads {
-                        Group {
-                            if isFullscreen {
-                                SystemMenuButton(
-                                    selection: pageSelection,
-                                    title: pageTitle,
-                                    symbol: "",
-                                    accessibilityLabel: pageAccessibilityLabel,
-                                    tint: .accentColor,
-                                    showsChevron: true,
-                                    menuTint: .accentColor,
-                                    capsule: true
-                                )
-                            } else {
-                                SwiftSelectionMenuButton(
-                                    selection: pageSelection,
-                                    title: pageTitle,
-                                    accessibilityLabel: pageAccessibilityLabel
-                                )
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
-                        }
-                        .frame(height: 44)
-                    }
-                    Spacer(minLength: 0)
-                    if episodes.isChoosingDownloads {
-                        downloadSelectionActions(controller)
-                    } else if isFullscreen && total > 0 {
-                        downloadEntryButton(controller)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-            }
-
-            // 在线列表没抓到、只剩本地这份时，顶部说一句（Colo v3 第 9 条）。
-            if controller.isOfflineEpisodeList {
-                Text("在线列表没加载出来，只显示已下载的")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-            }
-
-            if case .failed(let message) = controller.phase {
-                episodeFailure(message, controller: controller)
-            } else if total == 0 {
-                Text("暂无选集")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 64), spacing: 8)],
-                            spacing: 8
-                        ) {
-                            ForEach(lo ..< hi, id: \.self) { index in
-                                Button {
-                                    let number = index + 1
-                                    if episodes.isChoosingDownloads {
-                                        let lite = environment.downloads.liteStatus(
-                                            recordKey: downloadRecordKey(controller),
-                                            number: number
-                                        )
-                                        guard lite != .downloaded, lite != .queued, !lite.isDownloading else { return }
-                                        if episodes.downloadSelection.contains(number) {
-                                            episodes.downloadSelection.remove(number)
-                                        } else {
-                                            episodes.downloadSelection.insert(number)
-                                        }
-                                    } else {
-                                        if controller.isOfflineEpisodeList,
-                                           !(controller.episodes.indices.contains(index) && !controller.episodes[index].isEmpty) {
-                                            return
-                                        }
-                                        switchEpisode(to: number, controller: controller)
-                                    }
-                                } label: {
-                                    episodeGridCell(controller, index: index)
-                                }
-                                .buttonStyle(PlayerPressStyle())
-                                .contextMenu {
-                                    if !episodes.isChoosingDownloads, (settings.bangumiSyncEnable || settings.bangumiAutoMarkWatched) {
-                                        Button {
-                                            Task {
-                                                await environment.bangumiProgress.markManually(
-                                                    subjectID: controller.bangumiID,
-                                                    episodeNumber: index + 1
-                                                )
-                                            }
-                                        } label: {
-                                            Label(String(localized: "标为已看 (Bangumi)"), systemImage: "checkmark.circle")
-                                        }
-                                    }
-                                }
-                                .id(index)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    }
-                    .onAppear {
-                        guard centersCurrentEpisode, total > 0 else { return }
-                        let target = max(0, min(total - 1, controller.currentEpisode - 1))
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(80))
-                            proxy.scrollTo(target, anchor: .center)
-                        }
-                    }
-                }
-            }
-        }
-        .onChange(of: controller.selectedRoad) {
-            episodes.downloadSelection.removeAll()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear {
-            // 进来就把当前集那一块翻出来，不用用户再去找
-            if total > 0 {
-                let page = max(0, (controller.currentEpisode - 1) / pageSize)
-                episodes.episodeGridPage = page
-            }
-        }
-    }
-
-    /// 网格里一格：当前集用主题色底与白字，其余白底。
-    private func episodeGridCell(_ controller: PlayerController, index: Int) -> some View {
-        let number = index + 1
-        let isCurrent = number == controller.currentEpisode
-        // 选择态里正在播改成描边，不然跟「已选」分不清（Colo 5090）。
-        let isSelected = episodes.isChoosingDownloads && episodes.downloadSelection.contains(number)
-        let lite = environment.downloads.liteStatus(recordKey: downloadRecordKey(controller), number: number)
-        // 在线列表没抓到、退回下载记录时，没下好的集是空格子（Colo v3 第 9 条）。
-        let missing = controller.isOfflineEpisodeList
-            && !(controller.episodes.indices.contains(index) && !controller.episodes[index].isEmpty)
-        let solid = isCurrent && !episodes.isChoosingDownloads ? true : isSelected
-
-        return Text("\(number)")
-            .font(.subheadline.monospacedDigit().weight(solid || (isCurrent && episodes.isChoosingDownloads) ? .semibold : .regular))
-            .foregroundStyle(cellForeground(solid: solid, isCurrent: isCurrent, lite: lite))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(solid ? Color.accentColor : Color(.secondarySystemBackground))
-            )
-            .overlay(alignment: .topTrailing) {
-                // 已下载一颗下箭头、下载中一颗虚线下箭头、排队中一颗钟（Colo 5090 / LP 5187）。
-                // 失败不再在格子上常驻：LP 5115 说那不该一直挂着，改成渲一句提示（见 failureNotice）。
-                // LP 5187：符号颜色跟集数字一致，字号再大一级。
-                let markColor = cellForeground(solid: solid, isCurrent: isCurrent, lite: lite)
-                switch lite {
-                case .downloaded:
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(markColor)
-                        .padding(4)
-                case .downloading:
-                    Image(systemName: "arrow.down.circle.dotted")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(markColor)
-                        .padding(4)
-                case .queued:
-                    Image(systemName: "clock")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(markColor)
-                        .padding(4)
-                case .failed:
-                    // LP 5194：下载失败给一颗感叹号。
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(markColor)
-                        .padding(4)
-                default:
-                    EmptyView()
-                }
-            }
-            .overlay {
-                // 真的在下才给进度，排队中只有钟（Colo 5090 特意分开的两条）。
-                // 进度贴着格子自己的圆角绕一圈（LP 5481）：原来那条直条压在圆角底边上，
-                // 两头戳出弧线以外，跟胶囊的 R 对不上。
-                if case .downloading(let progress) = lite {
-                    let fraction = max(0.02, min(1, progress))
-                    // 从左边正中起画、顺着边框顺时针走（LP 5499）；颜色跟格子里的数字同一个，
-                    // 不用主题色——主题色在这块底上会跟集数打架。
-                    let ringColor = cellForeground(solid: solid, isCurrent: isCurrent, lite: lite)
-                    EdgeProgressRing(fraction: fraction, cornerRadius: 10)
-                        .stroke(
-                            ringColor,
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
-                        )
-                        .padding(1)
-                        .animation(.easeOut(duration: 0.25), value: fraction)
-                }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(cellStroke(solid: solid, isCurrent: isCurrent), lineWidth: isCurrent && episodes.isChoosingDownloads ? 1.5 : 0.5)
-            )
-            // 已下载 / 排队中的格子不让点，但颜色不变浅（LP 5187）。
-            .opacity(missing ? 0.45 : 1)
-            .contentShape(Rectangle())
-    }
-
-    /// 格子里的数字颜色：实心时白字，其余跟着系统。
-    /// LP 5187：已下载不再变浅，数字跟普通集一个色。
-    private func cellForeground(
-        solid: Bool,
-        isCurrent: Bool,
-        lite: DownloadLiteStatus
-    ) -> Color {
-        if solid { return .white }
-        if isCurrent { return Color.accentColor }
-        return .primary
-    }
-
-    /// 描边：实心时不描；选择态里正在播描主题色，其余跟系统分隔线。
-    private func cellStroke(solid: Bool, isCurrent: Bool) -> Color {
-        if solid { return .clear }
-        if isCurrent && episodes.isChoosingDownloads { return Color.accentColor }
-        return Color(.separator)
-    }
-
-    // MARK: - 下载（LP 5084 / Colo 5090）
-
-    /// 面板顶行最右端的下载入口：32 高的胶囊，点击区域给到 44。
-    private func downloadEntryButton(_ controller: PlayerController) -> some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.18)) {
-                episodes.isChoosingDownloads = true
-                episodes.downloadSelection.removeAll()
-            }
-        } label: {
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 44, height: 32)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color(.secondarySystemBackground))
-                )
-                // 胶囊只有 32 高，但手指该点得中 44（Colo 5090）。
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PlayerPressStyle())
-        .accessibilityLabel(String(localized: "下载剧集"))
-    }
-
-    /// 选择态的三颗按钮：取消 / 全选（取消全选）/ 下载 N 集。
-    /// 线路菜单还在左边，这里不占它的位置（LP 5100）。
-    private func downloadSelectionActions(_ controller: PlayerController) -> some View {
-        let recordKey = downloadRecordKey(controller)
-        let downloaded = environment.downloads.downloadedNumbers(recordKey: recordKey)
-        let selectable = max(0, controller.episodes.count - downloaded.count)
-        let allSelected = selectable > 0 && episodes.downloadSelection.count >= selectable
-
-        return HStack(spacing: 4) {
-            Button("取消") {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    episodes.isChoosingDownloads = false
-                    episodes.downloadSelection.removeAll()
-                }
-            }
-            .buttonStyle(PlayerPressStyle())
-            .font(.system(size: 14))
-            .foregroundStyle(.primary)
-            .frame(height: 44)
-
-            Button(allSelected ? "取消全选" : "全选") {
-                // 两个词都占位，按钮不跳（Colo 5090）。
-                if allSelected {
-                    episodes.downloadSelection.removeAll()
-                } else {
-                    episodes.downloadSelection = Set(1 ... max(1, controller.episodes.count))
-                        .subtracting(downloaded)
-                }
-            }
-            .buttonStyle(PlayerPressStyle())
-            .font(.system(size: 14))
-            .foregroundStyle(Color.accentColor)
-            .frame(minWidth: 56, minHeight: 44)
-            .disabled(selectable == 0)
-
-            Button {
-                startSelectedDownloads(controller)
-            } label: {
-                Text(episodes.downloadSelection.isEmpty ? "下载" : String(localized: "下载 \(String(describing: episodes.downloadSelection.count)) 集"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.accentColor)
-                    )
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PlayerPressStyle())
-            .disabled(episodes.downloadSelection.isEmpty)
-            .opacity(episodes.downloadSelection.isEmpty ? 0.4 : 1)
-            .accessibilityLabel(String(localized: "下载选中的 \(String(describing: episodes.downloadSelection.count)) 集"))
-        }
-    }
-
-    /// 这份记录的身份：同一部番 + 同一条规则 + 同一条线路一份。
-    private func downloadRecordKey(_ controller: PlayerController) -> String {
-        DownloadRecord.key(
-            bangumiID: controller.bangumiID,
-            pluginName: controller.effectivePluginName,
-            road: controller.selectedRoad
-        )
-    }
-
-    /// 把勾中的集数交给下载中心。
-    private func startSelectedDownloads(_ controller: PlayerController) {
-        let roadIndex = controller.selectedRoad
-        guard controller.roads.indices.contains(roadIndex) else { return }
-        let pages = controller.roads[roadIndex].data
-        let items: [(number: Int, title: String, pageURL: String)] = episodes.downloadSelection.sorted().compactMap { number in
-            let index = number - 1
-            guard pages.indices.contains(index) else { return nil }
-            let title = controller.episodes.indices.contains(index) ? controller.episodes[index] : ""
-            return (number, title, pages[index])
-        }
-        guard !items.isEmpty else { return }
-
-        let cachedSubject = BangumiSubjectCache.shared.item(for: controller.bangumiID)
-        let libraryEntry = environment.library.entry(for: controller.bangumiID)
-        let historyRecord = environment.library.record(for: controller.bangumiID)
-        let resolvedTitle = [
-            cachedSubject?.displayName,
-            libraryEntry?.displayName,
-            historyRecord?.bangumiName,
-            controller.source?.itemName,
-        ].compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-        environment.downloads.enqueue(
-            bangumiID: controller.bangumiID,
-            title: resolvedTitle,
-            coverURL: "",
-            pluginName: controller.effectivePluginName,
-            road: roadIndex,
-            // 条目身份一起存：回放时它才是接口模式要的 vod_id（LP 5508/5512）。
-            itemSource: controller.source?.detailURL ?? "",
-            episodes: items
-        )
-        surface.hudToastMessage = String(localized: "已加入下载队列（\(items.count) 集）")
-        withAnimation(.easeOut(duration: 0.18)) {
-            episodes.isChoosingDownloads = false
-            episodes.downloadSelection.removeAll()
-        }
-    }
-
-    /// 评论页：默认当集（无整部番），选集与排序菜单锁住自然宽度不截字，条数紧凑单行显示。
-    @ViewBuilder
-    private var commentsPane: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                SwiftSelectionMenuButton(
-                    selection: commentEpisodeSelection(),
-                    title: commentsModel.commentEpisode.map { String(localized: "第 \(String(describing: $0)) 集") } ?? String(localized: "第 — 集"),
-                    accessibilityLabel: commentsModel.commentEpisode.map { String(localized: "当前查看第 \(String(describing: $0)) 集评论") } ?? String(localized: "当前查看集数评论")
-                )
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(height: 44)
-
-                Text(commentsModel.commentTotal == 0 ? String(localized: "暂无评论") : String(localized: "\(String(describing: commentsModel.commentTotal)) 条"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-
-                Spacer(minLength: 4)
-
-                SwiftSelectionMenuButton(
-                    selection: .init(options: [
-                        SystemMenuButton.Selection.Option(
-                            title: String(localized: "最新优先"),
-                            isSelected: !commentsModel.isCommentsAscending
-                        ) {
-                            if commentsModel.isCommentsAscending { commentsModel.isCommentsAscending = false }
-                            applyCommentsSort()
-                        },
-                        SystemMenuButton.Selection.Option(
-                            title: String(localized: "最早优先"),
-                            isSelected: commentsModel.isCommentsAscending
-                        ) {
-                            if !commentsModel.isCommentsAscending { commentsModel.isCommentsAscending = true }
-                            applyCommentsSort()
-                        },
-                    ]),
-                    title: commentsModel.isCommentsAscending ? "最早优先" : "最新优先",
-                    accessibilityLabel: String(localized: "评论排序")
-                )
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(height: 44)
-
-                Button {
-                    Task { await reloadComments() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 40, height: 32)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color(.secondarySystemBackground))
-                        )
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(commentsModel.isLoadingComments)
-                .accessibilityLabel(String(localized: "刷新评论"))
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 44)
-
-            if commentsModel.isLoadingComments && commentsModel.comments.isEmpty {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在加载评论…")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if commentsModel.comments.isEmpty {
-                if commentsModel.commentLoadFailed {
-                    VStack(spacing: 10) {
-                        Text("评论暂时未能加载")
-                            .font(.subheadline.weight(.medium))
-                        Text("请检查网络后重试，或换一集看看。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                        Button("重新加载") { Task { await reloadComments() } }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "text.bubble")
-                            .font(.system(size: 30, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Text("还没有人评论")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                // 用 ScrollView 不用 List：展开回复时要喊列表滚一滚（Colo 3366），
-                // List 不给滚。分隔线照原来 List 的留法，从左缩 16。
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        // 必须写 alignment: .leading：LazyVStack 默认居中，整条评论（连头像）
-                        // 会被摆到屏幕中间（LP 3389 / Colo 3390）。
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(commentsModel.comments) { comment in
-                                CommentRowView(
-                                    comment: comment,
-                                    score: comment.rate > 0 ? comment.rate : nil,
-                                    onExpand: { proxy.scrollTo(comment.id, anchor: .center) }
-                                )
-                                // 行自己也要铺满：不然行宽只到内容那么宽，还是会被居中。
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                                .id(comment.id)
-
-                                Divider().padding(.leading, 16)
-                            }
-                            if commentsModel.commentTotal > commentsModel.comments.count {
-                                Text(String(localized: "已显示 \(String(describing: commentsModel.comments.count)) / \(String(describing: commentsModel.commentTotal)) 条评论"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.vertical, 10)
-                            }
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            }
-        }
-        // 跟选集那块一样：铺满并靠左，头部那行才不会整体被摆到中间。
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 评论页左上那颗菜单的选项：每一集一条，当前这集由系统打勾。
-    private func commentEpisodeSelection() -> SystemMenuButton.Selection {
-        let total = controller?.episodes.count ?? 0
-        guard total > 0 else { return .init(options: []) }
-        return .init(options: (1 ... total).map { ep in
-            .init(title: String(localized: "第 \(String(describing: ep)) 集"), isSelected: commentsModel.commentEpisode == ep) {
-                switchCommentEpisode(ep)
-            }
-        })
-    }
-
-    /// 进评论页才拉，拉过就不重复拉；切集或刷新时也走 load。
-    private func defaultCommentEpisode(_ controller: PlayerController) -> Int? {
-        let ep = controller.currentEpisode
-        guard controller.episodes.indices.contains(ep - 1) else { return nil }
-        return ep
-    }
-
-    private func ensureDefaultCommentEpisode(_ controller: PlayerController) {
-        // 只在「还没定过集」时默认到当集；用户切过就不再覆盖
-        if commentsModel.commentEpisode == nil, let ep = defaultCommentEpisode(controller) {
-            commentsModel.commentEpisode = ep
-        }
-    }
-
-    private func loadCommentsIfNeeded() {
-        guard commentsModel.comments.isEmpty, !commentsModel.isLoadingComments else { return }
-        Task { await reloadComments() }
-    }
-
-    private func reloadComments() async {
-        commentsModel.commentRequestGeneration &+= 1
-        let generation = commentsModel.commentRequestGeneration
-        commentsModel.isLoadingComments = true
-        defer {
-            if generation == commentsModel.commentRequestGeneration { commentsModel.isLoadingComments = false }
-        }
-        // 评论区默认只看当集：没定过就按当前集补上，失败才退回上一口径
-        if commentsModel.commentEpisode == nil, let c = controller, let ep = defaultCommentEpisode(c) {
-            commentsModel.commentEpisode = ep
-        }
-        let episode = commentsModel.commentEpisode
-        let page: BangumiCommentPage
-        if let ep = episode, let eid = await BangumiAPI.episodeID(subjectID: bangumiID, episode: ep) {
-            guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
-            page = await BangumiAPI.episodeComments(episodeID: eid)
-        } else {
-            // 兜底：当集还没解析出来或取不到 episodeID 时，退回整部番（避免空屏）
-            guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
-            page = await BangumiAPI.comments(subjectID: bangumiID)
-        }
-        guard generation == commentsModel.commentRequestGeneration, episode == commentsModel.commentEpisode else { return }
-        var items = page.items
-        // 排序：主分支在拿到就排好，这里沿用同一规则（按 updatedAt）
-        items.sort { commentsModel.isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
-        commentsModel.comments = items
-        commentsModel.commentTotal = page.total
-    }
-
-    private func switchCommentEpisode(_ episode: Int?) {
-        commentsModel.commentRequestGeneration &+= 1
-        commentsModel.commentEpisode = episode
-        commentsModel.comments = []
-        commentsModel.commentTotal = 0
-        Task { await reloadComments() }
-    }
-
-    private func applyCommentsSort() {
-        guard !commentsModel.comments.isEmpty else { return }
-        commentsModel.comments.sort { commentsModel.isCommentsAscending ? $0.updatedAt < $1.updatedAt : $0.updatedAt > $1.updatedAt }
-    }
 
     /// 一行一集：集号在左，当前集打勾 + 主题色（不做「上次看到」推算）。
     private func episodeRow(_ controller: PlayerController, index: Int) -> some View {
@@ -5270,75 +3591,6 @@ struct PlayerScreen: View {
         .padding(.vertical, 11)
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
-    }
-
-    /// 线路：多于一条时才出现，按钮上写当前实际在用的那条线路名。
-    @ViewBuilder
-    private func roadMenu(_ controller: PlayerController) -> some View {
-        let selection = SystemMenuButton.Selection(
-            options: controller.roads.enumerated().map { index, road in
-                .init(
-                    title: Self.roadItemTitle(road),
-                    isSelected: index == controller.selectedRoad
-                ) {
-                    guard index != controller.selectedRoad else { return }
-                    // 换线路 = 重新解析这一集，进度按原版先落一次。
-                    persistProgress(controller)
-                    surface.prepareForNewEpisode()
-                    Task { await controller.selectRoad(index) }
-                }
-            }
-        )
-        // 不预设「线路 1」：来源给什么名字就显示什么名字（cht／chs 这种照抄），
-        // 也不自己编号（LP 3370 / Colo 3371）。
-        let title = controller.roads.indices.contains(controller.selectedRoad)
-            ? Self.roadName(controller.roads[controller.selectedRoad])
-            : String(localized: "线路")
-        Group {
-            if isFullscreen {
-                // 字和箭头取设置里的主题色（LP 7379）：横屏这颗是 UIKit 按钮，
-                // 传 .accentColor 经 UIColor 桥接脱离 SwiftUI 环境，解析不出
-                // AppRoot 设的主题色；显式取调色板，底色仍是浅灰胶囊不动（Colo 7382）。
-                let accent = KazumiPalette.accent(for: colorScheme)
-                SystemMenuButton(
-                    selection: selection,
-                    title: title,
-                    symbol: "",
-                    accessibilityLabel: String(localized: "选择线路"),
-                    tint: accent,
-                    showsChevron: true,
-                    menuTint: accent,
-                    capsule: true
-                )
-            } else {
-                SwiftSelectionMenuButton(
-                    selection: selection,
-                    title: title,
-                    accessibilityLabel: String(localized: "选择线路")
-                )
-            }
-        }
-        .frame(height: 44)
-    }
-
-    /// 当前这条线路有没有名字：没名字时左边要写「线路」占位（LP 5127）。
-    private static func selectedRoadHasNoName(_ controller: PlayerController) -> Bool {
-        guard controller.roads.indices.contains(controller.selectedRoad) else { return true }
-        return controller.roads[controller.selectedRoad].name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
-    }
-
-    /// 线路名照抄来源给的；来源没给名字就只写「线路」，不编号。
-    private static func roadName(_ road: Road) -> String {
-        let name = road.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "线路" : name
-    }
-
-    /// 菜单里那一条：线路名 · N 集（集数拿不到就不标，别写 0）。
-    private static func roadItemTitle(_ road: Road) -> String {
-        let name = roadName(road)
-        return road.data.isEmpty ? name : String(localized: "\(String(describing: name)) · \(String(describing: road.data.count)) 集")
     }
 
     private func switchEpisode(to number: Int, controller: PlayerController) {
@@ -5499,7 +3751,7 @@ struct PlayerScreen: View {
                 return .handled
             }
             if isFullscreen {
-                exitFullscreen(pinTransition: true)
+                exitFullscreen()
                 return .handled
             }
             return .ignored

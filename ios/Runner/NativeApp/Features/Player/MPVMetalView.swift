@@ -69,7 +69,7 @@ final class MPVMetalView: UIView {
 
     var metalLayer: MPVMetalLayer { videoLayer }
 
-    /// 转屏过渡期间钉住的物理 drawable 尺寸（按钮进出全屏时由宿主视图设定）：
+    /// 转屏过渡期间钉住的物理 drawable 尺寸（按钮进全屏时由宿主视图设定）：
     /// 钉住期间 `updateDrawableSize()` 一律写这个值，不跟 bounds 走——
     /// mpv 已按最终尺寸重建好视频输出，转屏动画里画面就是大图，
     /// 靠系统动画平滑缩放。钉法本身是原理推导、未经真机验证；

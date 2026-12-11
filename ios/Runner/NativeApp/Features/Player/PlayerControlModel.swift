@@ -30,4 +30,12 @@ final class PlayerControlModel {
     var isEditingSkipSeconds = false
     var skipSecondsInput = ""
     var skipSecondsError: String?
+
+    func presentSkipSecondsDialog(currentSeconds: Int) {
+        skipSecondsInput = "\(currentSeconds)"
+        skipSecondsError = nil
+        withAnimation(.easeOut(duration: 0.15)) {
+            isEditingSkipSeconds = true
+        }
+    }
 }
