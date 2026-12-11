@@ -104,10 +104,14 @@ struct PlayerControlLayer: View {
                         onPinControlsWhileMenuOpen: onPinControlsWhileMenuOpen
                     ) {
                         PlayerMoreMenu(
-                            menu: menu,
-                            surface: surface,
                             playback: playback,
                             showsInlineSuperResolution: showsInlineSuperResolution,
+                            // 与底栏弹幕设置按钮同一口径：宽栏底栏
+                            // （width >= 600 或非就地全屏）且全屏时底栏有按钮，
+                            // 菜单里就不再放（LP 2026-12-11）。两边不会同时有、
+                            // 也不会同时没有。
+                            showsDanmakuSettings: !(isFullscreen
+                                && (width >= 600 || !usesInlineFullscreen)),
                             toolbarHitSize: toolbarHitSize,
                             l2SymbolSize: l2SymbolSize,
                             colorScheme: colorScheme,

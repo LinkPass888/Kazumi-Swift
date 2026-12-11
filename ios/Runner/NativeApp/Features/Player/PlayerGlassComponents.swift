@@ -69,17 +69,6 @@ struct PlayerBoxModifier: ViewModifier {
     }
 }
 
-/// 系统分享面板：把媒体地址交给别的 App（VLC、Infuse 之类）打开。
-struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 /// 播放器横竖屏共用的弹幕符号：圆角框里两条错落横线代表飞过的弹幕，
 /// 右下角压一颗小齿轮（设置版）。不写汉字，简繁体、字号糊不糊都不用管。
 /// 外框 18.5×15.5、线宽 1.6，跟 18pt Medium 的 `speedometer` / `sidebar.left`

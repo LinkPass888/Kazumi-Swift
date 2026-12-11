@@ -70,6 +70,9 @@ struct CastSheet: View {
     let onSeek: (Double) -> Void
     let position: Double
     let duration: Double
+    /// 全屏抽屉的深色玻璃上：不要页面实底，卡片改半透白
+    /// （LP 2026-12-11）。居中面板为 false。
+    var onGlass = false
     /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
     let onClose: () -> Void
 
@@ -82,9 +85,22 @@ struct CastSheet: View {
 
     private var spacing: CGFloat { 16 }
 
+    /// 卡片底色：居中面板用 groupedRow 实面；深色玻璃上换半透白，
+    /// 玻璃透得出来。
+    private var cardFill: Color {
+        onGlass ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
+            VStack(spacing: 0) {
+                if onGlass {
+                    PlayerDrawerHeader(
+                        title: String(localized: "远程投屏"),
+                        onClose: onClose
+                    )
+                }
+                ScrollView {
                 VStack(alignment: .leading, spacing: spacing) {
                     methodPicker
 
@@ -101,7 +117,11 @@ struct CastSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .background {
+                if !onGlass {
+                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                }
+            }
             // Banner 放在导航栏下面，别盖住居中的标题和右上角关闭按钮。
             .overlay(alignment: .top) {
                 if let banner {
@@ -114,9 +134,12 @@ struct CastSheet: View {
                     )
                 }
             }
+            }
             .navigationTitle("远程投屏")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
             .toolbar {
+                if !onGlass {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         onClose()
@@ -128,6 +151,7 @@ struct CastSheet: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("关闭")
+                }
                 }
             }
         }
@@ -188,7 +212,7 @@ struct CastSheet: View {
             .padding(.vertical, 12)
             .background {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
-                    .fill(KazumiPalette.groupedRow(for: colorScheme))
+                    .fill(cardFill)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
@@ -253,7 +277,7 @@ struct CastSheet: View {
                 .frame(width: 56, height: 56)
                 .background {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
-                        .fill(KazumiPalette.groupedRow(for: colorScheme))
+                        .fill(cardFill)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
@@ -483,7 +507,7 @@ struct CastSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
-                        .fill(highlighted ? accent.opacity(0.12) : KazumiPalette.groupedRow(for: colorScheme))
+                        .fill(highlighted ? accent.opacity(0.12) : cardFill)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
@@ -497,7 +521,7 @@ struct CastSheet: View {
 
     private var deviceBackground: some View {
         RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
-            .fill(KazumiPalette.groupedRow(for: colorScheme))
+            .fill(cardFill)
             .overlay {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
                     .strokeBorder(KazumiPalette.cardStroke(for: colorScheme), lineWidth: 0.5)

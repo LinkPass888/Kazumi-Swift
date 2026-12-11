@@ -8,6 +8,9 @@ import SwiftUI
 struct DanmakuSourceSheet: View {
     let initialKeyword: String
     let currentEpisode: Int
+    /// 全屏抽屉的深色玻璃上：标题行改抽屉式（标题居左、关闭
+    /// 居右），藏掉导航栏（LP 2026-12-11）。居中面板为 false。
+    var onGlass = false
     let onSelectEpisode: (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?
     /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
     let onClose: () -> Void
@@ -23,29 +26,54 @@ struct DanmakuSourceSheet: View {
     init(
         initialKeyword: String,
         currentEpisode: Int = 1,
+        onGlass: Bool = false,
         onSelectEpisode: @escaping (DanmakuEpisode, Int, [DanmakuEpisode]) async -> String?,
         onClose: @escaping () -> Void
     ) {
         self.initialKeyword = initialKeyword
         self.currentEpisode = max(1, currentEpisode)
+        self.onGlass = onGlass
         self.onSelectEpisode = onSelectEpisode
         self.onClose = onClose
         _keyword = State(initialValue: initialKeyword)
     }
 
     var body: some View {
-        Group {
-            if let selectedAnime {
-                episodeContent(selectedAnime)
-            } else {
-                searchContent
+        VStack(spacing: 0) {
+            if onGlass {
+                PlayerDrawerHeader(
+                    title: selectedAnime == nil
+                        ? String(localized: "弹幕检索")
+                        : String(localized: "选择分集"),
+                    onClose: onClose
+                )
+            }
+            Group {
+                if let selectedAnime {
+                    episodeContent(selectedAnime)
+                } else {
+                    searchContent
+                }
             }
         }
         .navigationTitle(selectedAnime == nil ? "弹幕检索" : "选择分集")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
         .toolbar {
+            if !onGlass {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("关闭") { onClose() }
+                // 右上角关闭统一 X 图标（LP 2026-12-11：不要有的写「关闭」有的用 X）。
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("关闭")
+            }
             }
         }
         .overlay {

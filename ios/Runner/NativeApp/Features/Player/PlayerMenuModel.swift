@@ -28,10 +28,6 @@ final class PlayerMenuModel {
     var hideGeneration = 0
     /// 更多菜单里几个「开个页面」的入口，一次只可能有一张。
     var activeSheet: PlayerSheet?
-    /// 从「更多 → 弹幕检索」进来时先暂停；换完或取消，只要离开检索页就续播。
-    var resumesAfterDanmakuSearch = false
-    /// 从「弹幕设置」进来时若正在播放先暂停；关掉弹幕设置后自动续播。
-    var resumesAfterDanmakuSettings = false
     /// 「播放信息」里点了媒体地址后的「已复制」提示，1.2 秒后自动收回。
     var mediaURLCopied = false
     var mediaURLCopiedTask: Task<Void, Never>?

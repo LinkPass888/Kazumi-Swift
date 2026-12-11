@@ -12,6 +12,14 @@ struct SyncPlaySheet: View {
     @Bindable var settings: SettingsStore
     @Binding var isPresented: Bool
     @Bindable var surface: PlayerSurfaceModel
+    /// 全屏抽屉的深色玻璃上：表单行改半透白，不要实底盖住
+    /// 玻璃（LP 2026-12-11）。居中面板为 false、行底色照旧系统。
+    var onGlass = false
+
+    private var rowBackground: Color {
+        // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）。
+        onGlass ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+    }
 
     @State private var syncplay = SyncplayManager.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -23,20 +31,41 @@ struct SyncPlaySheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if syncplay.isConnected {
-                    connectedView
-                } else {
-                    connectForm
+            VStack(spacing: 0) {
+                if onGlass {
+                    PlayerDrawerHeader(
+                        title: syncplay.isConnected
+                            ? String(localized: "房间 · \(syncplay.currentRoom)")
+                            : String(localized: "一起看"),
+                        onClose: { isPresented = false }
+                    )
+                }
+                Group {
+                    if syncplay.isConnected {
+                        connectedView
+                    } else {
+                        connectForm
+                    }
                 }
             }
             .navigationTitle(syncplay.isConnected ? String(localized: "房间 · \(syncplay.currentRoom)") : String(localized: "一起看"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
             .toolbar {
+                if !onGlass {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
+                    // 右上角关闭统一 X 图标（LP 2026-12-11：不要有的写「关闭」有的用 X）。
+                    Button {
                         isPresented = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .regular))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("关闭")
+                }
                 }
             }
         }
@@ -73,6 +102,7 @@ struct SyncPlaySheet: View {
             } footer: {
                 Text("支持标准 Syncplay 协议服务端。可使用官方免注册公共服务器或自建节点。")
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 TextField("我的昵称", text: $settings.syncPlayUsername)
@@ -89,6 +119,7 @@ struct SyncPlaySheet: View {
             } footer: {
                 Text("与好友输入完全相同的房间名与口令即可加入同一房间，播放与拖拽自动同步。")
             }
+            .listRowBackground(rowBackground)
 
             if let error = syncplay.errorMessage {
                 Section {
@@ -96,6 +127,7 @@ struct SyncPlaySheet: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                .listRowBackground(rowBackground)
             }
 
             Section {
@@ -123,6 +155,7 @@ struct SyncPlaySheet: View {
                     settings.syncPlayRoom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }
+            .listRowBackground(rowBackground)
         }
     }
 
@@ -157,6 +190,7 @@ struct SyncPlaySheet: View {
             } header: {
                 Text("当前连接状态")
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 if syncplay.members.isEmpty {
@@ -195,6 +229,7 @@ struct SyncPlaySheet: View {
             } header: {
                 Text("房间成员（\(max(1, syncplay.members.count)) 人）")
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 Button(role: .destructive) {
@@ -208,6 +243,7 @@ struct SyncPlaySheet: View {
                     }
                 }
             }
+            .listRowBackground(rowBackground)
         }
     }
 

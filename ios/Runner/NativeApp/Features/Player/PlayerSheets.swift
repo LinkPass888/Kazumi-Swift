@@ -2,8 +2,8 @@
 //  PlayerSheets.swift
 //  Kazumi
 //
-//  从 PlayerScreen.swift 抽出：投屏、外部播放与播放信息三个弹窗
-//  （投屏/播放信息居中面板呈现，外部播放仍是系统分享 sheet）。
+//  从 PlayerScreen.swift 抽出：投屏与播放信息两个弹窗
+//  （居中面板呈现）。
 //  PlayerScreen 只传 surface、菜单状态、媒体地址与方向结果；
 //  弹窗内的版面、文案、复制提示与关闭行为一行未改。
 //
@@ -14,6 +14,8 @@ import UIKit
 struct PlayerCastSheetView: View {
     var surface: PlayerSurfaceModel
     var mediaURL: String?
+    /// 全屏抽屉的深色玻璃上（见 CastSheet.onGlass）。
+    var onGlass = false
     var onClose: () -> Void
 
     /// 远程投屏：AirPlay / DLNA 二选一，版面见 `CastSheet`（design-cast.md）。
@@ -25,24 +27,9 @@ struct PlayerCastSheetView: View {
             onSeek: { surface.seek(to: $0) },
             position: surface.currentTime,
             duration: surface.duration,
+            onGlass: onGlass,
             onClose: onClose
         )
-    }
-}
-
-struct PlayerExternalPlaySheet: View {
-    var mediaURL: String?
-
-    /// 外部播放：把这一集的地址交给系统分享面板，装了 VLC、Infuse 这类播放器就能在那里打开。
-    @ViewBuilder
-    var body: some View {
-        if let urlString = mediaURL, let url = URL(string: urlString) {
-            ShareSheet(items: [url])
-                .presentationDetents([.medium, .large])
-        } else {
-            ContentUnavailableView("还没有解析出地址", systemImage: "play.slash")
-                .presentationDetents([.height(200)])
-        }
     }
 }
 
@@ -51,6 +38,8 @@ struct PlayerVideoInfoSheet: View {
     var menu: PlayerMenuModel
     var mediaURL: String?
     var superResolutionTitle: String
+    /// 全屏抽屉的深色玻璃上：不要页面实底（LP 2026-12-11）。
+    var onGlass = false
     var onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -74,8 +63,20 @@ struct PlayerVideoInfoSheet: View {
             ("超分辨率", String(localized: "\(String(describing: superResolutionTitle)) · \(String(describing: surface.appliedShaderCount())) 颗着色器（已挂）")),
         ]
         return NavigationStack {
-            ScrollView {
+            VStack(spacing: 0) {
+                if onGlass {
+                    PlayerDrawerHeader(
+                        title: String(localized: "播放信息"),
+                        onClose: onClose
+                    )
+                }
+                ScrollView {
                 VStack(spacing: 0) {
+                    // 媒体地址放最上面（LP 2026-12-11），点按复制不变；
+                    // 其余信息行顺序不变。
+                    mediaURLRow(mediaURL)
+                    Divider()
+                        .padding(.leading, 16)
                     ForEach(rows.indices, id: \.self) { index in
                         if index > 0 {
                             Divider()
@@ -83,17 +84,21 @@ struct PlayerVideoInfoSheet: View {
                         }
                         infoRow(rows[index])
                     }
-                    Divider()
-                        .padding(.leading, 16)
-                    mediaURLRow(mediaURL)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 20)
             }
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .background {
+                if !onGlass {
+                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                }
+            }
+            }
             .navigationTitle("播放信息")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
             .toolbar {
+                if !onGlass {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         onClose()
@@ -105,6 +110,7 @@ struct PlayerVideoInfoSheet: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("关闭")
+                }
                 }
             }
         }

@@ -45,6 +45,13 @@ struct PlayerScreen: View {
     @State private var proxyURL: String?
     /// 画面量出来的宽度：底栏宽窄断点与左栏画面比例均按左栏局部几何判断。
     @State private var surfaceWidth: CGFloat = 0
+    /// 当前弹窗打开那一刻是不是全屏：全屏打开用选集抽屉样式、非全屏
+    /// 用居中面板（LP 2026-12-11）。打开时定格，呈现期间转屏退出
+    /// 全屏不中途换外壳，免得面板内容状态被重建清掉。
+    @State private var sheetPresentedInFullscreen = false
+    /// 全屏抽屉关闭动画进行中：closeSheet 先置位让抽屉滑出，
+    /// 0.12 秒后再置空 activeSheet 真正 dismiss cover。
+    @State private var sheetClosing = false
     /// 播放区所在容器的尺寸（全屏时要按它铺满，见 `boxAspectRatio`）。
     @State private var containerSize: CGSize = .zero
     /// 播放页四周的安全区内缩（全屏时画面要绕过刘海，按它算窗口尺寸）。
@@ -351,27 +358,35 @@ struct PlayerScreen: View {
         // （LP 2026-12-11 真机反馈）。cover 是独立呈现层，不参与
         // 播放页布局，内容回到跟原来 sheet 一样的呈现语义；开合
         // 动画关掉系统那套滑动，面板自己淡入缩放（见
-        // PlayerCenteredPanel）。外部播放是系统分享面板，改不了
-        // 形态，仍走 sheet。关闭后的恢复播放与控制层计时统一在
-        // activeSheet 的 onChange 里处理，面板点外/关闭按钮与分享
-        // 面板下滑都汇到 activeSheet 置 nil 这一条路。
+        // PlayerCenteredPanel）。关闭后的控制层计时统一在
+        // activeSheet 的 onChange 里处理，面板点外/关闭按钮都汇到
+        // activeSheet 置 nil 这一条路。
         .fullScreenCover(item: Binding(
-            get: { menu.activeSheet != .externalPlay ? menu.activeSheet : nil },
+            get: { menu.activeSheet },
             set: { if $0 == nil { menu.activeSheet = nil } }
         )) { sheet in
-            PlayerCenteredPanel(
-                screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
-                onClose: { closeSheet() }
-            ) {
-                sheetContent(sheet)
+            // 全屏打开的弹窗改选集抽屉样式，非全屏保持居中六成宽
+            // （LP 2026-12-11）；形态按打开那一刻定格。
+            if sheetPresentedInFullscreen {
+                PlayerSheetDrawer(
+                    surfaceWidth: surfaceWidth,
+                    fullscreenBottomPadding: fullscreenBottomPadding,
+                    controlTrailingPadding: controlTrailingPadding,
+                    isClosing: sheetClosing,
+                    onClose: { closeSheet() }
+                ) {
+                    sheetContent(sheet, isFullscreenDrawer: true)
+                }
+                .presentationBackground(.clear)
+            } else {
+                PlayerCenteredPanel(
+                    screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                    onClose: { closeSheet() }
+                ) {
+                    sheetContent(sheet, isFullscreenDrawer: false)
+                }
+                .presentationBackground(.clear)
             }
-            .presentationBackground(.clear)
-        }
-        .sheet(item: Binding(
-            get: { menu.activeSheet == .externalPlay ? PlayerSheet.externalPlay : nil },
-            set: { if $0 == nil { menu.activeSheet = nil } }
-        )) { sheet in
-            sheetContent(sheet)
         }
     }
 
@@ -451,25 +466,11 @@ struct PlayerScreen: View {
             }
         }
         .onChange(of: menu.activeSheet) { previousSheet, sheet in
-            if sheet == .danmakuSettings {
-                if surface.isPlaying {
-                    menu.resumesAfterDanmakuSettings = true
-                    surface.pause()
-                }
-            }
             // 弹窗关闭（居中面板点外/关闭按钮、分享面板下滑、程序化置 nil
-            // 都走这里）：恢复控制层自动隐藏计时，弹幕检索/设置打开时
-            // 暂停的播放照旧续上。等价于原来 sheet 的 onDismiss。
+            // 都走这里）：只恢复控制层自动隐藏计时。打开弹幕设置/弹幕
+            // 检索不再自动暂停、关闭也不自动恢复（LP 2026-12-11）。
             if previousSheet != nil, sheet == nil {
                 scheduleControlsHide()
-                if menu.resumesAfterDanmakuSearch {
-                    menu.resumesAfterDanmakuSearch = false
-                    surface.play()
-                }
-                if menu.resumesAfterDanmakuSettings {
-                    menu.resumesAfterDanmakuSettings = false
-                    surface.play()
-                }
             }
         }
         .onChange(of: controller?.danmakuStatus) { _, status in
@@ -700,8 +701,7 @@ struct PlayerScreen: View {
             // 关掉侧滑返回、让呈现层和页面生命周期纠缠，退出重进
             // 可能叠出两个播放页（LP 2026-12-11 真机反馈）。
             menu.activeSheet = nil
-            menu.resumesAfterDanmakuSearch = false
-            menu.resumesAfterDanmakuSettings = false
+            sheetClosing = false
             if isPlaybackFailed {
                 SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
             }
@@ -764,18 +764,35 @@ struct PlayerScreen: View {
                                          details: details.isEmpty ? state : "\(state) \(details)")
     }
 
-    /// 各种弹窗页面的内容（居中面板，外部播放除外）。抽成方法是因为
+    /// 各种弹窗页面的内容（居中面板）。抽成方法是因为
     /// 原来这段 switch 直接写在 `.sheet` 里，修饰符链一长，编译器的
     /// 类型检查就超时了。
     @ViewBuilder
-    private func sheetContent(_ sheet: PlayerSheet) -> some View {
+    private func sheetContent(_ sheet: PlayerSheet, isFullscreenDrawer: Bool) -> some View {
         switch sheet {
         case .danmakuSettings:
             NavigationStack {
-                DanmakuSettingsScreen()
+                VStack(spacing: 0) {
+                    // 全屏抽屉：标题居左、关闭居右，与选集抽屉顶行
+                    // 一致，内容自带导航栏藏掉（LP 2026-12-11）；
+                    // 非全屏居中面板保持导航栏标题 + X 不变。
+                    if isFullscreenDrawer {
+                        PlayerDrawerHeader(
+                            title: String(localized: "弹幕设置"),
+                            onClose: { closeSheet() }
+                        )
+                    }
+                    // 全屏抽屉里的弹幕设置精简：只留关键词屏蔽与外观
+                    // 自定义（LP 2026-12-11）；非全屏保持完整。
+                    DanmakuSettingsScreen(
+                        isSlim: isFullscreenDrawer,
+                        onClose: isFullscreenDrawer ? { closeSheet() } : nil
+                    )
                     .navigationTitle("弹幕设置")
                     .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(isFullscreenDrawer ? .hidden : .visible, for: .navigationBar)
                     .toolbar {
+                        if !isFullscreenDrawer {
                         // 右上角关闭：跟下滑关闭是同一个动作。标题居中，
                         // 左边不放东西，也不再加「取消」（Colo 2026-10-27）。
                         ToolbarItem(placement: .topBarTrailing) {
@@ -792,7 +809,9 @@ struct PlayerScreen: View {
                             }
                             .accessibilityLabel("关闭")
                         }
+                        }
                     }
+                }
             }
             .environment(settings)
             .environment(environment.router)
@@ -801,14 +820,13 @@ struct PlayerScreen: View {
                 DanmakuSourceSheet(
                     initialKeyword: danmakuInitialKeyword,
                     currentEpisode: controller?.currentEpisode ?? episode,
+                    onGlass: isFullscreenDrawer,
                     onSelectEpisode: applyManualDanmaku,
                     onClose: { closeSheet() }
                 )
             }
         case .airPlay:
-            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onClose: { closeSheet() })
-        case .externalPlay:
-            PlayerExternalPlaySheet(mediaURL: controllerURLString)
+            PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onGlass: isFullscreenDrawer, onClose: { closeSheet() })
         case .syncPlay:
             SyncPlaySheet(
                 settings: settings,
@@ -816,7 +834,8 @@ struct PlayerScreen: View {
                     get: { menu.activeSheet == .syncPlay },
                     set: { if !$0 { closeSheet() } }
                 ),
-                surface: surface
+                surface: surface,
+                onGlass: isFullscreenDrawer
             )
         case .videoInfo:
             PlayerVideoInfoSheet(
@@ -824,6 +843,7 @@ struct PlayerScreen: View {
                 menu: menu,
                 mediaURL: controllerURLString,
                 superResolutionTitle: settings.playbackSuperResolutionMode.title,
+                onGlass: isFullscreenDrawer,
                 onClose: { closeSheet() }
             )
         }
@@ -2111,35 +2131,47 @@ struct PlayerScreen: View {
 
     private func openSheet(_ sheet: PlayerSheet) {
         showControls()
-        if sheet == .danmakuSettings {
-            if surface.isPlaying {
-                menu.resumesAfterDanmakuSettings = true
-                surface.pause()
-            } else {
-                menu.resumesAfterDanmakuSettings = false
-            }
-        }
+        sheetPresentedInFullscreen = isFullscreen
+        // 打开弹幕设置/弹幕检索不再自动暂停（LP 2026-12-11：会和手动
+        // 暂停冲突）。播放状态完全由用户手动控制，关面板也不自动恢复。
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
-            if sheet == .externalPlay {
+            // 居中面板不要系统 cover 的上滑动画：关掉呈现动画，
+            // 面板自己淡入缩放。
+            sheetClosing = false
+            withTransaction(Transaction(animation: nil)) {
                 menu.activeSheet = sheet
-            } else {
-                // 居中面板不要系统 cover 的上滑动画：关掉呈现动画，
-                // 面板自己淡入缩放。外部播放的分享 sheet 保留原动画。
-                withTransaction(Transaction(animation: nil)) {
-                    menu.activeSheet = sheet
-                }
             }
         }
     }
 
-    /// 关居中面板：收键盘 + 无动画置空 activeSheet（系统 cover 的
-    /// 下滑动画关掉，面板直接消失）。恢复播放与控制层计时在
-    /// activeSheet 的 onChange 里统一处理。
+    /// 关面板：收键盘 + 置空 activeSheet（系统 cover 的下滑动画
+    /// 关掉）。非全屏居中面板直接消失；全屏抽屉先滑出（与选集
+    /// 菜单同一套 0.12 秒 easeOut，黑幕同步淡出），动画完再置空
+    /// dismiss cover。所有关闭入口（黑幕、右上角 X、面板内程序化
+    /// 关闭）都汇到这里，滑出只有一条路；退出播放页走 onDisappear
+    /// 直接置空，不等动画。控制层计时在 activeSheet 的 onChange
+    /// 里统一处理。
     private func closeSheet() {
+        guard !sheetClosing else { return }
         dismissKeyboard()
-        withTransaction(Transaction(animation: nil)) {
-            menu.activeSheet = nil
+        guard sheetPresentedInFullscreen, let sheet = menu.activeSheet else {
+            withTransaction(Transaction(animation: nil)) {
+                menu.activeSheet = nil
+            }
+            return
+        }
+        sheetClosing = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            // 期间页面已退出（onDisappear 置空）或已换了别的面板，
+            // 就别再动 activeSheet；sheetClosing 照常复位。
+            if menu.activeSheet == sheet {
+                withTransaction(Transaction(animation: nil)) {
+                    menu.activeSheet = nil
+                }
+            }
+            sheetClosing = false
         }
     }
 

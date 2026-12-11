@@ -72,7 +72,6 @@ enum PlayerSheet: String, Identifiable {
     case danmakuSettings
     case danmakuSource
     case airPlay
-    case externalPlay
     case syncPlay
     case videoInfo
 

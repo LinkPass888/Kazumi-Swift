@@ -10,13 +10,30 @@
 import SwiftUI
 
 struct DanmakuShieldScreen: View {
+    /// 全屏抽屉的深色玻璃上：不要页面实底，卡片改半透白
+    /// （LP 2026-12-11）。设置页与居中面板为 false。
+    var onGlass = false
+    /// 全屏抽屉关闭回调：标题行 X 用，与黑幕点按同一条滑出
+    /// 路径。设置页与居中面板为 nil，标题行不出现。
+    var onClose: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @State private var rules: [String] = []
     @State private var newRule = ""
     @State private var isRegex = false
 
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
+            // 全屏抽屉子页：返回箭头 + 标题居左、关闭居右，
+            // 与抽屉根页标题行一致，导航栏藏掉不再浮材质底。
+            if onGlass, let onClose {
+                PlayerDrawerHeader(
+                    title: String(localized: "弹幕屏蔽"),
+                    onClose: onClose,
+                    onBack: { dismiss() }
+                )
+            }
+            ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
 
@@ -31,10 +48,7 @@ struct DanmakuShieldScreen: View {
                             .autocorrectionDisabled()
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
-                            .background(
-                                // Colo 3532：灰底页面的输入框只留 groupedRow 实面，不描边。
-                                KazumiPalette.cardShape(cornerRadius: 12, scheme: colorScheme, bordered: false)
-                            )
+                            .background { cardBackground }
 
                         Toggle("正则", isOn: $isRegex)
                             .labelsHidden()
@@ -67,12 +81,30 @@ struct DanmakuShieldScreen: View {
         }
         // 顶部滚动边缘：渐进模糊（.soft），不另外加材质或底色。
         .scrollEdgeEffectStyle(.soft, for: .top)
-        // Colo 3532：二级页统一用分组页底。
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+        // Colo 3532：二级页统一用分组页底；玻璃上不要底色。
+        .background {
+            if !onGlass {
+                KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+            }
+        }
+        }
         .navigationTitle("弹幕屏蔽")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(onGlass && onClose != nil ? .hidden : .visible, for: .navigationBar)
         .task {
             loadRules()
+        }
+    }
+
+    /// 输入框与规则行的底：灰底页面只留 groupedRow 实面、不描边
+    /// （Colo 3532）；深色玻璃上换半透白，玻璃透得出来。
+    @ViewBuilder
+    private var cardBackground: some View {
+        if onGlass {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        } else {
+            KazumiPalette.cardShape(cornerRadius: 12, scheme: colorScheme, bordered: false)
         }
     }
 
@@ -117,9 +149,7 @@ struct DanmakuShieldScreen: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
-                    .background(
-                        KazumiPalette.cardShape(cornerRadius: 12, scheme: colorScheme, bordered: false)
-                    )
+                    .background { cardBackground }
                 }
             }
         }

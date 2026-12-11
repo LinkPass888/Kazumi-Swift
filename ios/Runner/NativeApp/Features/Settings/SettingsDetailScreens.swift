@@ -22,6 +22,9 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
     /// 收 LocalizedStringKey：`navigationTitle` 只有拿到 key 才会查目录
     /// （Ato 6442 第一步）。
     let title: LocalizedStringKey
+    /// 全屏抽屉的深色玻璃上（弹幕设置精简版）：不要页面实底，
+    /// 玻璃透出来（LP 2026-12-11）。设置页与居中面板为 false。
+    var onGlass = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -40,13 +43,17 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
             // 这里换成分组页底 #F2F2F7／深色 #121212（OLED 开时纯黑）；
             // 条目色原本不另外给——Form 的分组行本来就是白／#1C1C1E，跟规格同值。
             // Colo 3532：改为各 Section 显式给 groupedRow，不再依赖系统动态行色。
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .background {
+                if !onGlass {
+                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                }
+            }
     }
 }
 
 extension View {
-    func kazumiSettingsDetail(_ title: LocalizedStringKey) -> some View {
-        modifier(KazumiSettingsDetailStyle(title: title))
+    func kazumiSettingsDetail(_ title: LocalizedStringKey, onGlass: Bool = false) -> some View {
+        modifier(KazumiSettingsDetailStyle(title: title, onGlass: onGlass))
     }
 }
 
@@ -374,6 +381,18 @@ private struct DanmakuRequestHeaderRow: Identifiable {
 }
 
 struct DanmakuSettingsScreen: View {
+    /// 精简版（全屏抽屉）：只保留关键词屏蔽、弹幕显示与弹幕样式；
+    /// 弹幕来源、自定义 API、恢复默认设置只在完整版出现。底层功能
+    /// 与设置存储不动，非全屏与设置页仍是完整版。
+    var isSlim = false
+    /// 全屏抽屉关闭回调：转发给关键词屏蔽子页的标题行 X，
+    /// 与黑幕点按同一条滑出路径。设置页与居中面板为 nil。
+    var onClose: (() -> Void)? = nil
+    /// 行底色：全屏抽屉在深色玻璃上用半透白，不要实底盖住玻璃；
+    /// 完整版照旧 groupedRow。
+    private var rowBackground: Color {
+        isSlim ? Color.white.opacity(0.08) : KazumiPalette.groupedRow(for: colorScheme)
+    }
     @Environment(SettingsStore.self) private var settings
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
@@ -391,6 +410,9 @@ struct DanmakuSettingsScreen: View {
 
     var body: some View {
         Form {
+            // 全屏抽屉精简版（isSlim）只留关键词屏蔽与外观自定义，
+            // 弹幕来源/自定义 API/恢复默认不进全屏面板（LP 2026-12-11）。
+            if !isSlim {
             // 三路来源都只是内容筛选开关。DanDanPlay 返回的每条弹幕自带来路标记，
             // 这三颗就是按标记筛——关掉的那一路不画。接口凭据在页面底部单独配置。
             Section("弹幕来源") {
@@ -405,17 +427,18 @@ struct DanmakuSettingsScreen: View {
                         Label("弹弹play", systemImage: "bubble.left.and.bubble.right")
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            }
             }
             Section {
                 Group {
                     NavigationLink {
-                        DanmakuShieldScreen()
+                        DanmakuShieldScreen(onGlass: isSlim, onClose: onClose)
                     } label: {
                         Label("关键词屏蔽", systemImage: "eye.slash")
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
             } footer: {
                 Text("按关键词过滤掉不想看的弹幕，规则可同步到 WebDAV。")
             }
@@ -450,7 +473,7 @@ struct DanmakuSettingsScreen: View {
                     Toggle("弹幕叠加绘制", isOn: massiveBinding)
                     Toggle("弹幕去重", isOn: dedupBinding)
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
             }
             Section("弹幕样式") {
                 Group {
@@ -485,8 +508,9 @@ struct DanmakuSettingsScreen: View {
                         step: 0.05
                     )
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
             }
+            if !isSlim {
             Section {
                 Group {
                     // LP 7041：API 地址常驻，右侧一颗回退符号把自定义 API 清回安装包内置。
@@ -574,7 +598,7 @@ struct DanmakuSettingsScreen: View {
                                 .frame(height: 40)
                             }
                             .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                            .listRowBackground(rowBackground)
                         }
                         // LP 7113：系统原生上下拖动。这个 SDK 的 ForEach 上没有 .editActions
                         // （绑定版/非绑定版都报 no member，两轮构建证实），常驻 editMode 方案
@@ -597,7 +621,7 @@ struct DanmakuSettingsScreen: View {
                         }
                         .buttonStyle(.borderless)
                         .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20))
-                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                        .listRowBackground(rowBackground)
 
                         if let danmakuAPIConfigError {
                             Text(danmakuAPIConfigError)
@@ -621,7 +645,7 @@ struct DanmakuSettingsScreen: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(isDanmakuAPITesting)
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
             } header: {
                 Text("自定义弹幕接口")
             } footer: {
@@ -636,13 +660,14 @@ struct DanmakuSettingsScreen: View {
                         Text("恢复默认设置")
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            }
             }
             // 页脚那句「将相关设置恢复为默认值」删了（Camo 3510）：点下去弹的确认框里就是这句，
             // 行里再说一遍是重复。
         }
-        .kazumiSettingsDetail("弹幕设置")
-        .onAppear { prefillDanmakuAPIConfig() }
+        .kazumiSettingsDetail("弹幕设置", onGlass: isSlim)
+        .onAppear { if !isSlim { prefillDanmakuAPIConfig() } }
         .confirmationDialog(
             "恢复默认弹幕设置",
             isPresented: $isConfirmingRestore,

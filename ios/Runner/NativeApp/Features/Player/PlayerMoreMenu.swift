@@ -12,12 +12,14 @@
 import SwiftUI
 
 /// 「更多」菜单（L2 常驻工具栏层级，§5 / §6）：
-/// 统一收纳弹幕设置、弹幕检索、片头快进（及秒数设置）、视频比例、定时关闭、播放信息、投屏、外部播放与一起看。
+/// 统一收纳弹幕设置、弹幕检索、片头快进（及秒数设置）、视频比例、定时关闭、播放信息、投屏与一起看。
 struct PlayerMoreMenu: View {
-    var menu: PlayerMenuModel
-    var surface: PlayerSurfaceModel
     var playback: PlayerPlaybackModel
     var showsInlineSuperResolution: Bool
+    /// 菜单里要不要放「弹幕设置」：底栏已有弹幕设置按钮时菜单里不再重复放
+    /// （LP 2026-12-11，和原来一致）。判定与底栏按钮出现条件对齐，
+    /// 由 PlayerControlLayer 按同一口径算好传入。
+    var showsDanmakuSettings: Bool
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
     /// 由 PlayerScreen 传入它那一层的 colorScheme（画面区内强制深色，
@@ -48,22 +50,31 @@ struct PlayerMoreMenu: View {
     }
 
     private var moreMenuItems: [SystemMenuButton.Item] {
-        var items: [SystemMenuButton.Item] = [
-            SystemMenuButton.Item(
-                title: String(localized: "弹幕设置"),
-                symbol: "captions.bubble",
-                symbolImage: PlayerDanmakuSettingsIcon.image(colorScheme: colorScheme)
-            ) {
-                onCloseMenu()
-                onOpenSheet(.danmakuSettings)
-            },
+        var items: [SystemMenuButton.Item] = []
+
+        // 横屏全屏底栏已有弹幕设置按钮，菜单里不再重复（LP 2026-12-11）；
+        // 竖屏/非全屏底栏没有，靠菜单进。
+        if showsDanmakuSettings {
+            items.append(
+                SystemMenuButton.Item(
+                    title: String(localized: "弹幕设置"),
+                    symbol: "captions.bubble",
+                    symbolImage: PlayerDanmakuSettingsIcon.image(colorScheme: colorScheme)
+                ) {
+                    onCloseMenu()
+                    onOpenSheet(.danmakuSettings)
+                }
+            )
+        }
+
+        items.append(
             SystemMenuButton.Item(title: String(localized: "弹幕检索"), symbol: "bubble.left.and.bubble.right") {
+                // 打开弹幕检索不再自动暂停（LP 2026-12-11：会和手动暂停冲突，
+                // 关面板自动恢复会把手动暂停也恢复掉）。播放状态只由用户手动控制。
                 onCloseMenu()
-                menu.resumesAfterDanmakuSearch = true
-                surface.pause()
                 onOpenSheet(.danmakuSource)
-            },
-        ]
+            }
+        )
 
         // 紧凑底栏不单摆超分键，窄窗口桌面端底栏收起超分时同样可从「更多」直达。
         if !showsInlineSuperResolution {
@@ -102,10 +113,6 @@ struct PlayerMoreMenu: View {
             SystemMenuButton.Item(title: String(localized: "远程投屏"), symbol: "airplayvideo") {
                 onCloseMenu()
                 onOpenSheet(.airPlay)
-            },
-            SystemMenuButton.Item(title: String(localized: "外部播放"), symbol: "arrow.up.forward.app") {
-                onCloseMenu()
-                onOpenSheet(.externalPlay)
             },
             SystemMenuButton.Item(
                 title: SyncplayManager.shared.isConnected
