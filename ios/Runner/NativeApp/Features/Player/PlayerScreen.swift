@@ -225,7 +225,12 @@ struct PlayerScreen: View {
                             sawLandscape = true
                             landscapeExitTask?.cancel()
                             landscapeExitTask = nil
-                            surface.requestRender()
+                            // 不在这里立即重建视频输出：转屏途中尺寸会连续报
+                            // 多次，每次都重建 VO 会掉帧，内核还会短暂报
+                            // seeking / core-idle，界面就闪「正在跳转…」。
+                            // 容器 layout 已即时同步 drawableSize（旧帧按
+                            // resizeAspect 保持比例，不拉伸），VO 重建交给
+                            // 容器 180ms 去抖，尺寸稳定后只重建一次。
                         } else if !usesInlineFullscreen, isFullscreen, sawLandscape {
                             sawLandscape = false
                             // 只等一个很短的防抖：转屏动画途中会报几帧中间尺寸，
@@ -380,11 +385,12 @@ struct PlayerScreen: View {
             }
         }
         // 退出全屏时把选集窗口收掉：它只属于横屏，留着会压在竖屏的选集区上。
+        // 进出全屏不立即重建视频输出，理由同上 onChange(of: proxy.size)：
+        // 容器去抖后只重建一次，这里立即调用只会绕过去抖、转屏途中多建几次。
         .onChange(of: isFullscreen) { _, fullscreen in
             if !fullscreen, episodes.showsEpisodesPanel {
                 closeEpisodesPanel()
             }
-            surface.requestRender()
         }
         .onChange(of: controller?.phase) { _, phase in
             if phase == .ready {

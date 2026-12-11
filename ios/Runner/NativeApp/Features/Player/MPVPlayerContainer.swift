@@ -74,6 +74,9 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
     /// 上一次已触发 VO 重建时的物理 drawable 尺寸：避免转屏途中连续重建多次 VO。
     private var committedDrawableSize: CGSize = .zero
     /// 尺寸稳定后去抖重配视频输出（180ms），确保转屏过渡完成后仅重建 1 次。
+    /// 这是转屏时唯一的 VO 重建路径：播放页不要再在进出全屏 / 检测到横屏时
+    /// 立即调用引擎的 `requestRender()` 绕过去抖，那样转屏途中会连建多次、
+    /// 掉帧，内核还会短暂报 seeking / core-idle 让加载提示误闪。
     private var pendingSizeCommit: Task<Void, Never>?
 
     private func scheduleSizeCommit() {

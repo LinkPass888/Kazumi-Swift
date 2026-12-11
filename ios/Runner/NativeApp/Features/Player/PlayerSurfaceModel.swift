@@ -70,7 +70,17 @@ final class PlayerSurfaceModel {
     private(set) var hasStartedPlayback = false
     /// 当前下载速度（字节/秒），加载符号下面那行网速。平滑过，不然一秒跳四个数字。
     private(set) var downloadSpeed: Double = 0
-    /// 内核正在 seek（拖进度、换集）。
+    /// seeking 连续持续的快照拍数（快照 4Hz，一拍 250ms）。
+    ///
+    /// 转屏重建视频输出那一下内核会短暂报 seeking，单拍直通界面就闪
+    /// 「正在跳转…」（全屏/小屏来回切时，播的还是离线视频）。攒够 2 拍
+    /// （约 0.5 秒）才算真跳转：比 `isStalled` 的 3 拍少一拍，因为拖进度 /
+    /// 双击快进时用户正盯着画面，圈晚 0.75 秒才出来会显得迟钝；真 seek
+    /// 是持续的，晚一拍亮圈不影响判断。
+    private static let seekDebounceSnapshots = 2
+    @ObservationIgnored private var consecutiveSeekingSnapshots = 0
+    /// 内核正在 seek（拖进度、换集），防抖后的值，见 `seekDebounceSnapshots`。
+    /// 快照里的原始 seeking 只在 `handle(snapshot:)` 内部用，不直接喂界面。
     private(set) var isSeeking = false
     /// 上一帧内核报的 `pause` / `core-idle`：只在真的变了的时候写一行日志。
     private var lastCorePaused = false
@@ -212,11 +222,6 @@ final class PlayerSurfaceModel {
     /// 画中画在跑的时候不要上锁：它的帧正是靠这条渲染路径出的。
     func setRenderingLocked(_ locked: Bool) {
         engine?.setRenderingLocked(locked)
-    }
-
-    /// 请求重新出图并按当前图层尺寸重构交换链（转屏完成、退出/进入全屏等突变时使用）。
-    func requestRender() {
-        engine?.requestRender()
     }
 
     /// 抓当前这一帧（截图）。mpv 的 `screenshot-raw` 直接给解码后的原始帧，
@@ -361,6 +366,8 @@ final class PlayerSurfaceModel {
             bufferedRefreshTick = 0
             consecutiveIdleSnapshots = 0
             setIfChanged(\.debouncedCoreIdle, to: false)
+            consecutiveSeekingSnapshots = 0
+            setIfChanged(\.isSeeking, to: false)
             setIfChanged(\.hasFirstFrame, to: false)
             setIfChanged(\.hasStartedPlayback, to: false)
             didReportPlaybackStarted = false
@@ -379,7 +386,15 @@ final class PlayerSurfaceModel {
         // 内核没在走有三种：正在缓冲/卡住（idle 但没暂停）、被暂停（用户或系统）、
         // 还没起播。只有第二种才算暂停，第一种要留给界面转加载圈。
         setIfChanged(\.corePaused, to: snapshot.isPaused)
-        setIfChanged(\.isSeeking, to: snapshot.isSeeking)
+        // 防抖：转屏重建 VO 那一下内核会短暂报 seeking，单拍直通就闪
+        // 「正在跳转…」。连续 2 拍（约 0.5 秒）才算真跳转；seek 一停，
+        // 下一拍就清零收圈，不拖尾。
+        if snapshot.isSeeking {
+            consecutiveSeekingSnapshots &+= 1
+        } else {
+            consecutiveSeekingSnapshots = 0
+        }
+        setIfChanged(\.isSeeking, to: consecutiveSeekingSnapshots >= Self.seekDebounceSnapshots)
         // 内核自己停下来（或者自己进 idle）也要留一行：真机上「回前台停着、
         // 又不转圈」这种，圈不转就说明 `isStalled` 是 false，也就是内核的
         // `pause` 或 `idle` 为真——而这两件事都不是我们主动做的。
@@ -630,6 +645,7 @@ final class PlayerSurfaceModel {
         bufferedRefreshTick = 0
         consecutiveIdleSnapshots = 0
         debouncedCoreIdle = false
+        consecutiveSeekingSnapshots = 0
         isReady = false
         hasFirstFrame = false
         hasStartedPlayback = false
@@ -661,6 +677,8 @@ final class PlayerSurfaceModel {
         loadPhase = .opening
         consecutiveIdleSnapshots = 0
         debouncedCoreIdle = false
+        consecutiveSeekingSnapshots = 0
+        isSeeking = false
         downloadSpeed = 0
         // 原位重连的 start=<time> 几乎不让媒体时间跳变，PiP 不会触发跳变兜底；
         // 这里直接告诉它重锚一次，别让小窗抱着上一轮的 PTS / host time。
