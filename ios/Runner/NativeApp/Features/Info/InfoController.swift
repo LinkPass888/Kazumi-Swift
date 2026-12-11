@@ -8,6 +8,7 @@
 //  * 选源复用 PluginSearchService，对全部已装规则并发检索。
 //
 
+import Foundation
 import Observation
 
 @MainActor
