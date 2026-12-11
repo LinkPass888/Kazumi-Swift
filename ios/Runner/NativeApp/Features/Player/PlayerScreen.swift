@@ -64,10 +64,10 @@ struct PlayerScreen: View {
     /// 上一次转屏请求的结果，显示在「播放信息」里（Colo 2026-10-28）：
     /// 分得清是系统没给（被拒＋原因），还是我们没请求（一直「未请求」）。
     @State private var lastOrientationResult = String(localized: "未请求")
+    /// 弹幕输入中（键盘上方附件栏输入框聚焦，见
+    /// PlayerDanmakuField）：控制层不自动隐藏、键盘期间
+    /// 冻结几何、点画面收键盘都读它。
     @FocusState private var danmakuFieldFocused: Bool
-    /// 底栏弹幕输入聚焦时的键盘高：见 PlayerKeyboardLiftTracker。
-    /// 底栏靠它算抬多高，播放器尺寸不动。
-    @State private var danmakuKeyboardHeight: CGFloat = 0
 
     /// 播放器画面区在窗口坐标系（`.global`）下的矩形，供非全屏原生侧滑返回避让。
     @State private var playerAreaWindowFrame: CGRect = .zero
@@ -113,6 +113,13 @@ struct PlayerScreen: View {
     /// （Colo 7725 §4.2 A）。compact（手机、外屏）保持原来的横屏全屏。
     private var usesInlineFullscreen: Bool { horizontalSizeClass == .regular }
 
+    /// 键盘可能在场的三处输入：弹幕输入、五弹窗、跳秒对话框。
+    /// 期间冻结容器几何记录（见 recordSafeAreaGeometry），舞台
+    /// 尺寸口径不随键盘与 Home 指示条回来而变。
+    private var keyboardInputActive: Bool {
+        danmakuFieldFocused || menu.activeSheet != nil || controls.isEditingSkipSeconds
+    }
+
     /// 宽形态非全屏下右侧「选集 / 评论」面板自适应宽度（336–420pt，随总宽弹性缩放）。
     private static func wideSidebarWidth(for totalWidth: CGFloat) -> CGFloat {
         min(max((totalWidth * 0.39).rounded(), 336), 420)
@@ -140,7 +147,8 @@ struct PlayerScreen: View {
         PlayerStageLayout(
             isFullscreen: isFullscreen,
             isWideSplit: isWideSplitLayout,
-            videoAspectRatio: max(playback.aspectRatioMode.frameAspectRatio, 0.1)
+            videoAspectRatio: max(playback.aspectRatioMode.frameAspectRatio, 0.1),
+            minimumBoundsHeight: keyboardInputActive ? containerSize.height : 0
         ) {
             playerArea(controller)
                 .layoutValue(key: PlayerStageRoleKey.self, value: .player)
@@ -193,7 +201,14 @@ struct PlayerScreen: View {
     }
 
     /// 非全屏（状态栏与侧栏可见）时按宽高方向分槽更新安全区快照，避免旋转、折叠或全屏隐藏系统层后丢失边距。
+    /// 键盘在场期间整段冻结：键盘弹起会带回 Home 指示条、改
+    /// 底部容器 inset，这份记录喂给 fullscreenBottomPadding、
+    /// 控制层边距与 boxAspectRatio 兜底，跟着变就会让底栏与
+    /// 画面口径在键盘弹起/收起时各跳一截（LP 2026-12-11
+    /// 真机：画面还是缩小一点）。键盘收完由背景 GeometryReader
+    /// 的 onChange(keyboardInputActive) 补记一次当前值。
     private func recordSafeAreaGeometry(size: CGSize, insets: EdgeInsets) {
+        guard !keyboardInputActive else { return }
         containerSize = size
         containerInsets = insets
         guard !isFullscreen, size.width > 0, size.height > 0 else { return }
@@ -303,6 +318,14 @@ struct PlayerScreen: View {
                     .onChange(of: proxy.safeAreaInsets) { _, insets in
                         recordSafeAreaGeometry(size: proxy.size, insets: insets)
                     }
+                    .onChange(of: keyboardInputActive) { _, active in
+                        // 键盘期间几何记录冻结（见 recordSafeAreaGeometry）；
+                        // 收完补记一次当前值，免得冻结期间的转屏/折叠
+                        // 变化一直留着旧口径。
+                        if !active {
+                            recordSafeAreaGeometry(size: proxy.size, insets: proxy.safeAreaInsets)
+                        }
+                    }
                     .onChange(of: proxy.size) { _, size in
                         recordSafeAreaGeometry(size: size, insets: proxy.safeAreaInsets)
                         // 常规宽度不按宽高猜方向：不转屏，也就没有「横过以后又转回去」
@@ -375,23 +398,23 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        // 键盘不许动播放舞台：整页无条件忽略键盘安全区。
-        // 之前按「面板开着/弹幕输入聚焦」条件忽略，键盘 inset
-        // 大头是挡住了，但点输入框那一拍焦点与键盘动画赛跑、
-        // 发送/取消收键盘段还要闩锁兜底，且键盘弹起带回的
-        // 底部容器 inset 变化仍让画面小幅缩小（LP 2026-12-11
-        // 真机反馈）。播放页里要键盘的只有五弹窗、底栏弹幕
-        // 输入、跳秒对话框三处，各自量键盘高度避让（见
-        // PlayerPanelKeyboardHeight / PlayerKeyboardLiftTracker
-        // / PlayerSkipSecondsDialog），下方分组没有输入框，
-        // 整页忽略键盘区没有任何一处失去避让，舞台 bounds
-        // 与键盘弹起/收起全程无关。
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .modifier(
-            PlayerKeyboardLiftTracker(
-                isActive: danmakuFieldFocused,
-                height: $danmakuKeyboardHeight
-            )
+        // 键盘不许动播放舞台：整页忽略键盘安全区，五弹窗与
+        // 跳秒对话框各自量键盘高避让，弹幕输入走键盘上方
+        // 原生附件栏（见 PlayerDanmakuField），不量键盘高。
+        // 全屏必须在同一层、同一个 modifier 里把 container 与
+        // keyboard 两区域一起忽略：键盘弹起强制带回 Home
+        // 指示条，底边总 inset 里含约 21pt 的 container 切片；
+        // 外层只忽略 .keyboard 时 frame 扩到距窗口底约 21pt
+        // 处停住、并把子视图的底边 inset 上下文清掉，内层
+        // scaffold 的 .container 忽略没有剩余 inset 可扩——
+        // 分区域分层写的两个 ignoresSafeArea 在同一条边上不
+        // 做并集，舞台就矮 21pt、画面框 aspect-fit 等比缩小
+        // （LP 2026-12-11 真机两轮反馈，6acae5a 分层钉法没
+        // 打中就是这个原因）。非全屏与旧口径逐字等价：只忽略
+        // 键盘底边，container 照常给下方分组与右栏。
+        .ignoresSafeArea(
+            isFullscreen ? .all : .keyboard,
+            edges: isFullscreen ? .all : .bottom
         )
     }
 
@@ -1266,24 +1289,6 @@ struct PlayerScreen: View {
         max(16, max(containerInsets.bottom, sameOrientationSafeSnapshot.bottom))
     }
 
-    /// 弹幕输入弹键盘时底栏要抬多高：舞台忽略键盘区后底栏还
-    /// 在原地，只把底栏（连同底部渐变遮罩）抬到键盘上方 8pt，
-    /// 播放器与顶栏不动、按钮不挤不变形。按底栏底边与键盘顶
-    /// 边的实际重叠算：全屏底栏贴窗口下缘，整段键盘高都要
-    /// 抬；非全屏画面在页面上方、底栏本来就在键盘上方时重叠
-    /// 为负，抬升为 0，输入框原地可见。竖屏手机底栏没有弹幕
-    /// 输入框，不进这条路径。
-    private var danmakuBarKeyboardLift: CGFloat {
-        guard danmakuFieldFocused, danmakuKeyboardHeight > 0 else { return 0 }
-        let windowHeight = windowSize.height > 0
-            ? windowSize.height
-            : UIScreen.main.bounds.height
-        let keyboardTop = windowHeight - danmakuKeyboardHeight
-        let barBottom = playerAreaWindowFrame.maxY
-            - (isFullscreen ? fullscreenBottomPadding : 0)
-        return max(0, barBottom - keyboardTop + 8)
-    }
-
     /// 当前控制栏可见时顶栏占用的总高度（供弹幕顶距避让计算）。
     private var activeTopBarOccupiedHeight: CGFloat {
         controlsShown ? (effectiveTopBarPadding + 44) : 0
@@ -1365,7 +1370,6 @@ struct PlayerScreen: View {
                     fullscreenBottomPadding: fullscreenBottomPadding,
                     colorScheme: colorScheme,
                     danmakuFieldFocused: $danmakuFieldFocused,
-                    keyboardLift: danmakuBarKeyboardLift,
                     onReturn: {
                         logLifecycleSnapshot("returnButton.tapped")
                         if isPlaybackFailed {
@@ -1406,14 +1410,10 @@ struct PlayerScreen: View {
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
                     }
                     .background(alignment: .bottom) {
-                        // 弹幕输入弹键盘时遮罩跟底栏一起抬，渐变
-                        // 还压在底栏背后，不留在键盘后面。
                         PlayerBottomControlMask(fadeHeight: maskFades.bottom)
                             .frame(width: maskWidth)
-                            .offset(y: -danmakuBarKeyboardLift)
                             .opacity(controlsShown ? 1 : 0)
                             .animation(.easeOut(duration: 0.2), value: controlsShown)
-                            .animation(.easeOut(duration: 0.25), value: danmakuBarKeyboardLift)
                     }
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
             }

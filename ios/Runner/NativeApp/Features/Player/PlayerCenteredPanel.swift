@@ -54,47 +54,6 @@ struct PlayerPanelKeyboardHeight: ViewModifier {
     }
 }
 
-/// 底栏弹幕输入框的键盘跟踪：播放页整页忽略键盘安全区
-/// （见 PlayerScreen scaffoldChrome），底栏吃不到键盘 inset，
-/// 抬多高只能自己量，与面板同一口径（只认贴底键盘，浮动
-/// 键盘不避让）。`height` 是当前键盘高，收键盘一开始就
-/// 归零，底栏跟着落回原位。只在弹幕输入聚焦时记高度，
-/// 面板与跳秒对话框的键盘不串进来。
-struct PlayerKeyboardLiftTracker: ViewModifier {
-    var isActive: Bool
-    @Binding var height: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillChangeFrameNotification
-                )
-            ) { note in
-                guard isActive,
-                      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-                else { return }
-                // 可见高按键盘顶边到屏底算：贴底键盘就是 frame 高，
-                // 收起动画的终帧整个在屏外，可见高为 0，不会把
-                // willHide 已归零的高度又写回来；浮动键盘底边不
-                // 贴屏底，不避让。
-                let screenHeight = UIScreen.main.bounds.height
-                guard frame.maxY >= screenHeight - 1 else {
-                    height = 0
-                    return
-                }
-                height = max(0, screenHeight - frame.minY)
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for: UIResponder.keyboardWillHideNotification
-                )
-            ) { _ in
-                height = 0
-            }
-    }
-}
-
 /// 面板内恢复主题色 tint：播放页整页 `.tint(.primary)`（菜单
 /// 符号保持黑白，见 PlayerScreen scaffoldChrome）会顺着环境
 /// 把面板里的开关打开填充、滑杆、prominent 按钮全压成黑白

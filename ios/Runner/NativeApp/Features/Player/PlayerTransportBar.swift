@@ -46,9 +46,6 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
     var fullscreenBottomPadding: CGFloat
-    /// 弹幕输入弹键盘时宽栏底栏抬升量：舞台忽略键盘区，底栏
-    /// 自己抬到键盘上方，按钮不挤不变形，收键盘落回原位。
-    var keyboardLift: CGFloat
     /// 由 PlayerScreen 传入它那一层的 colorScheme（画面区内强制深色，
     /// 子视图自己取只会拿到 .dark，弹幕设置图标缓存深浅键会变）。
     var colorScheme: ColorScheme
@@ -73,11 +70,7 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
     var body: some View {
         Group {
             if width >= 600 || (isFullscreen && !usesInlineFullscreen) {
-                // 弹幕输入框只在宽栏里，键盘抬升也只作用宽栏；
-                // offset 不改布局，底栏整行原样上移。
                 landscapeTransport(controller)
-                    .offset(y: -keyboardLift)
-                    .animation(.easeOut(duration: 0.25), value: keyboardLift)
             } else {
                 portraitTransport(controller)
             }
@@ -134,6 +127,8 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 if isFullscreen {
                     PlayerDanmakuSettingsButton(toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, colorScheme: colorScheme, onTap: onDanmakuSettingsTap)
                 }
+                // 弹幕输入入口原地不动：点它弹键盘，输入在键盘
+                // 上方附件栏里进行，底栏不抬升（LP 2026-12-11）。
                 danmakuField()
                     .frame(maxWidth: .infinity)
                 if showsInlineSuperResolution {

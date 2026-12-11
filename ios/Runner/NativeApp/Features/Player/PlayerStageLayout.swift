@@ -24,6 +24,10 @@ struct PlayerStageLayout: Layout {
     var isFullscreen: Bool
     var isWideSplit: Bool
     var videoAspectRatio: CGFloat
+    /// 键盘在场时传入冻结的容器高：非全屏画面高上限按它算，
+    /// bounds 被键盘/Home 指示条压矮时画面不跟着缩。0 表示
+    /// 不冻结，按实际 bounds 算。
+    var minimumBoundsHeight: CGFloat = 0
 
     private static let minWideInfoHeight: CGFloat = 148
 
@@ -62,13 +66,16 @@ struct PlayerStageLayout: Layout {
         }
 
         let ratio = max(videoAspectRatio, 0.1)
+        // 画面高上限按冻结高算（键盘在场时 bounds 可能被压矮）；
+        // 下方区域仍按实际 bounds 排，键盘盖住的部分本来就看不见。
+        let effectiveHeight = max(bounds.height, minimumBoundsHeight)
 
         if isWideSplit {
             let sidebarWidth = min(bounds.width * 0.5, Self.wideSidebarWidth(for: bounds.width))
             let leftWidth = max(1, bounds.width - sidebarWidth)
             let idealPlayerHeight = (leftWidth / ratio).rounded()
-            let maxPlayerHeight = max(180, bounds.height - Self.minWideInfoHeight)
-            let playerHeight = min(bounds.height, min(idealPlayerHeight, maxPlayerHeight))
+            let maxPlayerHeight = max(180, effectiveHeight - Self.minWideInfoHeight)
+            let playerHeight = min(effectiveHeight, min(idealPlayerHeight, maxPlayerHeight))
             let infoHeight = max(0, bounds.height - playerHeight)
 
             for subview in subviews {
@@ -98,7 +105,7 @@ struct PlayerStageLayout: Layout {
 
         let playerHeight = min(
             (bounds.width / ratio).rounded(),
-            (bounds.height * 0.65).rounded()
+            (effectiveHeight * 0.65).rounded()
         )
         let episodesHeight = max(0, bounds.height - playerHeight)
 
