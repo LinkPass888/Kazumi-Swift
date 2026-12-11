@@ -34,6 +34,12 @@ struct PlayerScreen: View {
     @State private var playback = PlayerPlaybackModel()
     @State private var controls = PlayerControlModel()
     @State private var danmaku = PlayerDanmakuModel()
+    /// 画面锁 / 截图取景框 / 超分提示：见 `PlayerSurfaceFeedbackModel`。
+    @State private var feedback = PlayerSurfaceFeedbackModel()
+    /// 系统音量监听：见 `PlayerVolumeModel`。
+    @State private var volume = PlayerVolumeModel()
+    /// 桌面端与外接指针交互状态：见 `PlayerPointerModel`。
+    @State private var pointer = PlayerPointerModel()
     /// 交给播放内核的代理（LP 5331：设置里手填的那个）。nil = 不走。
     /// 不现取：得在「开关或地址端口改了 / 回前台」时才重读一次。
     @State private var proxyURL: String?
@@ -63,27 +69,14 @@ struct PlayerScreen: View {
     @State private var pausedByBackground = false
     /// 后台自动画中画。设置关着时一直是 nil：不建图层、不建控制器、不碰软件渲染。
     @State private var pictureInPicture: PictureInPictureController?
-    /// 画面锁（LP 2026-10-28 第 4 条）：锁上手势全不响应，只留「点一下把
-    /// 左边缘那颗锁定钮叫出来」。锁定钮在画面左边缘、截图钮在右边缘，
-    /// 跟快退 / 快进那两颗同一行（竖向居中）。
-    @State private var isSurfaceLocked = false
-    /// 锁着时点一下只把解锁那一颗浮出来几秒——这是唯一的解锁入口。
-    @State private var unlockAffordanceShown = false
-    @State private var unlockAffordanceTask: Task<Void, Never>?
-    /// 截图那一下的取景框动画进度（0 → 1 走一遍）。
-    @State private var screenshotFlash: CGFloat = 0
-    @State private var screenshotFlashTask: Task<Void, Never>?
-    /// 收藏钮点下去的缩放（Colo 2026-10-28：0.15 秒的 spring 弹一下）。
-    /// 切超分档位时在 1/4 那条线上提示一下（Colo 2026-10-28）。
-    @State private var superResolutionHUD: String?
-    @State private var superResolutionHUDTask: Task<Void, Never>?
     /// 按住画面那一下的计时：手指一落下就开始数，到点就倍速。
     @State private var surfacePressTask: Task<Void, Never>?
     /// 转屏只留一条请求链：新请求先把旧的取消，旧的每一步先核对自己的代号
     /// 还是不是最新的（LP 2026-10-28「横屏切回竖屏后再也横不了」的正解）。
     @State private var orientationRequestTask: Task<Void, Never>?
     @State private var orientationGeneration = 0
-    /// 系统拒绝转屏时的那句原话（回调在后台队列上到，见 `OrientationFailure`）。
+    /// 系统拒绝转屏时给播放信息的那句人话（回调在后台队列上到，见 `OrientationFailure`；
+    /// 系统原话只记运行日志，不进播放信息）。
     @State private var orientationFailure = OrientationFailure()
     /// 布局看到竖屏时先等它稳住再退全屏，别打断正在进行的转屏。
     @State private var landscapeExitTask: Task<Void, Never>?
@@ -91,22 +84,13 @@ struct PlayerScreen: View {
     /// 全屏：画面占满窗口、横屏、隐藏状态栏，选集与线路区收起。
     /// 对应原版 `fillsWindow = fullscreen || (maxWidth > maxHeight)`。
     @State private var isFullscreen = false
+    /// 正在进全屏：转屏请求已发、系统还没转过去。`isFullscreen` 只在真的横了
+    /// 之后才翻，中间这段时间点全屏按钮不重复发请求（LP 2026-12-11）。
+    @State private var isEnteringFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
     /// 亮度 / 音量的横条浮层：左半边调亮度、右半边调音量，都自己画。
     @State private var gestureHUD: GestureHUDValue?
-    /// 音量键的监听：它只当触发，画的是手势那条浮层（LP 2026-11-06）。
-    /// 两个来源同时盯：会话音量（`AVAudioSession.outputVolume`）和 MPVolumeView
-    /// 滑杆（媒体音量）。加载 / 缓冲 / 暂停时前者常常一整个阶段都不报变化，
-    /// 只有滑杆会动，所以不能只挂会话那一个（LP 2026-11-08 第 3 条）。
-    @State private var volumeObserver: NSKeyValueObservation?
-    @State private var volumeSliderObserver: NSKeyValueObservation?
-    /// 这一页还在盯音量吗：`onDisappear` 关掉，晚到的那几拍重试看见它就放弃，
-    /// 别给已经离开的页面挂一个永远拆不掉的 KVO。
-    @State private var isObservingVolume = false
-    /// 上一次画出来的音量值：两个来源会重复报同一个值，按它去重，
-    /// 免得一下按键把浮层重排两遍、定时器互相顶掉。
-    @State private var lastShownVolume: Double = -1
     /// 横滑调进度时中间那朵「+15s」。
     @State private var seekHUD: Int?
     /// 双击中间那朵播放 / 暂停符号。
@@ -130,15 +114,8 @@ struct PlayerScreen: View {
     @State private var lastLongPressAt: Date?
     /// 片头片尾弹窗：AniSkip 的时间轴 + 倒数 / 撤销 / 切集三态。
     @State private var skipPill = SkipSegmentPillModel()
-    /// 桌面端与外接指针交互状态（§8）。
-    @State private var hasDetectedPointer = false
-    @State private var lastHoverLocation: CGPoint?
-    @State private var pointerIdleHideTask: Task<Void, Never>?
-    @State private var pointerCursorHidden = false
-    @State private var isHoveringVolumeControl = false
-    @State private var volumeHoverDismissTask: Task<Void, Never>?
-    /// 宽屏非全屏左栏下方信息卡使用的番剧元数据缓存。
-    @State private var bangumiInfo: BangumiItem?
+    /// 宽屏非全屏左栏下方信息卡使用的番剧元数据缓存：见 `PlayerBangumiInfoModel`。
+    @State private var bangumiInfo = PlayerBangumiInfoModel()
 
     @Environment(AppEnvironment.self) private var environment
     @Environment(SettingsStore.self) private var settings
@@ -242,9 +219,11 @@ struct PlayerScreen: View {
         }
         .animation(.easeOut(duration: 0.12), value: episodes.showsEpisodesPanel)
         .background(Color.black.ignoresSafeArea())
-        // 竖屏全屏不做：先真的横过屏，之后用户又转回竖屏，才退出全屏。
-        // 只看「现在是不是竖的」会误判——刚点全屏、屏幕还没来得及转的那一帧
-        // 本来就是竖的，那样一进就被自己的判据弹出来（LP 2026-10-25 现场）。
+        // 竖屏全屏不做：先真的横过屏（isFullscreen 只在横了之后才翻，
+        // 见 toggleFullscreen），之后用户又转回竖屏，才退出全屏。
+        // 只看「现在是不是竖的」会误判——转屏动画途中会报几帧中间尺寸，
+        // 见一帧竖的就退全屏会把正在进行的转屏打断（LP 2026-10-25 现场；
+        // @developer3 4308 的第四条）。
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -275,11 +254,16 @@ struct PlayerScreen: View {
                             surface.requestRender()
                         } else if !usesInlineFullscreen, isFullscreen, sawLandscape {
                             sawLandscape = false
-                            // 等竖屏稳住再退：转屏途中会报几帧中间尺寸，见一帧竖的
-                            // 就退全屏会把正在进行的转屏打断（@developer3 4308 的第四条）。
+                            // 只等一个很短的防抖：转屏动画途中会报几帧中间尺寸，
+                            // 见一帧竖的就退全屏会把正在进行的转屏打断
+                            // （@developer3 4308 的第四条）。一帧约 8–16ms，
+                            // 120ms 盖住几帧中间尺寸就够；以前的 400ms 是固定
+                            // 延迟，用户转回竖屏后还要等半天（LP 2026-12-11）。
+                            // 退的时候请求的是竖屏，正是系统本来要去的方向，
+                            // 加上 needsPortraitOnExit 挡着，不会来回抖。
                             landscapeExitTask?.cancel()
                             landscapeExitTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(400))
+                                try? await Task.sleep(for: .milliseconds(120))
                                 guard !Task.isCancelled, isFullscreen, sawLandscape == false,
                                       containerSize.width <= containerSize.height
                                 else { return }
@@ -613,11 +597,7 @@ struct PlayerScreen: View {
             await bootstrapPlaybackIfNeeded()
         }
         .task(id: bangumiID) {
-            if let cached = BangumiSubjectCache.shared.item(for: bangumiID) {
-                bangumiInfo = cached
-            } else if bangumiID > 0 {
-                bangumiInfo = await BangumiAPI.info(id: bangumiID)
-            }
+            await bangumiInfo.load(id: bangumiID)
         }
         // 音量键监听跟画面有没有起播无关（LP 2026-11-08 第 3 条）：只要人还在播放页，
         // 按音量键就该出那条横条。单独一条 task 装，不挂在起播流程里——
@@ -647,16 +627,16 @@ struct PlayerScreen: View {
             // 保留现有清理顺序。
             NowPlayingCenter.shared.clear()
             restoreAudioSessionAfterPlayer()
-            volumeObserver?.invalidate()
-            volumeObserver = nil
-            volumeSliderObserver?.invalidate()
-            volumeSliderObserver = nil
-            isObservingVolume = false
-            pointerIdleHideTask?.cancel()
-            pointerIdleHideTask = nil
-            volumeHoverDismissTask?.cancel()
-            volumeHoverDismissTask = nil
-            pointerCursorHidden = false
+            volume.volumeObserver?.invalidate()
+            volume.volumeObserver = nil
+            volume.volumeSliderObserver?.invalidate()
+            volume.volumeSliderObserver = nil
+            volume.isObservingVolume = false
+            pointer.pointerIdleHideTask?.cancel()
+            pointer.pointerIdleHideTask = nil
+            pointer.volumeHoverDismissTask?.cancel()
+            pointer.volumeHoverDismissTask = nil
+            pointer.pointerCursorHidden = false
             // 离开播放器：屏幕常亮无论如何都要还回去，不能带出这个页面。
             UIApplication.shared.isIdleTimerDisabled = false
             // 先摘掉结束回调，避免关闭播放器时的 finish 又被当成「播完」触发连播。
@@ -674,6 +654,7 @@ struct PlayerScreen: View {
             // 但手机本来就横着拿时不用转：放开方向保持横屏即可，
             // 转了也会被设备方向拽回来（先竖后横的抖动）。
             isFullscreen = false
+            isEnteringFullscreen = false
             sawLandscape = false
             if !usesInlineFullscreen, isWindowLandscape, needsPortraitOnExit {
                 requestOrientation(.portrait, releaseAfterSuccess: true)
@@ -1147,8 +1128,8 @@ struct PlayerScreen: View {
             interactiveSurface(controller)
 
             // 截图那一下的取景框（Colo 3667 的规格）：压在画面上、控制层之下。
-            if screenshotFlash > 0 {
-                ScreenshotFlashView(progress: screenshotFlash)
+            if feedback.screenshotFlash > 0 {
+                ScreenshotFlashView(progress: feedback.screenshotFlash)
             }
 
             // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
@@ -1205,7 +1186,7 @@ struct PlayerScreen: View {
             } else if let seekHUD {
                 hudAtQuarter { seekOverlay(seekHUD, target: seekDragTarget) }
             }
-            if let superResolutionHUD {
+            if let superResolutionHUD = feedback.superResolutionHUD {
                 hudAtQuarter {
                     Text(superResolutionHUD)
                         .font(.footnote.weight(.semibold))
@@ -1277,7 +1258,7 @@ struct PlayerScreen: View {
             let videoBoxSize = proxy.size
             let gestureWidth = max(1, proxy.size.width)
             let gestureHeight = max(1, proxy.size.height)
-            let allowsSurfaceDrag = settings.brightnessVolumeGesture && !isSurfaceLocked
+            let allowsSurfaceDrag = settings.brightnessVolumeGesture && !feedback.isLocked
 
             ZStack {
                 Color.black
@@ -1293,7 +1274,7 @@ struct PlayerScreen: View {
             .modifier(
                 SurfaceTouchGesturesModifier(
                     isEnabled: controller.playbackURL != nil,
-                    isSurfaceLocked: isSurfaceLocked,
+                    isSurfaceLocked: feedback.isLocked,
                     width: gestureWidth,
                     onDoubleTap: { x in handleSurfaceDoubleTap(at: x, width: gestureWidth) },
                     onSingleTap: { handleSurfaceTap() },
@@ -1306,7 +1287,7 @@ struct PlayerScreen: View {
                     onPressingChanged: { pressing in
                         surfacePressTask?.cancel()
                         surfacePressTask = nil
-                        if pressing, !isSurfaceLocked {
+                        if pressing, !feedback.isLocked {
                             surfacePressTask = Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(400))
                                 guard !Task.isCancelled else { return }
@@ -1448,7 +1429,7 @@ struct PlayerScreen: View {
     }
 
     private var controlsShown: Bool {
-        guard !isSurfaceLocked else { return false }
+        guard !feedback.isLocked else { return false }
         return controls.controlsVisible || pinsControls
     }
 
@@ -1467,7 +1448,7 @@ struct PlayerScreen: View {
     /// 全屏忽略对应边并由 `effectiveTopBarPadding` 与底栏 `12pt` 统一控制边距（§2–§4）。
     private func controlLayer(_ controller: PlayerController, width: CGFloat) -> some View {
         ZStack {
-            if !isSurfaceLocked {
+            if !feedback.isLocked {
                 VStack(spacing: 0) {
                     topBar(controller)
                     Spacer(minLength: 0)
@@ -1477,7 +1458,7 @@ struct PlayerScreen: View {
             }
 
             if controlsShown {
-                lockButton
+                PlayerLockButton(feedback: feedback, hitSize: toolbarHitSize, symbolSize: l2SymbolSize, onToggle: toggleSurfaceLock)
                     .padding(.leading, controlLeadingPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .transition(.opacity)
@@ -1491,18 +1472,18 @@ struct PlayerScreen: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if isSurfaceLocked { showUnlockAffordance() } else { showControls() }
+                        if feedback.isLocked { feedback.showUnlockAffordance() } else { showControls() }
                     }
             }
 
-            if isSurfaceLocked, unlockAffordanceShown {
-                lockButton
+            if feedback.isLocked, feedback.unlockAffordanceShown {
+                PlayerLockButton(feedback: feedback, hitSize: toolbarHitSize, symbolSize: l2SymbolSize, onToggle: toggleSurfaceLock)
                     .padding(.leading, controlLeadingPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .transition(.opacity)
             }
         }
-        .opacity(controlsShown || (isSurfaceLocked && unlockAffordanceShown) ? 1 : 0)
+        .opacity(controlsShown || (feedback.isLocked && feedback.unlockAffordanceShown) ? 1 : 0)
         .animation(.easeOut(duration: 0.2), value: controlsShown)
     }
 
@@ -1591,19 +1572,6 @@ struct PlayerScreen: View {
         .allowsHitTesting(false)
     }
 
-    /// 左边缘那颗：锁画面（L2 常驻工具栏层级）。
-    private var lockButton: some View {
-        PlayerIconButton(hitSize: toolbarHitSize) {
-            toggleSurfaceLock()
-        } content: {
-            Image(systemName: isSurfaceLocked ? "lock" : "lock.open")
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium)
-                .foregroundStyle(.white)
-        }
-        .accessibilityLabel(isSurfaceLocked ? String(localized: "解锁画面") : String(localized: "锁定画面"))
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
-    }
-
     /// 右边缘那颗：抓当前这一帧存进相册（L2 常驻工具栏层级）。
     private var screenshotButton: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
@@ -1619,32 +1587,20 @@ struct PlayerScreen: View {
 
     /// 锁上 / 解开。锁上顺手把控制层收掉：那一档屏幕上不该再有任何可点的东西。
     private func toggleSurfaceLock() {
-        if isSurfaceLocked {
-            isSurfaceLocked = false
-            unlockAffordanceTask?.cancel()
-            unlockAffordanceTask = nil
-            unlockAffordanceShown = false
+        if feedback.isLocked {
+            feedback.isLocked = false
+            feedback.unlockAffordanceTask?.cancel()
+            feedback.unlockAffordanceTask = nil
+            feedback.unlockAffordanceShown = false
             // 解开就露一下控制层，让人看清刚才锁的是哪里。
             showControlsBriefly()
         } else {
-            isSurfaceLocked = true
-            unlockAffordanceTask?.cancel()
-            unlockAffordanceTask = nil
-            unlockAffordanceShown = false
+            feedback.isLocked = true
+            feedback.unlockAffordanceTask?.cancel()
+            feedback.unlockAffordanceTask = nil
+            feedback.unlockAffordanceShown = false
             menu.hideGeneration &+= 1
             withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
-        }
-    }
-
-    /// 锁着时点一下：只把解锁那一颗浮出来，3 秒后自己收回。
-    private func showUnlockAffordance() {
-        if unlockAffordanceShown { return }
-        withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = true }
-        unlockAffordanceTask?.cancel()
-        unlockAffordanceTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = false }
         }
     }
 
@@ -1667,7 +1623,7 @@ struct PlayerScreen: View {
     private func takeScreenshot() {
         noteInteraction()
         showControlsBriefly()
-        flashScreenshot()
+        feedback.flashScreenshot()
         let keywords = settings.screenshotKeywordsEnabled ? screenshotKeywords : []
         environment.router.externalNavigationDeferralCount += 1
         Task { @MainActor in
@@ -1689,17 +1645,6 @@ struct PlayerScreen: View {
                 // 跟倍速/收藏/定时关闭同一条线（LP 4668）——这是动作结果，不是说明。
                 surface.hudToastMessage = String(localized: "已保存到相册")
             }
-        }
-    }
-
-    /// 取景框从外往里收、同时淡入淡出，0 → 1 走 0.55 秒（Colo 3667 的数）。
-    private func flashScreenshot() {
-        screenshotFlashTask?.cancel()
-        withAnimation(.linear(duration: 0.55)) { screenshotFlash = 1 }
-        screenshotFlashTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.6))
-            guard !Task.isCancelled else { return }
-            screenshotFlash = 0
         }
     }
 
@@ -1755,10 +1700,16 @@ struct PlayerScreen: View {
     private func toggleFullscreen() {
         if isFullscreen {
             exitFullscreen()
-        } else {
-            isFullscreen = true
+        } else if isEnteringFullscreen {
+            // 正在进全屏：忽略重复点击，等这一轮请求落定再说。
+        } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
-            if !usesInlineFullscreen { enterLandscape() }
+            isFullscreen = true
+        } else {
+            // 先发转屏请求，isFullscreen 等系统真的横了再翻：
+            // 以前是先翻态再等转，中间会闪一下「竖屏全屏黑边」的状态（LP 2026-12-11）。
+            isEnteringFullscreen = true
+            enterLandscape()
         }
         showControls()
         noteInteraction()
@@ -1775,7 +1726,8 @@ struct PlayerScreen: View {
     private func enterLandscape() {
         // 只发一次请求，重试和收尾都在 requestOrientation 那一条链里
         // （原来这里自己又数 30 次、第 10 次再发一遍，是最早那批并发来源之一）。
-        requestOrientation(.landscapeRight)
+        // isFullscreen 由那条链在真的横了之后才翻，见 toggleFullscreen。
+        requestOrientation(.landscapeRight, enterFullscreenOnSuccess: true)
     }
 
     /// 窗口现在是不是横的：直接问 UIKit，不依赖 SwiftUI 的尺寸回调有没有送到。
@@ -1847,6 +1799,7 @@ struct PlayerScreen: View {
     private func releaseOrientation() {
         orientationRequestTask?.cancel()
         orientationGeneration += 1
+        isEnteringFullscreen = false
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first(where: { $0.activationState == .foregroundActive })
@@ -1857,13 +1810,17 @@ struct PlayerScreen: View {
 
     private func requestOrientation(
         _ mask: UIInterfaceOrientationMask,
-        releaseAfterSuccess: Bool = false
+        releaseAfterSuccess: Bool = false,
+        enterFullscreenOnSuccess: Bool = false
     ) {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })
             ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
         else { return }
+        // 不是进全屏的请求：上一轮没落定的进全屏请求就此作废，待定标志一起清掉，
+        // 免得全屏按钮一直以为还在进全屏（见 toggleFullscreen）。
+        if !enterFullscreenOnSuccess { isEnteringFullscreen = false }
         // 让 `supportedInterfaceOrientations` 跟着变，否则请求会被忽略。
         OrientationLock.mask = mask
         notifyOrientationChange(in: scene)
@@ -1884,14 +1841,14 @@ struct PlayerScreen: View {
                 // （@developer3 4320）。其余时间只轮询系统转没转过去。
                 if attempt == 0 || attempt == 4 {
                     notifyOrientationChange(in: scene)
-                    // 系统的原话要落到「播放信息」里，不然只有「等满 3 秒」这一句
-                    // （Colo 2026-10-28 §14.10 第 5 条 / @developer3 4311）。
+                    // 系统原话只记运行日志，播放信息里只放人话：NSError 的描述
+                    // 用户看不懂（LP 2026-12-11；原来是原话直接进播放信息）。
                     // 这个回调**必须**是 nonisolated：UIKit 在自己的队列上调它，
                     // 闭包只要继承主线程隔离，一进去就撞断言闪退（LP 4753）。
                     let failure = orientationFailure
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { @Sendable error in
-                        let message = String(localized: "系统拒绝：\(String(describing: error.localizedDescription))")
-                        failure.record(generation: generation, message: message)
+                        KazumiLogBuffer.player("requestGeometryUpdate rejected: \(error.localizedDescription)")
+                        failure.record(generation: generation, message: String(localized: "转屏被系统拒绝"))
                     }
                 }
                 // 回调什么时候到不由我们定，每轮都取一次；取到就记进「播放信息」。
@@ -1900,9 +1857,13 @@ struct PlayerScreen: View {
                 }
                 // 已经到了就收工，别再多发。
                 if scene.effectiveGeometry.interfaceOrientation.isLandscape == wantsLandscape {
-                    if attempt > 0 {
-                    }
                     lastOrientationResult = String(localized: "已转过去")
+                    if enterFullscreenOnSuccess {
+                        // 真的横了才翻全屏态（见 toggleFullscreen）。
+                        isEnteringFullscreen = false
+                        isFullscreen = true
+                        sawLandscape = true
+                    }
                     if releaseAfterSuccess {
                         OrientationLock.release(scene: scene)
                     }
@@ -1911,18 +1872,16 @@ struct PlayerScreen: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             guard !Task.isCancelled, generation == orientationGeneration else { return }
-            // 等满了才算系统真的不给转：这时候把界面退回竖屏内联，
-            // 别留着「界面按全屏排、窗口还是竖的」这种两边不一致的状态
+            // 等满了才算系统真的不给转：这时候把方向锁放回默认，
+            // 别留着「只许横屏」的锁卡住其它页面
             // （Colo 2026-10-28 §14.10 / @developer3 4311 第三条）。
-            // 退的是**界面状态**；用户再点全屏会重新发一条请求、重设方向锁，
+            // 进全屏那一轮 isFullscreen 从没翻过，这里只清待定标志就够了；
+            // 用户再点全屏会重新发一条请求、重设方向锁，
             // 所以不会像以前那样「退过一次就再也转不动」。
-            if !lastOrientationResult.hasPrefix(String(localized: "系统拒绝")) {
+            if !lastOrientationResult.hasPrefix(String(localized: "转屏被系统拒绝")) {
                 lastOrientationResult = String(localized: "请求了但系统没转（等满 3 秒）")
             }
-            if isFullscreen {
-                isFullscreen = false
-                sawLandscape = false
-            }
+            isEnteringFullscreen = false
             OrientationLock.mask = OrientationLock.appDefault
         }
     }
@@ -1947,7 +1906,7 @@ struct PlayerScreen: View {
     /// 秒数走设置里「快进快退时长」）。即时反馈复用 1/4 线上那条浮层，不另画。
     private func handleSurfaceDoubleTap(at x: CGFloat, width: CGFloat) {
         // 锁着时双击也不生效：这把锁就是防误触的（LP 2026-10-28 第 4 条）。
-        guard !isSurfaceLocked else { return }
+        guard !feedback.isLocked else { return }
         let seconds = settings.doubleTapSkipTime
         let ratio = width > 0 ? x / width : 0.5
         if ratio < 0.3 {
@@ -1984,8 +1943,8 @@ struct PlayerScreen: View {
     /// 点画面只切控制层显示（原版：短按显隐，不暂停）；播放/暂停在播放键上。
     private func handleSurfaceTap() {
         // 锁着时点画面只唤出解锁那颗：不显控制层、不切换播放（LP 2026-10-28 第 4 条）。
-        if isSurfaceLocked {
-            showUnlockAffordance()
+        if feedback.isLocked {
+            feedback.showUnlockAffordance()
             return
         }
         // 长按刚松手时系统会补一次短按，挡掉，别把控制层又切一遍。
@@ -2015,13 +1974,7 @@ struct PlayerScreen: View {
         settings.playbackSuperResolutionMode = mode
         noteInteraction()
         let text = mode == .off ? String(localized: "超分辨率 · 关闭") : String(localized: "超分辨率 · \(String(describing: mode.title))")
-        withAnimation(.easeOut(duration: 0.15)) { superResolutionHUD = text }
-        superResolutionHUDTask?.cancel()
-        superResolutionHUDTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { superResolutionHUD = nil }
-        }
+        feedback.flashSuperResolution(text)
     }
 
     private func beginTemporarySpeed() {
@@ -2200,7 +2153,7 @@ struct PlayerScreen: View {
                     danmakuStyle: danmakuStyle,
                     danmakuPlaybackRate: playback.isTemporarySpeed ? settings.longPressSpeed : Double(playback.playbackRate),
                     danmakuTopInset: effectiveDanmakuTopInset(videoMinYInPlayerArea: videoMinYInPlayerArea),
-                    hidesPointer: pointerCursorHidden && !controlsShown,
+                    hidesPointer: pointer.pointerCursorHidden && !controlsShown,
                     lowMemoryMode: settings.lowMemoryMode,
                     hardwareDecodeEnabled: settings.hardwareDecodeEnabled,
                     hardwareDecodeMode: settings.hardwareDecodeMode,
@@ -3049,7 +3002,7 @@ struct PlayerScreen: View {
         #if targetEnvironment(macCatalyst)
         return true
         #else
-        return hasDetectedPointer
+        return pointer.hasDetectedPointer
         #endif
     }
 
@@ -3176,7 +3129,7 @@ struct PlayerScreen: View {
             }
             .accessibilityLabel(level <= 0.001 ? String(localized: "取消静音") : String(localized: "静音"))
 
-            if isHoveringVolumeControl {
+            if pointer.isHoveringVolumeControl {
                 GeometryReader { proxy in
                     let trackWidth = max(1, proxy.size.width)
                     ZStack(alignment: .leading) {
@@ -3218,20 +3171,20 @@ struct PlayerScreen: View {
         .onContinuousHover { phase in
             switch phase {
             case .active:
-                volumeHoverDismissTask?.cancel()
-                volumeHoverDismissTask = nil
-                if !isHoveringVolumeControl {
+                pointer.volumeHoverDismissTask?.cancel()
+                pointer.volumeHoverDismissTask = nil
+                if !pointer.isHoveringVolumeControl {
                     withAnimation(.easeOut(duration: 0.16)) {
-                        isHoveringVolumeControl = true
+                        pointer.isHoveringVolumeControl = true
                     }
                 }
             case .ended:
-                volumeHoverDismissTask?.cancel()
-                volumeHoverDismissTask = Task { @MainActor in
+                pointer.volumeHoverDismissTask?.cancel()
+                pointer.volumeHoverDismissTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
                     withAnimation(.easeOut(duration: 0.16)) {
-                        isHoveringVolumeControl = false
+                        pointer.isHoveringVolumeControl = false
                     }
                 }
             }
@@ -3916,7 +3869,7 @@ struct PlayerScreen: View {
     private func showVolumeHUD(_ value: Double) {
         let clamped = max(0, min(1, value))
         // 记下来给自己去重：两个观察源会重复报同一个值。
-        lastShownVolume = clamped
+        volume.lastShownVolume = clamped
         gestureHUD = GestureHUDValue(kind: .volume, value: clamped)
     }
 
@@ -3929,13 +3882,13 @@ struct PlayerScreen: View {
     ///   媒体音量上，滑杆会动。
     /// 所以这个监听挂在页面出现时就装，不与「有没有拿到播放地址」「在不在播」绑。
     private func observeSystemVolume() {
-        volumeObserver?.invalidate()
-        volumeObserver = nil
-        volumeSliderObserver?.invalidate()
-        volumeSliderObserver = nil
-        lastShownVolume = -1
-        isObservingVolume = true
-        volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { session, _ in
+        volume.volumeObserver?.invalidate()
+        volume.volumeObserver = nil
+        volume.volumeSliderObserver?.invalidate()
+        volume.volumeSliderObserver = nil
+        volume.lastShownVolume = -1
+        volume.isObservingVolume = true
+        volume.volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { session, _ in
             let value = Double(session.outputVolume)
             Task { @MainActor in self.publishVolumeHUD(value) }
         }
@@ -3945,10 +3898,10 @@ struct PlayerScreen: View {
     /// 滑杆可能晚一两拍才装进窗口（`SystemVolumeHost` 那边也会重试几次找），
     /// 这里自己补几拍：找到就挂 KVO，找不到就放弃（会话那条仍然在）。
     private func observeVolumeSlider(attempt: Int = 0) {
-        guard isObservingVolume else { return }
+        guard volume.isObservingVolume else { return }
         if let slider = PlayerVolumeControl.shared.sliderForKeys() {
-            volumeSliderObserver?.invalidate()
-            volumeSliderObserver = slider.observe(\.value, options: [.new]) { _, change in
+            volume.volumeSliderObserver?.invalidate()
+            volume.volumeSliderObserver = slider.observe(\.value, options: [.new]) { _, change in
                 // 读 `change.newValue` 而不是滑杆：`UISlider.value` 是主线程隔离的，
                 // 在 KVO 的 Sendable 闭包里直接读会报警告。
                 guard let reported = change.newValue else { return }
@@ -3959,7 +3912,7 @@ struct PlayerScreen: View {
         guard attempt < 8 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, self.isObservingVolume else { return }
+            guard !Task.isCancelled, self.volume.isObservingVolume else { return }
             self.observeVolumeSlider(attempt: attempt + 1)
         }
     }
@@ -3972,7 +3925,7 @@ struct PlayerScreen: View {
         // 从连续值跳成 1/16 的台阶。拖动期间一律不接回声（手势那条自己会画）。
         guard dragAxis != .volume else { return }
         let clamped = max(0, min(1, value))
-        guard abs(clamped - lastShownVolume) > 0.0001 else { return }
+        guard abs(clamped - volume.lastShownVolume) > 0.0001 else { return }
         showVolumeHUD(clamped)
         scheduleHUDHide()
     }
@@ -4144,16 +4097,16 @@ struct PlayerScreen: View {
         let episodeNumber = max(1, controller.currentEpisode)
         let accent = KazumiPalette.accent(for: colorScheme)
         let entry = environment.library.entry(for: bangumiID)
-        let rating = entry?.rating ?? bangumiInfo?.ratingScore ?? 0
+        let rating = entry?.rating ?? bangumiInfo.item?.ratingScore ?? 0
         let airDate = !(entry?.airDate.isEmpty ?? true)
             ? (entry?.airDate ?? "")
-            : (bangumiInfo?.airDate ?? "")
+            : (bangumiInfo.item?.airDate ?? "")
         let summary = !(entry?.summary.isEmpty ?? true)
             ? (entry?.summary ?? "")
-            : (bangumiInfo?.summary ?? "")
+            : (bangumiInfo.item?.summary ?? "")
         let tags: [String] = if let entry, !entry.tags.isEmpty {
             entry.tags
-        } else if let info = bangumiInfo {
+        } else if let info = bangumiInfo.item {
             info.tags.map(\.name).filter { !$0.isEmpty }
         } else {
             []
@@ -5426,34 +5379,34 @@ struct PlayerScreen: View {
     private func handleSurfaceHover(_ phase: HoverPhase) {
         switch phase {
         case .active(let location):
-            if !hasDetectedPointer {
-                hasDetectedPointer = true
+            if !pointer.hasDetectedPointer {
+                pointer.hasDetectedPointer = true
             }
-            if let last = lastHoverLocation,
+            if let last = pointer.lastHoverLocation,
                hypot(location.x - last.x, location.y - last.y) < 1.0 {
                 return
             }
-            lastHoverLocation = location
-            pointerCursorHidden = false
-            if !isSurfaceLocked {
+            pointer.lastHoverLocation = location
+            pointer.pointerCursorHidden = false
+            if !feedback.isLocked {
                 showControls()
             }
-            pointerIdleHideTask?.cancel()
-            pointerIdleHideTask = Task { @MainActor in
+            pointer.pointerIdleHideTask?.cancel()
+            pointer.pointerIdleHideTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(2500))
                 guard !Task.isCancelled, canHideControls else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     controls.controlsVisible = false
                 }
                 #if targetEnvironment(macCatalyst)
-                pointerCursorHidden = true
+                pointer.pointerCursorHidden = true
                 #endif
             }
         case .ended:
-            lastHoverLocation = nil
-            pointerCursorHidden = false
-            pointerIdleHideTask?.cancel()
-            pointerIdleHideTask = nil
+            pointer.lastHoverLocation = nil
+            pointer.pointerCursorHidden = false
+            pointer.pointerIdleHideTask?.cancel()
+            pointer.pointerIdleHideTask = nil
         }
     }
 
@@ -5523,7 +5476,7 @@ struct PlayerScreen: View {
             return .ignored
         }
 
-        guard !isSurfaceLocked else { return .ignored }
+        guard !feedback.isLocked else { return .ignored }
 
         switch press.key {
         case .space:
