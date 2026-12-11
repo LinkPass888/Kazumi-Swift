@@ -64,10 +64,14 @@ struct PlayerScreen: View {
     /// 上一次转屏请求的结果，显示在「播放信息」里（Colo 2026-10-28）：
     /// 分得清是系统没给（被拒＋原因），还是我们没请求（一直「未请求」）。
     @State private var lastOrientationResult = String(localized: "未请求")
-    /// 弹幕输入中（键盘上方附件栏输入框聚焦，见
+    /// 弹幕输入中（底栏入口输入框是第一响应者，见
     /// PlayerDanmakuField）：控制层不自动隐藏、键盘期间
-    /// 冻结几何、点画面收键盘都读它。
-    @FocusState private var danmakuFieldFocused: Bool
+    /// 冻结几何、点画面收键盘都读它。用普通 @State 不用
+    /// @FocusState：没有任何 SwiftUI 视图绑 .focused，
+    /// 输入框是 UIKit 的，SwiftUI 焦点系统插手只会和
+    /// UIKit 第一响应者打架（LP 2026-12-12 真机：点入口
+    /// 键盘直接不出来）。
+    @State private var danmakuFieldFocused = false
 
     /// 播放器画面区在窗口坐标系（`.global`）下的矩形，供非全屏原生侧滑返回避让。
     @State private var playerAreaWindowFrame: CGRect = .zero
@@ -209,14 +213,41 @@ struct PlayerScreen: View {
     /// 的 onChange(keyboardInputActive) 补记一次当前值。
     private func recordSafeAreaGeometry(size: CGSize, insets: EdgeInsets) {
         guard !keyboardInputActive else { return }
+        // 全屏舞台同层忽略全部安全区后（6acae5a 起防键盘
+        // 缩小），背景 GeometryReader 的 proxy.safeAreaInsets
+        // 恒为零，照单全收会把 containerInsets 清零、横屏
+        // 快照又因全屏不更新而一直是空的，控制层左右边距
+        // 跌回 28pt 下限，灵动岛/摄像头直接挡住按钮（LP
+        // 2026-12-12 真机）。舞台 bounds 保持铺满窗口不动，
+        // 安全区改从 UIKit 窗口读真实值逐边取大合并，
+        // 控制层、抽屉、跳过胶囊共用这份记录一起避让。
+        let windowInsets = hostWindowSafeInsets
+        let merged = EdgeInsets(
+            top: max(insets.top, windowInsets.top),
+            leading: max(insets.leading, windowInsets.leading),
+            bottom: max(insets.bottom, windowInsets.bottom),
+            trailing: max(insets.trailing, windowInsets.trailing)
+        )
         containerSize = size
-        containerInsets = insets
+        containerInsets = merged
         guard !isFullscreen, size.width > 0, size.height > 0 else { return }
         if size.width > size.height {
-            landscapeSafeInsetsSnapshot = insets
+            landscapeSafeInsetsSnapshot = merged
         } else {
-            portraitSafeInsetsSnapshot = insets
+            portraitSafeInsetsSnapshot = merged
         }
+    }
+
+    /// UIKit 窗口的真实安全区，不受 SwiftUI ignoresSafeArea
+    /// 影响。窗口未就绪时为零，调用方逐边取大兜底。
+    private var hostWindowSafeInsets: EdgeInsets {
+        guard let insets = hostWindow?.safeAreaInsets else { return EdgeInsets() }
+        return EdgeInsets(
+            top: insets.top,
+            leading: insets.left,
+            bottom: insets.bottom,
+            trailing: insets.right
+        )
     }
 
     /// 画面那一半（body 的前半截）。
@@ -1270,7 +1301,11 @@ struct PlayerScreen: View {
     private var controlLeadingPadding: CGFloat {
         guard isFullscreen else { return 16 }
         if usesInlineFullscreen { return 28 }
-        let safeLeading = max(containerInsets.leading, sameOrientationSafeSnapshot.leading)
+        let safeLeading = max(
+            containerInsets.leading,
+            sameOrientationSafeSnapshot.leading,
+            hostWindowSafeInsets.leading
+        )
         return max(28, safeLeading + 16)
     }
 
@@ -1280,7 +1315,11 @@ struct PlayerScreen: View {
     private var controlTrailingPadding: CGFloat {
         guard isFullscreen else { return 16 }
         if usesInlineFullscreen { return 28 }
-        let safeTrailing = max(containerInsets.trailing, sameOrientationSafeSnapshot.trailing)
+        let safeTrailing = max(
+            containerInsets.trailing,
+            sameOrientationSafeSnapshot.trailing,
+            hostWindowSafeInsets.trailing
+        )
         return max(28, safeTrailing + 16)
     }
 

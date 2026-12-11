@@ -47,7 +47,7 @@ struct PlayerControlLayer: View {
     /// 由 PlayerScreen 传入它那一层的 colorScheme（画面区内强制深色，
     /// 子视图自己取只会拿到 .dark，弹幕设置图标缓存深浅键会变）。
     var colorScheme: ColorScheme
-    var danmakuFieldFocused: FocusState<Bool>.Binding
+    var danmakuFieldFocused: Binding<Bool>
     var onReturn: () -> Void
     var onOpenSheet: (PlayerSheet) -> Void
     var onHandleDanmakuButton: () -> Void

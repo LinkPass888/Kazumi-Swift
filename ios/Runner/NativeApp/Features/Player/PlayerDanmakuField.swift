@@ -4,8 +4,8 @@
 //
 //  宽栏底栏里的弹幕输入入口与键盘附件栏输入条
 //  （LP 2026-12-11 定：点底栏输入框不再抬升，键盘正上方
-//  直接显示原生输入框，右侧取消，回车发送；底栏输入框
-//  右侧的发送按钮删掉）。
+//  直接显示输入框，右侧取消，回车发送；底栏输入框右侧
+//  的发送按钮删掉）。
 //
 //  入口与附件栏整套走 UIKit，不用 SwiftUI 的
 //  .toolbar(.keyboard)：播放状态每 250ms 刷新一拍 SwiftUI
@@ -15,15 +15,22 @@
 //  同一个原因。UIKit 的 UITextField + inputAccessoryView
 //  由系统持有，不随 SwiftUI 刷新重建，点一次必中。
 //
-//  底栏那颗只是入口/占位显示：点它成为第一响应者把键盘
-//  与附件栏带出来，随即把第一响应者转给附件栏输入框，
-//  输入全程在附件栏里进行，底栏、进度条、按钮全部原地
-//  不动。附件栏只挂在入口输入框上，五弹窗、跳秒对话框
-//  的输入框弹键盘时不串出弹幕输入条。焦点状态仍由
-//  PlayerScreen 的 @FocusState 以 Binding 传入表示「弹幕
-//  输入中」，控制层显隐、键盘期间冻结几何、点画面收键盘
-//  都读它。聚焦暂停/收起续播、草稿同一份、弹幕关闭时
-//  入口禁用，口径不变。
+//  第一响应者只有一个，就是底栏入口输入框本身，绝不转移：
+//  上一版点入口后下一拍把第一响应者转给附件栏输入框，
+//  但那一拍附件栏还没进窗口层级，becomeFirstResponder
+//  落空、入口却已被系统 resign，没有任何第一响应者，
+//  键盘直接不出来（LP 2026-12-12 真机）。现在输入全程
+//  在入口框里进行，附件栏里的输入框只是草稿镜像显示，
+//  不接受触摸、不抢焦点；点入口键盘一次必出。
+//
+//  附件栏样式恢复上一版（LP 2026-12-12 定）：强制深色
+//  材质、半透白底输入框、白字，右侧取消按钮白字。附件栏
+//  只挂在入口输入框上，五弹窗、跳秒对话框的输入框弹键盘时
+//  不串出弹幕输入条。输入中状态由 PlayerScreen 的普通
+//  @State 以 Binding 传入，控制层显隐、键盘期间冻结
+//  几何、点画面收键盘都读它；不用 @FocusState，免得
+//  SwiftUI 焦点系统和 UIKit 第一响应者打架。聚焦暂停/
+//  收起续播、草稿同一份、弹幕关闭时入口禁用，口径不变。
 //
 
 import SwiftUI
@@ -31,12 +38,12 @@ import UIKit
 
 /// 横屏底栏里的发弹幕入口：白 38% 底、圆角、13 号，
 /// 占满原宽度，没有发送按钮。点它弹键盘，键盘上方附件栏
-/// 里是真正输入的输入框与取消按钮。
+/// 输入框镜像草稿，右侧取消。
 struct PlayerDanmakuField: View {
     var danmaku: PlayerDanmakuModel
     var surface: PlayerSurfaceModel
     var controllerPhase: PlayerController.Phase
-    var danmakuFieldFocused: FocusState<Bool>.Binding
+    var danmakuFieldFocused: Binding<Bool>
     var onShowControls: () -> Void
     var onScheduleControlsHide: () -> Void
     var onNoteInteraction: () -> Void
@@ -78,7 +85,7 @@ struct PlayerDanmakuField: View {
         onScheduleControlsHide()
     }
 
-    /// 附件栏取消：清空草稿并取消输入（收键盘由附件栏
+    /// 附件栏取消：清空草稿并取消输入（收键盘由入口
     /// 输入框 resign 第一响应者完成，续播在
     /// endDanmakuInput 里统一处理）。
     private func cancelDanmakuInput() {
@@ -100,9 +107,9 @@ struct PlayerDanmakuField: View {
     }
 }
 
-/// UIKit 入口输入框 + 键盘附件栏（附件栏输入框 + 取消）。
-/// 两个输入框与附件栏只建一次，SwiftUI 每 250ms 刷新只
-/// 更新草稿镜像与回调，不重建控件，点按不会被吞。
+/// UIKit 入口输入框 + 键盘附件栏（镜像输入框 + 取消）。
+/// 控件只建一次，SwiftUI 每 250ms 刷新只更新
+/// 草稿镜像与回调，不重建控件，点按不会被吞。
 private struct DanmakuEntryField: UIViewRepresentable {
     var draft: String
     var isEnabled: Bool
@@ -113,7 +120,7 @@ private struct DanmakuEntryField: UIViewRepresentable {
     var onBegin: () -> Void
     var onEnd: () -> Void
     var onCancel: () -> Void
-    /// 返回 true 表示已发送，附件栏收键盘；false 留在输入态。
+    /// 返回 true 表示已发送，收键盘；false 留在输入态。
     var onSend: () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -163,17 +170,16 @@ private struct DanmakuEntryField: UIViewRepresentable {
         entry.isEnabled = isEnabled
         entry.backgroundColor = UIColor.white
             .withAlphaComponent(isEnabled ? 0.38 : 0.18)
-        // 草稿镜像：输入在附件栏进行，底栏入口同步显示；
-        // 正在编辑的那个框不回写，免得光标被打回。
+        // 草稿镜像：附件栏输入框同步显示；入口正在编辑时
+        // 不回写入口，免得光标被打回。
         if !entry.isFirstResponder, entry.text != draft {
             entry.text = draft
         }
-        if let composer = coordinator.composerField,
-           !composer.isFirstResponder, composer.text != draft {
-            composer.text = draft
+        if let mirror = coordinator.mirrorField, mirror.text != draft {
+            mirror.text = draft
         }
-        // PlayerScreen 侧收键盘（点画面空白）：把第一响应者
-        // 一并 resign，结束逻辑走 delegate 统一处理。
+        // PlayerScreen 侧收键盘（点画面空白）：resign 第一
+        // 响应者，结束逻辑走 delegate 统一处理。
         if !isComposing {
             coordinator.resignIfComposing()
         }
@@ -182,7 +188,7 @@ private struct DanmakuEntryField: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         weak var entryField: UITextField?
-        private(set) weak var composerField: UITextField?
+        private(set) weak var mirrorField: UITextField?
 
         private var onDraftChange: (String) -> Void = { _ in }
         private var onBegin: () -> Void = {}
@@ -190,17 +196,10 @@ private struct DanmakuEntryField: UIViewRepresentable {
         private var onCancel: () -> Void = {}
         private var onSend: () -> Bool = { false }
 
-        /// 入口 → 附件栏转移第一响应者期间，入口的
-        /// didEndEditing 不算结束输入。
-        private var isTransferring = false
         /// 已进入输入态（begin 已报、end 未报），防重复报。
         private var isComposing = false
-        /// PlayerScreen 侧最新口径。转移那一拍里用户点画面
-        /// 收键盘时它先变 false，转移任务据此放弃转入附件栏。
-        private var externalComposing = false
 
         func apply(_ field: DanmakuEntryField) {
-            externalComposing = field.isComposing
             onDraftChange = field.onDraftChange
             onBegin = field.onBegin
             onEnd = field.onEnd
@@ -208,9 +207,11 @@ private struct DanmakuEntryField: UIViewRepresentable {
             onSend = field.onSend
         }
 
-        /// 键盘正上方的附件栏：圆角输入框 + 右侧取消按钮，
-        /// 取消热区 64×44，点一次必中。整条由系统
-        /// inputAccessoryView 持有，随键盘同进同退。
+        /// 键盘正上方的附件栏：强制深色材质、半透白底
+        /// 圆角输入框镜像草稿（白字，不接受触摸、不抢
+        /// 焦点），右侧取消按钮白字、热区 64×44 点一次
+        /// 必中。整条由系统 inputAccessoryView 持有，
+        /// 随键盘同进同退。
         func makeAccessoryBar() -> UIView {
             let bar = UIVisualEffectView(
                 effect: UIBlurEffect(style: .systemMaterial)
@@ -223,33 +224,30 @@ private struct DanmakuEntryField: UIViewRepresentable {
             // 键盘靠 keyboardAppearance 钉深色。
             bar.overrideUserInterfaceStyle = .dark
 
-            let composer = UITextField()
-            composer.font = .systemFont(ofSize: 15)
-            composer.textColor = .white
-            composer.tintColor = .white
-            composer.keyboardAppearance = .dark
+            let mirror = UITextField()
+            mirror.font = .systemFont(ofSize: 15)
+            mirror.textColor = .white
+            mirror.tintColor = .white
+            mirror.keyboardAppearance = .dark
             // 半透白底，与抽屉 glassSurface（白 8%）同口径，
             // 不用随外观变的 tertiarySystemFill。
-            composer.backgroundColor = UIColor.white.withAlphaComponent(0.08)
-            composer.layer.cornerRadius = 10
-            composer.layer.cornerCurve = .continuous
-            composer.clipsToBounds = true
-            composer.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
-            composer.leftViewMode = .always
-            composer.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
-            composer.rightViewMode = .always
-            composer.attributedPlaceholder = NSAttributedString(
+            mirror.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+            mirror.layer.cornerRadius = 10
+            mirror.layer.cornerCurve = .continuous
+            mirror.clipsToBounds = true
+            mirror.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+            mirror.leftViewMode = .always
+            mirror.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+            mirror.rightViewMode = .always
+            mirror.attributedPlaceholder = NSAttributedString(
                 string: String(localized: "发个友善的弹幕见证当下"),
                 attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.55)]
             )
-            composer.returnKeyType = .send
-            composer.delegate = self
-            composer.addTarget(
-                self,
-                action: #selector(draftChanged(_:)),
-                for: .editingChanged
-            )
-            composer.translatesAutoresizingMaskIntoConstraints = false
+            // 只镜像显示：触摸穿透回键盘/附件栏，焦点永远
+            // 在入口框，第一响应者不转移。
+            mirror.isUserInteractionEnabled = false
+            mirror.accessibilityElementsHidden = true
+            mirror.translatesAutoresizingMaskIntoConstraints = false
 
             var cancelConfiguration = UIButton.Configuration.plain()
             cancelConfiguration.title = String(localized: "取消")
@@ -265,18 +263,18 @@ private struct DanmakuEntryField: UIViewRepresentable {
                 for: .touchUpInside
             )
 
-            bar.contentView.addSubview(composer)
+            bar.contentView.addSubview(mirror)
             bar.contentView.addSubview(cancel)
             NSLayoutConstraint.activate([
-                composer.leadingAnchor.constraint(
+                mirror.leadingAnchor.constraint(
                     equalTo: bar.contentView.leadingAnchor, constant: 12
                 ),
-                composer.centerYAnchor.constraint(
+                mirror.centerYAnchor.constraint(
                     equalTo: bar.contentView.centerYAnchor
                 ),
-                composer.heightAnchor.constraint(equalToConstant: 36),
+                mirror.heightAnchor.constraint(equalToConstant: 36),
                 cancel.leadingAnchor.constraint(
-                    equalTo: composer.trailingAnchor, constant: 4
+                    equalTo: mirror.trailingAnchor, constant: 4
                 ),
                 cancel.trailingAnchor.constraint(
                     equalTo: bar.contentView.trailingAnchor, constant: -4
@@ -287,74 +285,44 @@ private struct DanmakuEntryField: UIViewRepresentable {
                 cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
                 cancel.heightAnchor.constraint(equalToConstant: 44),
             ])
-            composerField = composer
+            mirrorField = mirror
             return bar
         }
 
         func resignIfComposing() {
-            guard isComposing, !isTransferring else { return }
-            if composerField?.isFirstResponder == true {
-                composerField?.resignFirstResponder()
-            } else if entryField?.isFirstResponder == true {
-                entryField?.resignFirstResponder()
-            }
+            guard isComposing, entryField?.isFirstResponder == true else { return }
+            entryField?.resignFirstResponder()
         }
 
         @objc func draftChanged(_ sender: UITextField) {
+            mirrorField?.text = sender.text
             onDraftChange(sender.text ?? "")
         }
 
         private func cancelTapped() {
             onCancel()
-            composerField?.text = ""
+            mirrorField?.text = ""
             entryField?.text = ""
-            composerField?.resignFirstResponder()
+            entryField?.resignFirstResponder()
         }
 
         // MARK: - UITextFieldDelegate
 
         func textFieldDidBeginEditing(_ textField: UITextField) {
-            if !isComposing {
-                isComposing = true
-                externalComposing = true
-                onBegin()
-            }
-            // 入口只是把键盘与附件栏带出来，输入转到附件栏
-            // 输入框。下一拍再转，等附件栏进层级；UIKit 内
-            // 部转移不靠延迟猜时，失败也只是留在入口输入。
-            if textField === entryField {
-                isTransferring = true
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if self.isComposing, self.externalComposing,
-                       self.entryField?.isFirstResponder == true {
-                        // 转移期间入口的 didEndEditing 先于附件栏
-                        // 成为第一响应者到达，isTransferring 要
-                        // 等 becomeFirstResponder 返回后才清。
-                        self.composerField?.becomeFirstResponder()
-                    }
-                    self.isTransferring = false
-                    if !self.externalComposing {
-                        self.resignIfComposing()
-                    }
-                }
-            }
+            guard !isComposing else { return }
+            isComposing = true
+            onBegin()
         }
 
         func textFieldDidEndEditing(_ textField: UITextField) {
-            // 入口 → 附件栏转移中的结束不算；附件栏（或转移
-            // 失败留在入口）真正结束才报 end。
-            guard isComposing, !isTransferring else { return }
-            if textField === entryField,
-               composerField?.isFirstResponder == true {
-                return
-            }
+            guard isComposing else { return }
             isComposing = false
             onEnd()
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             if onSend() {
+                mirrorField?.text = ""
                 textField.text = ""
                 textField.resignFirstResponder()
             }

@@ -119,6 +119,13 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
             .padding(.leading, leadingPadding)
             .padding(.trailing, trailingPadding)
             .frame(height: 36)
+            // 全屏进度行下移 8pt（LP 2026-12-12）：进度轨原居中于
+            // 36 高行内，轨底离按钮行顶 16pt，下移后剩 8pt，
+            // 离按钮图标顶仍约 19pt 不重叠。只 offset 进度行，
+            // 按钮/输入框行位置与底栏总高口径（80）一律不动，
+            // 遮罩渐变与跳过胶囊避让无需同步。拖动热区随行下移，
+            // 与按钮行重叠的下 8pt 由后绘的按钮行优先命中。
+            .offset(y: isFullscreen ? 8 : 0)
 
             HStack(spacing: 4) {
                 playPauseButton
