@@ -30,6 +30,18 @@ final class PlayerSurfaceModel {
     var isPaused: Bool { corePaused || !isPlaying }
     /// 内核最后一次报的 idle：没暂停却没在走，就是缓冲被打空（underrun）。
     private(set) var coreIdle = false
+    /// core-idle 连续持续的快照拍数（快照 4Hz，一拍 250ms）。
+    ///
+    /// 转屏那一下画面输出重配，内核会短暂报 idle——单拍就够让加载圈闪出来
+    /// （全屏/小屏来回切时有概率在画面中间闪一下圈，播的还是离线视频）。
+    /// 所以要攒够 3 拍（约 0.75 秒）才算真卡住；真实网络卡住以秒计，
+    /// 0.75 秒的延迟几乎感觉不到。8 秒那个断流自愈阈值（`stallRecoveryDelay`）
+    /// 不走这里，不受影响。
+    private static let stallDebounceSnapshots = 3
+    @ObservationIgnored private var consecutiveIdleSnapshots = 0
+    /// 防抖后的 idle：连续 3 拍 idle 才为真。`coreIdle` 本身仍是原始值，
+    /// 诊断日志照旧用它；`isStalled` 只看这个。
+    private(set) var debouncedCoreIdle = false
     /// 正在缓冲 / 卡住：想播、没在播、内核也没被暂停。界面用它显示加载符号，
     /// 而不是暂停图标和控制栏。
     /// 缓冲/等数据：想播、没暂停、内核却在 idle。
@@ -37,7 +49,8 @@ final class PlayerSurfaceModel {
     /// 原来写成 `wantsPlaying && !isPlaying && !corePaused`，但「没暂停却没走」那档会把
     /// `isPlaying` 设成 true，条件永远不成立——登录源播到一半一顿一顿、加载圈却从不出来
     /// （LP 5536 的日志里「暂停=否 空闲=是」反复出现）。改用 `coreIdle` 判断（Fuck 5538）。
-    var isStalled: Bool { wantsPlaying && !corePaused && coreIdle }
+    /// 再叠一层防抖：单拍 idle 不算卡住，见 `debouncedCoreIdle`。
+    var isStalled: Bool { wantsPlaying && !corePaused && debouncedCoreIdle }
     var isReady = false
     /// 这一集的第一帧是不是已经画上屏了。
     var hasFirstFrame = false
@@ -346,6 +359,8 @@ final class PlayerSurfaceModel {
         if snapshot.loadID != activeLoadID {
             activeLoadID = snapshot.loadID
             bufferedRefreshTick = 0
+            consecutiveIdleSnapshots = 0
+            setIfChanged(\.debouncedCoreIdle, to: false)
             setIfChanged(\.hasFirstFrame, to: false)
             setIfChanged(\.hasStartedPlayback, to: false)
             didReportPlaybackStarted = false
@@ -440,7 +455,17 @@ final class PlayerSurfaceModel {
         setIfChanged(\.isPlaying, to: nextIsPlaying)
         // 内核「没暂停但也没在走」= 缓冲/等数据。`isStalled` 靠它算，
         // 不能靠 `isPlaying`：上面那一档会把缓冲态的 isPlaying 也设成 true。
+        // 下面那段防抖把单拍 idle 滤掉，`isStalled` 只看防抖后的值。
         setIfChanged(\.coreIdle, to: snapshot.isIdle)
+        // 防抖：转屏重配那一下内核会短暂报 idle，单拍就够让圈闪出来。
+        // 只有连续 3 拍（约 0.75 秒）都 idle 才算真卡住。seek 自带圈、
+        // 暂停、换集都不计入——这几处各有自己的状态，混进来会让计数失真。
+        if snapshot.isIdle, wantsPlaying, !snapshot.isPaused, !snapshot.isSeeking {
+            consecutiveIdleSnapshots &+= 1
+        } else {
+            consecutiveIdleSnapshots = 0
+        }
+        setIfChanged(\.debouncedCoreIdle, to: consecutiveIdleSnapshots >= Self.stallDebounceSnapshots)
         evaluateStallRecovery(snapshot: snapshot)
         if snapshot.videoWidth > 0, snapshot.videoHeight > 0 {
             let size = CGSize(width: snapshot.videoWidth, height: snapshot.videoHeight)
@@ -603,6 +628,8 @@ final class PlayerSurfaceModel {
         duration = 0
         bufferedTime = 0
         bufferedRefreshTick = 0
+        consecutiveIdleSnapshots = 0
+        debouncedCoreIdle = false
         isReady = false
         hasFirstFrame = false
         hasStartedPlayback = false
@@ -632,6 +659,8 @@ final class PlayerSurfaceModel {
         didReportPlaybackStarted = false
         isReady = false
         loadPhase = .opening
+        consecutiveIdleSnapshots = 0
+        debouncedCoreIdle = false
         downloadSpeed = 0
         // 原位重连的 start=<time> 几乎不让媒体时间跳变，PiP 不会触发跳变兜底；
         // 这里直接告诉它重锚一次，别让小窗抱着上一轮的 PTS / host time。

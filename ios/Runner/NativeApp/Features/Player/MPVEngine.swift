@@ -1992,6 +1992,10 @@ final class MPVEventPump: @unchecked Sendable {
     /// `raw-input-rate` 个别内核版本没有值，再退回 `cache-speed`。
     /// 两个都拿不到就是 0：界面上不显示网速。
     private func downloadSpeed() -> Double {
+        // 本地文件没有网络输入：mpv 的 cache-speed 是读盘速率，
+        // 界面上会冒出一行假网速。直接报 0——快照字段的约定就是
+        // 「本地文件时是 0」，口径和 `recoverFromStall` 那里认 fileURL 一致。
+        if currentSource?.url.isFileURL == true { return 0 }
         var raw = Int64(0)
         if mpv_get_property(mpv, "demuxer-cache-state/raw-input-rate", MPV_FORMAT_INT64, &raw) >= 0,
            raw >= 0 {
