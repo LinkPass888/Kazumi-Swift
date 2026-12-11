@@ -37,6 +37,11 @@ struct PlayerEpisodeArea: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
+    /// 从评论区进下载多选时先记一笔：等 detailTab 切到选集、面板
+    /// 真正落进视图树（onChange 触发）后再置选择态，见
+    /// beginDownloadSelection。
+    @State private var pendingDownloadSelection = false
+
     var body: some View {
         VStack(spacing: 0) {
             if isWideSplitLayout {
@@ -58,7 +63,13 @@ struct PlayerEpisodeArea: View {
             .padding(.bottom, 8)
             .onChange(of: episodes.detailTab) { _, tab in
                 if tab == .comments {
+                    // 用户自己切回评论，待进的下载多选作废，别等下次
+                    // 切到选集时突然冒出来。
+                    pendingDownloadSelection = false
                     onCommentsTabSelected()
+                } else if pendingDownloadSelection {
+                    pendingDownloadSelection = false
+                    enterDownloadSelection()
                 }
             }
             .onChange(of: commentsModel.isCommentsAscending) { _, _ in onApplyCommentsSort() }
@@ -93,6 +104,9 @@ struct PlayerEpisodeArea: View {
                     .fill(Color(.separator).opacity(0.45))
                     .frame(width: 0.5)
             }
+        }
+        .onDisappear {
+            pendingDownloadSelection = false
         }
     }
 
@@ -168,14 +182,7 @@ struct PlayerEpisodeArea: View {
             } else {
                 Menu {
                     Button {
-                        guard hasEpisodes else { return }
-                        if episodes.detailTab != .episodes {
-                            episodes.detailTab = .episodes
-                        }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            episodes.isChoosingDownloads = true
-                            episodes.downloadSelection.removeAll()
-                        }
+                        beginDownloadSelection()
                     } label: {
                         Label("选择剧集缓存", systemImage: "checklist")
                     }
@@ -408,14 +415,7 @@ struct PlayerEpisodeArea: View {
             } else {
                 Menu {
                     Button {
-                        guard hasEpisodes else { return }
-                        if episodes.detailTab != .episodes {
-                            episodes.detailTab = .episodes
-                        }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            episodes.isChoosingDownloads = true
-                            episodes.downloadSelection.removeAll()
-                        }
+                        beginDownloadSelection()
                     } label: {
                         Label("选择剧集缓存", systemImage: "checklist")
                     }
@@ -438,6 +438,33 @@ struct PlayerEpisodeArea: View {
                 }
                 .accessibilityLabel(String(localized: "下载剧集"))
             }
+        }
+    }
+
+    /// 进下载多选：切 tab 与置选择态必须拆成两次视图更新。
+    /// 从选集 tab 点时面板已在视图树里，带动画置位只插入操作条，
+    /// 取消 / 全选 / 下载正常出现、格子能勾选；从评论区点时若同一
+    /// 次更新里既切 tab 插入选集面板、又带动画置选择态（同时菜单
+    /// 在消失、头部下载按钮换身份），真机上插入的面板没活过来：
+    /// 操作条三个按钮不出现，格子点按也不勾选不切集、毫无反应
+    /// （LP 2026-12-11）。先切 tab，等 detailTab 的 onChange 触发
+    /// ——那时面板已落进视图树——再置选择态，走回选集 tab 那条已
+    /// 验证的路径。不用 DispatchQueue.main.async 分拍：SwiftUI 可能
+    /// 把两次状态变更合并回同一次更新，等于没拆。
+    private func beginDownloadSelection() {
+        guard !controller.episodes.isEmpty else { return }
+        guard episodes.detailTab != .episodes else {
+            enterDownloadSelection()
+            return
+        }
+        pendingDownloadSelection = true
+        episodes.detailTab = .episodes
+    }
+
+    private func enterDownloadSelection() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            episodes.isChoosingDownloads = true
+            episodes.downloadSelection.removeAll()
         }
     }
 }

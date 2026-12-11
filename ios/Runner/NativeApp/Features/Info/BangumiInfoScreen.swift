@@ -1121,7 +1121,11 @@ extension BangumiInfoScreen {
                 rating: item.ratingScore,
                 rank: item.rank,
                 tags: item.tags.map(\.name),
-                totalEpisodes: controller.episodes.count,
+                // 只数本篇（OP/ED 不算），与详情页「已更新/总集数」同一口径；
+                // 集数列表还没加载时退回条目的话数，别把已知的总集数存成 0。
+                totalEpisodes: controller.episodes.totalEpisodeCount > 0
+                    ? controller.episodes.totalEpisodeCount
+                    : max(0, item.eps),
                 currentEpisode: library.entry(for: item.id)?.currentEpisode ?? 0,
                 addedAt: library.entry(for: item.id)?.addedAt ?? Date(),
                 updatedAt: Date()
@@ -1199,7 +1203,9 @@ extension BangumiInfoScreen {
 
     /// 确认「标记为在看并添加」后：若开启 Bangumi 自动同步，先同步追番状态再落库并添加到时间表。
     private func markWatchingAndEnableTimeline(_ item: BangumiItem) {
-        let totalEpisodes = controller?.item.id == item.id ? (controller?.episodes.count ?? item.eps) : item.eps
+        // 只数本篇（OP/ED 不算）；列表未加载（0）时退回条目的话数。
+        let listedTotal = controller?.item.id == item.id ? (controller?.episodes.totalEpisodeCount ?? 0) : 0
+        let totalEpisodes = listedTotal > 0 ? listedTotal : item.eps
         let syncEnabled = settings.bangumiSyncEnable
         guard syncEnabled else {
             applyWatchingAndEnableTimeline(item, totalEpisodes: max(0, totalEpisodes))

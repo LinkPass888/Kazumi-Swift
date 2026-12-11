@@ -40,13 +40,30 @@ struct AiredEpisodeCountTests {
         #expect(episodes.totalEpisodeCount == 12)
     }
 
-    @Test("特别篇等 type 不区分，播期过了照样计数（不改变详情页原显示）")
-    func specialTypeCounted() {
+    @Test("OP/ED/特别篇等非本篇不算集数（554779：本篇已播 9 集不能数成 13）")
+    func nonMainTypeNotCounted() {
+        var episodes = (1...12).map { sort in
+            episode(sort: Double(sort), airdate: sort <= 9 ? "2026-12-05" : "2026-12-19")
+        }
+        episodes += [
+            episode(sort: 1, airdate: "2026-10-03", type: 2),
+            episode(sort: 2, airdate: "2026-10-25", type: 2),
+            episode(sort: 1, airdate: "2026-10-03", type: 3),
+            episode(sort: 2, airdate: "2026-11-14", type: 3),
+            episode(sort: 1, airdate: "2026-12-01", type: 1),
+        ]
+        #expect(episodes.airedCount(today: "2026-12-11") == 9)
+        #expect(episodes.totalEpisodeCount == 12)
+    }
+
+    @Test("列表里没有本篇时退回全数口径，避免显示 0")
+    func noMainTypeFallsBack() {
         let episodes = [
-            episode(sort: 1, airdate: "2026-12-05"),
-            episode(sort: 2, airdate: "2026-12-11", type: 1),
+            episode(sort: 1, airdate: "2026-12-05", type: 2),
+            episode(sort: 2, airdate: "2026-12-11", type: 3),
         ]
         #expect(episodes.airedCount(today: "2026-12-11") == 2)
+        #expect(episodes.totalEpisodeCount == 2)
     }
 
     @Test("缓存集数优先于推算，哪怕推算更大")

@@ -1717,7 +1717,16 @@ struct PlayerScreen: View {
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
             // 没有系统转屏动画平滑缩放，bounds 一步跳到全屏就是突变，
-            // 翻态自己带动画，画面框逐帧长到全屏。
+            // 翻态自己带动画，画面框逐帧长到全屏。钉住与横屏宽栏
+            // 进入同一条路：drawable 冻结在点按前尺寸、旧帧等比
+            // 放大，落定才换尺寸重建；不钉的话 layout 一变 drawable
+            // 先变大、旧视口只占一角，先小屏抽搐再突变大
+            // （LP 2026-12-11 手机横屏真机验证，内联同理）。
+            // 内联全屏铺满当前窗口，目标尺寸不换长短边。
+            surface.onBeginFullscreenTransition?(
+                hostWindowSize(fallback: containerSize),
+                true
+            )
             withAnimation(.easeInOut(duration: 0.3)) {
                 isFullscreen = true
             }
@@ -1730,10 +1739,10 @@ struct PlayerScreen: View {
             // 最终尺寸立即重建一次 VO，转屏全程大图、落定不跳。
             // 只靠尺寸停稳后去抖重建消不掉落定那一下的突变
             // （LP 2026-12-11 真机验证）。
-            // 已经横屏只走布局动画时只钉不重建、落定才补建：
-            // 立即重建的新帧动画中途落地是全屏比例，视频矩形比
-            // 等比放大中的旧帧小，放大到一半突然变小再放大
-            // （LP 2026-12-11 真机验证）。
+            // 已经横屏只走布局动画时冻结 drawable 在点按前尺寸、
+            // 落定才换尺寸补建：立即重建的新帧动画中途落地会回缩，
+            // 先改 drawable 到全屏尺寸旧视口只占一角、先小屏抽搐
+            // 再突变大（LP 2026-12-11 真机验证，两条都走过）。
             let animatedEnter = isWindowLandscapeRight
             surface.onBeginFullscreenTransition?(
                 fullscreenTransitionTargetSize,
@@ -1844,20 +1853,23 @@ struct PlayerScreen: View {
 
     private func exitFullscreen() {
         guard isFullscreen else { return }
-        // 退出不钉：把 drawable 钉到回竖屏后的小画面框、bounds 还停在
-        // 横屏全屏，转屏中途小 drawable 与中间 bounds 比例对不上，CA
-        // 等比缩放就先小、再过放大偏位、解钉重建后才对（LP 2026-12-11
-        // 真机验证三段定位错误）。进全屏钉大图是缩小显示没事，退出
-        // 钉小图是放大显示，比例一错就露馅。退出走容器去抖重建：
-        // 转屏中旧大图等比缩放撑着，尺寸停稳后只重建一次。
-        // 快速进出时进全屏的钉住可能还没解，一并取消，免得残留的
-        // 全屏目标尺寸在退出后继续钉着 drawable。
-        surface.onCancelFullscreenTransition?()
+        // 退出绝不预钉小图：把 drawable 钉到回竖屏后的小画面框、
+        // bounds 还停在横屏全屏，转屏中途比例对不上，三段定位错误
+        // （LP 2026-12-11 真机验证）。分两条路：
+        // 不转屏的退出（内联 / 横着拿落回宽栏）把 drawable 冻结在
+        // 当前全屏尺寸：bounds 一步跳回小框，旧大图整张等比缩放
+        // 当场落位、位置立刻对，尺寸停稳后解钉换尺寸重建。
+        // 以前这条路不钉，layout 一变 drawable 先变小、旧视口被裁，
+        // 位置先错、去抖重建后才对（LP 2026-12-11 真机验证）。
+        // 转回竖屏的退出原样不变：只取消残留的进全屏钉住，靠系统
+        // 转屏动画 + 容器去抖重建。
+        if usesInlineFullscreen || !needsPortraitOnExit {
+            surface.onBeginExitTransition?()
+        } else {
+            surface.onCancelFullscreenTransition?()
+        }
         // 退出不带布局动画、直接一步缩小到位（LP 2026-12-11 定：
-        // 退出不需要动画）。不转屏的退出（内联 / 横着拿落回宽栏）
-        // bounds 一步跳回小框，旧大图等比缩放当场落位，容器去抖
-        // 32ms 后重建的新帧与缩放旧帧同尺寸，不跳也不回缩；
-        // 要转回竖屏的退出靠系统转屏动画，原样不变。
+        // 退出不需要动画）。
         isFullscreen = false
         sawLandscape = false
         if !usesInlineFullscreen {
@@ -2508,7 +2520,9 @@ struct PlayerScreen: View {
                 rating: item.ratingScore,
                 rank: item.rank,
                 tags: item.tags.map(\.name),
-                totalEpisodes: controller?.episodes.count ?? 0,
+                // 收藏库总集数按 Bangumi 本篇话数存（OP/ED 不算），不用来源集数列表的条数；
+                // 话数未知（0）时才退回来源条数，至少留个总数。
+                totalEpisodes: item.eps > 0 ? item.eps : (controller?.episodes.count ?? 0),
                 currentEpisode: controller?.currentEpisode ?? 0,
                 addedAt: Date(),
                 updatedAt: Date()
