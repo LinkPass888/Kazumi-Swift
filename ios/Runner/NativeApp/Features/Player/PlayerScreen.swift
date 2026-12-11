@@ -82,9 +82,6 @@ struct PlayerScreen: View {
     /// 全屏：画面占满窗口、横屏、隐藏状态栏，选集与线路区收起。
     /// 对应原版 `fillsWindow = fullscreen || (maxWidth > maxHeight)`。
     @State private var isFullscreen = false
-    /// 正在进全屏：转屏请求已发、系统还没转过去。`isFullscreen` 只在真的横了
-    /// 之后才翻，中间这段时间点全屏按钮不重复发请求（LP 2026-12-11）。
-    @State private var isEnteringFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
     /// 画面手势那一组状态：见 `PlayerGestureModel`。
@@ -130,12 +127,6 @@ struct PlayerScreen: View {
 
     /// 同一棵扁平视图树承载上下单栈、宽形态左右主副工作台与全屏态切换：
     /// `playerArea` 恒为第 0 个子视图，折叠屏开合、旋转与全屏切换全程零重建、不断流。
-    ///
-    /// 下方内容进全屏请求一发就先藏（LP 2026-12-11）：`isFullscreen` 要等系统
-    /// 真转过去才翻，中间那段时间分组还留在布局里会跟着屏幕一起转、转完才
-    /// 突然消失。画面本身仍等真横了再进全屏态（下面 `PlayerStageLayout`
-    /// 的 `isFullscreen` 参数不动）。超时回退时 `isEnteringFullscreen` 一清，
-    /// 下方内容就正常回来。
     private func adaptivePlayerLayout(_ controller: PlayerController) -> some View {
         PlayerStageLayout(
             isFullscreen: isFullscreen,
@@ -144,11 +135,11 @@ struct PlayerScreen: View {
         ) {
             playerArea(controller)
                 .layoutValue(key: PlayerStageRoleKey.self, value: .player)
-            if !isFullscreen && !isEnteringFullscreen, isWideSplitLayout {
+            if !isFullscreen, isWideSplitLayout {
                 widePlayerInfoCard(controller)
                     .layoutValue(key: PlayerStageRoleKey.self, value: .wideInfo)
             }
-            if !isFullscreen && !isEnteringFullscreen {
+            if !isFullscreen {
                 episodeArea(controller)
                     .layoutValue(key: PlayerStageRoleKey.self, value: .episodes)
             }
@@ -637,7 +628,6 @@ struct PlayerScreen: View {
             // 但手机本来就横着拿时不用转：放开方向保持横屏即可，
             // 转了也会被设备方向拽回来（先竖后横的抖动）。
             isFullscreen = false
-            isEnteringFullscreen = false
             sawLandscape = false
             if !usesInlineFullscreen, isWindowLandscape, needsPortraitOnExit {
                 requestOrientation(.portrait, releaseAfterSuccess: true)
@@ -1683,15 +1673,15 @@ struct PlayerScreen: View {
     private func toggleFullscreen() {
         if isFullscreen {
             exitFullscreen()
-        } else if isEnteringFullscreen {
-            // 正在进全屏：忽略重复点击，等这一轮请求落定再说。
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
             isFullscreen = true
         } else {
-            // 先发转屏请求，isFullscreen 等系统真的横了再翻：
-            // 以前是先翻态再等转，中间会闪一下「竖屏全屏黑边」的状态（LP 2026-12-11）。
-            isEnteringFullscreen = true
+            // 点下去立刻翻全屏态，再发转屏请求：转屏动画里 PlayerStageLayout
+            // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
+            // 才翻态的话，转的那一下布局先掉进横屏宽栏、视频先小着转、转完
+            // 才跳大（LP 2026-12-11 真机验证，e0b5236 的方向修错了）。
+            isFullscreen = true
             enterLandscape()
         }
         showControls()
@@ -1709,8 +1699,7 @@ struct PlayerScreen: View {
     private func enterLandscape() {
         // 只发一次请求，重试和收尾都在 requestOrientation 那一条链里
         // （原来这里自己又数 30 次、第 10 次再发一遍，是最早那批并发来源之一）。
-        // isFullscreen 由那条链在真的横了之后才翻，见 toggleFullscreen。
-        requestOrientation(.landscapeRight, enterFullscreenOnSuccess: true)
+        requestOrientation(.landscapeRight)
     }
 
     /// 窗口现在是不是横的：直接问 UIKit，不依赖 SwiftUI 的尺寸回调有没有送到。
@@ -1782,7 +1771,6 @@ struct PlayerScreen: View {
     private func releaseOrientation() {
         orientationRequestTask?.cancel()
         orientationGeneration += 1
-        isEnteringFullscreen = false
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first(where: { $0.activationState == .foregroundActive })
@@ -1793,17 +1781,13 @@ struct PlayerScreen: View {
 
     private func requestOrientation(
         _ mask: UIInterfaceOrientationMask,
-        releaseAfterSuccess: Bool = false,
-        enterFullscreenOnSuccess: Bool = false
+        releaseAfterSuccess: Bool = false
     ) {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })
             ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
         else { return }
-        // 不是进全屏的请求：上一轮没落定的进全屏请求就此作废，待定标志一起清掉，
-        // 免得全屏按钮一直以为还在进全屏（见 toggleFullscreen）。
-        if !enterFullscreenOnSuccess { isEnteringFullscreen = false }
         // 让 `supportedInterfaceOrientations` 跟着变，否则请求会被忽略。
         OrientationLock.mask = mask
         notifyOrientationChange(in: scene)
@@ -1841,10 +1825,9 @@ struct PlayerScreen: View {
                 // 已经到了就收工，别再多发。
                 if scene.effectiveGeometry.interfaceOrientation.isLandscape == wantsLandscape {
                     lastOrientationResult = String(localized: "已转过去")
-                    if enterFullscreenOnSuccess {
-                        // 真的横了才翻全屏态（见 toggleFullscreen）。
-                        isEnteringFullscreen = false
-                        isFullscreen = true
+                    // 记一笔真的横过屏：手机本来就横着拿时点全屏，尺寸不会变、
+                    // 几何回调不触发，转回竖屏那一下的兜底退出就靠这个标志。
+                    if wantsLandscape {
                         sawLandscape = true
                     }
                     if releaseAfterSuccess {
@@ -1858,13 +1841,14 @@ struct PlayerScreen: View {
             // 等满了才算系统真的不给转：这时候把方向锁放回默认，
             // 别留着「只许横屏」的锁卡住其它页面
             // （Colo 2026-10-28 §14.10 / @developer3 4311 第三条）。
-            // 进全屏那一轮 isFullscreen 从没翻过，这里只清待定标志就够了；
-            // 用户再点全屏会重新发一条请求、重设方向锁，
-            // 所以不会像以前那样「退过一次就再也转不动」。
+            // isFullscreen 是点全屏那一下就翻了的，这里要把它退回来，
+            // 恢复 99bbae6 之前「请求发出去了、界面进了全屏、转场半路
+            // 没转过去就退回来」的兜底语义；用户再点全屏会重新发一条
+            // 请求、重设方向锁，所以不会像以前那样「退过一次就再也转不动」。
             if !lastOrientationResult.hasPrefix(String(localized: "转屏被系统拒绝")) {
                 lastOrientationResult = String(localized: "请求了但系统没转（等满 3 秒）")
             }
-            isEnteringFullscreen = false
+            isFullscreen = false
             OrientationLock.mask = OrientationLock.appDefault
         }
     }
