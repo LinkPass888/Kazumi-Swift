@@ -755,15 +755,10 @@ extension BangumiInfoScreen {
     private func updateProgress(_ controller: InfoController) -> String? {
         let episodes = controller.episodes
         guard !episodes.isEmpty else { return nil }
-        let today = AnimeSeason.format(Date())
-        let aired = episodes.filter { episode in
-            let airdate = episode.airdate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !airdate.isEmpty else { return false }
-            return airdate <= today
-        }.count
+        // 口径与时间表卡片共用一份（见 BangumiEpisode 的 airedCount）。
+        let aired = episodes.airedCount()
         guard aired > 0 else { return nil }
-        let total = episodes.map { Int($0.sort) }.max() ?? episodes.count
-        return String(format: "%02d/%02d", aired, total)
+        return String(format: "%02d/%02d", aired, episodes.totalEpisodeCount)
     }
 }
 

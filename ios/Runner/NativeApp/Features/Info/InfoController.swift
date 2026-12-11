@@ -318,3 +318,24 @@ struct BangumiEpisode: Identifiable, Hashable, Sendable {
         )
     }
 }
+
+extension Array where Element == BangumiEpisode {
+    /// 已播集数：播期（airdate）不晚于今天的条数。
+    ///
+    /// 全 App 只有这一份口径：详情页「已更新/总集数」和时间表卡片「第 N 集」
+    /// 都用它，免得外面按放送时刻推算、里面按集数列表数，两边差一集。
+    /// airdate 为空的不算已播；特别篇、OP/ED 等 type 不做区分，
+    /// 与详情页原来的算法一致（列表里有什么就数什么）。
+    func airedCount(today: String = AnimeSeason.format(Date())) -> Int {
+        filter { episode in
+            let airdate = episode.airdate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !airdate.isEmpty else { return false }
+            return airdate <= today
+        }.count
+    }
+
+    /// 总集数：列表里的最大集号（列表可能缺集，不能直接数条数）。
+    var totalEpisodeCount: Int {
+        map { Int($0.sort) }.max() ?? count
+    }
+}

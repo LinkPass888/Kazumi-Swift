@@ -160,14 +160,19 @@ final class PlayerSurfaceModel {
     /// 模型不能因此消耗恢复额度或清掉就绪状态。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onRecoverFromStall: (@MainActor (Double) -> Bool)?
-    /// 点全屏那一刻，把宿主视图的最终目标尺寸（pt）交给容器钉住：
-    /// 容器立刻按目标尺寸重建一次视频输出，整个转屏动画里都是大图，
-    /// 靠系统转屏动画平滑缩放，落定不再跳（LP 2026-12-11 真机验证：
-    /// 只靠尺寸停稳后去抖重建，画面必然在落定时突然变大）。
+    /// 点全屏那一刻，把宿主视图的最终目标尺寸（pt）交给容器钉住。
+    /// 第二个参数为 false（竖屏转屏 / 左横屏转 180°）：容器立刻按
+    /// 目标尺寸重建一次视频输出，整个转屏动画里都是大图，靠系统
+    /// 转屏动画平滑缩放，落定不再跳（LP 2026-12-11 真机验证：只靠
+    /// 尺寸停稳后去抖重建，画面必然在落定时突然变大）。
+    /// 为 true（已经横屏、只走 0.3 秒布局动画）：只钉 drawable，
+    /// 重建推迟到动画落定——立即重建的新帧在动画中途落地时是全屏
+    /// 比例，fit 进中间 bounds 的视频矩形比等比放大中的旧帧小，
+    /// 画面先放大、半路突然变小、再放大（LP 2026-12-11 真机验证）。
     /// 退出全屏不钉（钉小图会三段定位错误，见 exitFullscreen），
     /// 只取消可能残留的进全屏钉住，走下面这个回调。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
-    @ObservationIgnored var onBeginFullscreenTransition: (@MainActor (CGSize) -> Void)?
+    @ObservationIgnored var onBeginFullscreenTransition: (@MainActor (CGSize, Bool) -> Void)?
     /// 退出全屏那一刻取消残留的进全屏钉住，drawable 跟回实际 bounds，
     /// 之后交给容器去抖路径在尺寸停稳后重建一次。没钉住时是空操作。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。

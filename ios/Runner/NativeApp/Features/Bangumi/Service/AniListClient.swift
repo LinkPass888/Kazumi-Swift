@@ -40,10 +40,10 @@ struct AniListAiring: Codable, Sendable {
         !finished && now.millisecondsSinceEpoch < airingAt
     }
 
-    /// 已播出到第几集：下一集之前的那一集。
+    /// 已播出到第几集：下一集之前的那一集。下一集就是第 1 集时还没开播，返回 nil。
     var currentEpisode: Int? {
-        guard let episode else { return nil }
-        return max(1, episode - 1)
+        guard let episode, episode > 1 else { return nil }
+        return episode - 1
     }
 
     /// 超出保质期：最后一次播出之后又过了 maxAge（完播、停播、下架）。

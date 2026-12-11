@@ -1726,15 +1726,24 @@ struct PlayerScreen: View {
             // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
             // 才翻态的话，转的那一下布局先掉进横屏宽栏、视频先小着转、转完
             // 才跳大（LP 2026-12-11 真机验证，e0b5236 的方向修错了）。
-            // 钉住要在翻态和发请求之前：容器按横屏全屏的最终尺寸立即
-            // 重建一次 VO，转屏全程大图、落定不跳。只靠尺寸停稳后去抖
-            // 重建消不掉落定那一下的突变（LP 2026-12-11 真机验证）。
-            surface.onBeginFullscreenTransition?(fullscreenTransitionTargetSize)
-            if isWindowLandscapeRight {
+            // 钉住要在翻态和发请求之前。转屏进入容器按横屏全屏的
+            // 最终尺寸立即重建一次 VO，转屏全程大图、落定不跳。
+            // 只靠尺寸停稳后去抖重建消不掉落定那一下的突变
+            // （LP 2026-12-11 真机验证）。
+            // 已经横屏只走布局动画时只钉不重建、落定才补建：
+            // 立即重建的新帧动画中途落地是全屏比例，视频矩形比
+            // 等比放大中的旧帧小，放大到一半突然变小再放大
+            // （LP 2026-12-11 真机验证）。
+            let animatedEnter = isWindowLandscapeRight
+            surface.onBeginFullscreenTransition?(
+                fullscreenTransitionTargetSize,
+                animatedEnter
+            )
+            if animatedEnter {
                 // 已经横屏：请求横屏不会再转，没有系统动画平滑缩放，
                 // 画面框从宽栏左列一步跳到全屏就是突变（屏幕越大
                 // 尺寸差越大，LP 2026-12-11 真机验证）。翻态带动画，
-                // 钉住的最终尺寸大图在动画里被 CA 平滑缩放，落定不跳。
+                // 旧帧在动画里被 CA 等比平滑放大，落定补建不跳。
                 withAnimation(.easeInOut(duration: 0.3)) {
                     isFullscreen = true
                 }
@@ -1842,17 +1851,14 @@ struct PlayerScreen: View {
         // 钉小图是放大显示，比例一错就露馅。退出走容器去抖重建：
         // 转屏中旧大图等比缩放撑着，尺寸停稳后只重建一次。
         // 快速进出时进全屏的钉住可能还没解，一并取消，免得残留的
-        // 全屏目标尺寸在退出动画里继续钉着 drawable。
+        // 全屏目标尺寸在退出后继续钉着 drawable。
         surface.onCancelFullscreenTransition?()
-        if usesInlineFullscreen || (isWindowLandscape && !needsPortraitOnExit) {
-            // 不转屏的退出（内联全屏 / 手机横着拿落回宽栏）：没有系统
-            // 动画，翻态带动画，画面框逐帧缩回，和进全屏的渐变对称。
-            withAnimation(.easeInOut(duration: 0.3)) {
-                isFullscreen = false
-            }
-        } else {
-            isFullscreen = false
-        }
+        // 退出不带布局动画、直接一步缩小到位（LP 2026-12-11 定：
+        // 退出不需要动画）。不转屏的退出（内联 / 横着拿落回宽栏）
+        // bounds 一步跳回小框，旧大图等比缩放当场落位，容器去抖
+        // 32ms 后重建的新帧与缩放旧帧同尺寸，不跳也不回缩；
+        // 要转回竖屏的退出靠系统转屏动画，原样不变。
+        isFullscreen = false
         sawLandscape = false
         if !usesInlineFullscreen {
             if needsPortraitOnExit {
