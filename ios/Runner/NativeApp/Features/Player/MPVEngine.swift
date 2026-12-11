@@ -426,6 +426,14 @@ final class MPVEngine {
     }
 
     private func apply(_ snapshot: MPVSnapshot) {
+        var snapshot = snapshot
+        // 本地文件没有网络输入：泵里报的 cache-speed 是读盘速率，
+        // 界面上会冒出一行假网速。泵拿不到 `currentSource`，所以在这里、
+        // 快照交出去之前把速度置 0；快照字段的约定就是「本地文件时是 0」，
+        // 口径和 `recoverFromStall` 那里认 fileURL 一致。
+        if currentSource?.url.isFileURL == true {
+            snapshot.downloadSpeed = 0
+        }
         lastSnapshot = snapshot
         // 只有带本次 loadID 的快照才能消耗「等新文件」闩锁；beginLoad 合成的
         // .opening 仍带旧编号，不能让上一集残留的 hasVideo 提前报首帧。
@@ -1992,10 +2000,9 @@ final class MPVEventPump: @unchecked Sendable {
     /// `raw-input-rate` 个别内核版本没有值，再退回 `cache-speed`。
     /// 两个都拿不到就是 0：界面上不显示网速。
     private func downloadSpeed() -> Double {
-        // 本地文件没有网络输入：mpv 的 cache-speed 是读盘速率，
-        // 界面上会冒出一行假网速。直接报 0——快照字段的约定就是
-        // 「本地文件时是 0」，口径和 `recoverFromStall` 那里认 fileURL 一致。
-        if currentSource?.url.isFileURL == true { return 0 }
+        // 注意：这里只报内核缓存的原始速率——泵拿不到 `currentSource`
+        //（那是 MPVEngine 上的私有状态）。本地文件（file://）的网速归零
+        // 在 MPVEngine.apply(_:) 里做，快照交出去之前置 0。
         var raw = Int64(0)
         if mpv_get_property(mpv, "demuxer-cache-state/raw-input-rate", MPV_FORMAT_INT64, &raw) >= 0,
            raw >= 0 {
