@@ -625,7 +625,7 @@ final class MPVEngine {
 
     /// 回前台 / 视图上窗 / 画中画等突变时刷新一次 drawable 尺寸，让
     /// MoltenVK 按当前 bounds 重新出图。转屏不要走这里立即重建 VO，
-    /// 那条路由容器的 180ms 去抖统一提交，只重建一次。
+    /// 那条路由容器的 32ms 去抖统一提交，尺寸一停稳就只重建一次。
     func requestRender() {
         guard !renderingLocked else { return }
         metalView?.setNeedsLayout()

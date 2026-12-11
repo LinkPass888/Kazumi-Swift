@@ -230,7 +230,8 @@ struct PlayerScreen: View {
                             // seeking / core-idle，界面就闪「正在跳转…」。
                             // 容器 layout 已即时同步 drawableSize（旧帧按
                             // resizeAspect 保持比例，不拉伸），VO 重建交给
-                            // 容器 180ms 去抖，尺寸稳定后只重建一次。
+                            // 容器 32ms 去抖，尺寸一停稳就只重建一次，
+                            // 落定即大画面，不先小后大。
                         } else if !usesInlineFullscreen, isFullscreen, sawLandscape {
                             sawLandscape = false
                             // 只等一个很短的防抖：转屏动画途中会报几帧中间尺寸，

@@ -73,21 +73,35 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
 
     /// 上一次已触发 VO 重建时的物理 drawable 尺寸：避免转屏途中连续重建多次 VO。
     private var committedDrawableSize: CGSize = .zero
-    /// 尺寸稳定后去抖重配视频输出（180ms），确保转屏过渡完成后仅重建 1 次。
+    /// 尺寸稳定后去抖重配视频输出（32ms），确保转屏只重建 1 次、且重建得早。
     /// 这是转屏时唯一的 VO 重建路径：播放页不要再在进出全屏 / 检测到横屏时
     /// 立即调用引擎的 `requestRender()` 绕过去抖，那样转屏途中会连建多次、
     /// 掉帧，内核还会短暂报 seeking / core-idle 让加载提示误闪。
+    /// 去抖只留 32ms（约两帧）：MPVKit 的 MoltenVK 上下文只在 mpv 建视频
+    /// 输出时读一次 drawableSize，之后尺寸变了也不会自己跟上，重建之前旧帧
+    /// 只能靠 resizeAspect 等比缩放撑着——横屏 drawable 里套竖屏时期的画面，
+    /// 结果就是小画面。180ms 的去抖让转屏落定后还要小一会儿才突然变大
+    /// （LP 2026-12-11 真机验证）；32ms 足够分辨「尺寸还在变」和「停了」：
+    /// 转屏途中 bounds 逐帧变，每次 layout 都会取消重排，计时器不会在
+    /// 动画中途触发；提交时再复核一遍尺寸没变，才真正重建。
     private var pendingSizeCommit: Task<Void, Never>?
 
     private func scheduleSizeCommit() {
         pendingSizeCommit?.cancel()
+        // 记下排程这一刻的目标尺寸：提交时若已经变了，说明尺寸还没停，
+        // 重新排程等它停稳，不拿中间尺寸去重建。
+        let scheduledDrawableSize = metalView.metalLayer.drawableSize
         pendingSizeCommit = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(32))
             guard let self, !Task.isCancelled else { return }
             self.pendingSizeCommit = nil
             self.metalView.setNeedsLayout()
             self.metalView.updateDrawableSize()
             let targetDrawableSize = self.metalView.metalLayer.drawableSize
+            guard targetDrawableSize == scheduledDrawableSize else {
+                self.scheduleSizeCommit()
+                return
+            }
             guard targetDrawableSize.width > 1, targetDrawableSize.height > 1 else { return }
             guard targetDrawableSize != self.committedDrawableSize else { return }
             guard self.videoSize.width > 0, self.videoSize.height > 0 else { return }
@@ -143,8 +157,9 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
             lastLayoutSize = bounds.size
             metalView.setNeedsLayout()
             metalView.updateDrawableSize()
-            // 转屏途中 bounds 会连续抖动多次；仅在尺寸稳定后去抖 180ms 重建 1 次 VO，
-            // 消除连建多次 swapchain 造成的卡顿与闪屏。
+            // 转屏途中 bounds 会连续抖动多次；尺寸停稳 32ms 后只重建 1 次 VO，
+            // 既消除连建多次 swapchain 造成的卡顿与闪屏，也不让落定后的
+            // 小画面窗口拖太久。
             scheduleSizeCommit()
         }
         let rect = fillMode.videoRect(in: bounds, videoSize: videoSize)
