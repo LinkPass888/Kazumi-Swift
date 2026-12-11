@@ -62,10 +62,17 @@ struct PlayerVideoInfoSheet: View {
             // （Colo 2026-10-28：是 0 就是没挂上，是 6 但画面没变才是着色器本身的问题）。
             ("超分辨率", String(localized: "\(String(describing: superResolutionTitle)) · \(String(describing: surface.appliedShaderCount())) 颗着色器（已挂）")),
         ]
-        return NavigationStack {
-            VStack(spacing: 0) {
+        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
+        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
+        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
+        return VStack(spacing: 0) {
                 if onGlass {
                     PlayerDrawerHeader(
+                        title: String(localized: "播放信息"),
+                        onClose: onClose
+                    )
+                } else {
+                    PlayerCenteredPanelHeader(
                         title: String(localized: "播放信息"),
                         onClose: onClose
                     )
@@ -90,30 +97,10 @@ struct PlayerVideoInfoSheet: View {
             }
             .background {
                 if !onGlass {
-                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                    KazumiPalette.groupedBackground(for: colorScheme)
                 }
             }
             }
-            .navigationTitle("播放信息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                if !onGlass {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭")
-                }
-                }
-            }
-        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onDisappear {
             // 关掉时把「已复制」与定时器收干净，下次打开不带着上一次的状态。

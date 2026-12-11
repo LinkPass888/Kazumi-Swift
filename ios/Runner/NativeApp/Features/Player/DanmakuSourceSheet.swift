@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct DanmakuSourceSheet: View {
     let initialKeyword: String
@@ -15,6 +16,7 @@ struct DanmakuSourceSheet: View {
     /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
     let onClose: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var keyword: String
     @State private var animes: [DanmakuSearchAnime] = []
     @State private var selectedAnime: DanmakuSearchAnime?
@@ -39,9 +41,20 @@ struct DanmakuSourceSheet: View {
     }
 
     var body: some View {
+        // 不带 NavigationStack（PlayerScreen 那边也不再包）：
+        // 面板挂播放页 overlay，内层导航容器会与外层栈冲突把
+        // 播放页 pop 掉（LP 2026-12-11）。标题行自绘：抽屉
+        // 居左、居中面板居中，关闭统一 X。
         VStack(spacing: 0) {
             if onGlass {
                 PlayerDrawerHeader(
+                    title: selectedAnime == nil
+                        ? String(localized: "弹幕检索")
+                        : String(localized: "选择分集"),
+                    onClose: onClose
+                )
+            } else {
+                PlayerCenteredPanelHeader(
                     title: selectedAnime == nil
                         ? String(localized: "弹幕检索")
                         : String(localized: "选择分集"),
@@ -56,24 +69,9 @@ struct DanmakuSourceSheet: View {
                 }
             }
         }
-        .navigationTitle(selectedAnime == nil ? "弹幕检索" : "选择分集")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
-        .toolbar {
+        .background {
             if !onGlass {
-            ToolbarItem(placement: .topBarTrailing) {
-                // 右上角关闭统一 X 图标（LP 2026-12-11：不要有的写「关闭」有的用 X）。
-                Button {
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("关闭")
-            }
+                KazumiPalette.groupedBackground(for: colorScheme)
             }
         }
         .overlay {
@@ -134,8 +132,12 @@ struct DanmakuSourceSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // 玻璃上列表行不要系统实底（深色下整片黑，LP
+                // 2026-12-11 真机反馈）；非玻璃给回系统底不变。
+                .listRowBackground(onGlass ? Color.clear : Color(UIColor.systemBackground))
             }
             .listStyle(.plain)
+            .scrollContentBackground(onGlass ? .hidden : .automatic)
         }
     }
 
@@ -189,9 +191,11 @@ struct DanmakuSourceSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(onGlass ? Color.clear : Color(UIColor.systemBackground))
                     .id(episode.episodeID)
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(onGlass ? .hidden : .automatic)
                 .task(id: episodes.count) {
                     guard let targetID = matchedEpisodeID(for: anime.animeID) else { return }
                     try? await Task.sleep(for: .milliseconds(60))

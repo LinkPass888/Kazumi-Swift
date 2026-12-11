@@ -92,10 +92,17 @@ struct CastSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
+        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
+        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
+        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
+        VStack(spacing: 0) {
                 if onGlass {
                     PlayerDrawerHeader(
+                        title: String(localized: "远程投屏"),
+                        onClose: onClose
+                    )
+                } else {
+                    PlayerCenteredPanelHeader(
                         title: String(localized: "远程投屏"),
                         onClose: onClose
                     )
@@ -119,7 +126,7 @@ struct CastSheet: View {
             }
             .background {
                 if !onGlass {
-                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                    KazumiPalette.groupedBackground(for: colorScheme)
                 }
             }
             // Banner 放在导航栏下面，别盖住居中的标题和右上角关闭按钮。
@@ -135,26 +142,6 @@ struct CastSheet: View {
                 }
             }
             }
-            .navigationTitle("远程投屏")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                if !onGlass {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭")
-                }
-                }
-            }
-        }
         .onAppear {
             if manualIP.isEmpty {
                 manualIP = settings.lastDLNAAddress

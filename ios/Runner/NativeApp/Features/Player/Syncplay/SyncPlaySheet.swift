@@ -30,10 +30,19 @@ struct SyncPlaySheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
+        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
+        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
+        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
+        VStack(spacing: 0) {
                 if onGlass {
                     PlayerDrawerHeader(
+                        title: syncplay.isConnected
+                            ? String(localized: "房间 · \(syncplay.currentRoom)")
+                            : String(localized: "一起看"),
+                        onClose: { isPresented = false }
+                    )
+                } else {
+                    PlayerCenteredPanelHeader(
                         title: syncplay.isConnected
                             ? String(localized: "房间 · \(syncplay.currentRoom)")
                             : String(localized: "一起看"),
@@ -47,27 +56,6 @@ struct SyncPlaySheet: View {
                         connectForm
                     }
                 }
-            }
-            .navigationTitle(syncplay.isConnected ? String(localized: "房间 · \(syncplay.currentRoom)") : String(localized: "一起看"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(onGlass ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                if !onGlass {
-                ToolbarItem(placement: .topBarTrailing) {
-                    // 右上角关闭统一 X 图标（LP 2026-12-11：不要有的写「关闭」有的用 X）。
-                    Button {
-                        isPresented = false
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭")
-                }
-                }
-            }
         }
     }
 

@@ -50,7 +50,7 @@ struct PlayerScreen: View {
     /// 全屏不中途换外壳，免得面板内容状态被重建清掉。
     @State private var sheetPresentedInFullscreen = false
     /// 全屏抽屉关闭动画进行中：closeSheet 先置位让抽屉滑出，
-    /// 0.12 秒后再置空 activeSheet 真正 dismiss cover。
+    /// 0.12 秒后再置空 activeSheet 把面板层摘掉。
     @State private var sheetClosing = false
     /// 播放区所在容器的尺寸（全屏时要按它铺满，见 `boxAspectRatio`）。
     @State private var containerSize: CGSize = .zero
@@ -249,6 +249,18 @@ struct PlayerScreen: View {
                     .ignoresSafeArea(.container, edges: .all)
                     .transition(.move(edge: .trailing))
                 }
+
+                // 「更多」菜单五弹窗与选集抽屉同一呈现方式：ZStack
+                // 同级 overlay（LP 2026-12-11 定：用 overlay 重做，
+                // 不再走透明 cover）。当年 overlay 点菜单项直接退出
+                // 播放页，是五个内容全自带 NavigationStack、嵌进外层
+                // NavigationStack(path:) 的 destination 后内层导航
+                // 容器与外层栈冲突把播放页 pop 掉，路由 path 没同步，
+                // 退出重进又压一个成双播放页。这次面板内容一律不带
+                // NavigationStack（标题行自绘、子页状态切换、返回走
+                // 回调），结构上没有内层栈可冲突；外壳固定 frame
+                // 约束布局，overlay 同级不 inset 舞台安全区。
+                sheetPanelLayer
             }
         }
         .animation(.easeOut(duration: 0.12), value: episodes.showsEpisodesPanel)
@@ -315,8 +327,8 @@ struct PlayerScreen: View {
         }
     }
 
-    /// playbackScaffold 的后半截修饰符：状态栏/工具栏显隐、侧滑返回、
-    /// 居中面板与分享面板。
+    /// playbackScaffold 的后半截修饰符：状态栏/工具栏显隐、侧滑返回。
+    /// 五弹窗面板层在 playbackScaffold 的 ZStack 里（sheetPanelLayer）。
     ///
     /// 与 playbackScaffold 分开是同一个原因：控制层拆分后整段表达式
     /// 类型检查超时（CI 0958fb3 实证，报错定位在 .toolbar 一带），
@@ -349,45 +361,14 @@ struct PlayerScreen: View {
         .tint(.primary)
         .overlay(alignment: .top) { PlayerTopToastView(surface: surface) }
         .overlay { PlayerSkipSecondsDialog(controls: controls) }
-        // 「更多」菜单弹窗是居中面板（约六成宽，见 PlayerCenteredPanel），
-        // 用透明背景的 fullScreenCover 呈现，不挂 overlay：五个面板的
-        // 内容都是为 sheet 设计的 NavigationStack + Form/List 根视图，
-        // 塞进播放页 overlay 后会参与播放页的布局/安全区/工具栏传播，
-        // 真机表现是把播放器挤出去、面板本身不弹出，activeSheet 还
-        // 残留着把侧滑返回关掉，退出重进又叠出第二个播放页同时放
-        // （LP 2026-12-11 真机反馈）。cover 是独立呈现层，不参与
-        // 播放页布局，内容回到跟原来 sheet 一样的呈现语义；开合
-        // 动画关掉系统那套滑动，面板自己淡入缩放（见
-        // PlayerCenteredPanel）。关闭后的控制层计时统一在
-        // activeSheet 的 onChange 里处理，面板点外/关闭按钮都汇到
-        // activeSheet 置 nil 这一条路。
-        .fullScreenCover(item: Binding(
-            get: { menu.activeSheet },
-            set: { if $0 == nil { menu.activeSheet = nil } }
-        )) { sheet in
-            // 全屏打开的弹窗改选集抽屉样式，非全屏保持居中六成宽
-            // （LP 2026-12-11）；形态按打开那一刻定格。
-            if sheetPresentedInFullscreen {
-                PlayerSheetDrawer(
-                    surfaceWidth: surfaceWidth,
-                    fullscreenBottomPadding: fullscreenBottomPadding,
-                    controlTrailingPadding: controlTrailingPadding,
-                    isClosing: sheetClosing,
-                    onClose: { closeSheet() }
-                ) {
-                    sheetContent(sheet, isFullscreenDrawer: true)
-                }
-                .presentationBackground(.clear)
-            } else {
-                PlayerCenteredPanel(
-                    screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
-                    onClose: { closeSheet() }
-                ) {
-                    sheetContent(sheet, isFullscreenDrawer: false)
-                }
-                .presentationBackground(.clear)
-            }
-        }
+        // 面板开着时键盘不许动播放舞台：键盘安全区会传导进
+        // scaffold，containerSize 记录与舞台布局一起被压矮，
+        // 全屏弹键盘画面缩到中间、控制按钮全挤过去（LP
+        // 2026-12-11 真机反馈）。面板与舞台同页 overlay，这句
+        // 把键盘 inset 从整页拿掉，面板自己量键盘高度避让
+        // （见 PlayerPanelKeyboardHeight），抽屉内部照常抬高；
+        // 没开面板时不忽略，底栏弹幕输入框的键盘避让保持原样。
+        .ignoresSafeArea(.keyboard, edges: menu.activeSheet != nil ? .bottom : [])
     }
 
     var body: some View {
@@ -466,7 +447,7 @@ struct PlayerScreen: View {
             }
         }
         .onChange(of: menu.activeSheet) { previousSheet, sheet in
-            // 弹窗关闭（居中面板点外/关闭按钮、分享面板下滑、程序化置 nil
+            // 弹窗关闭（面板点外/关闭按钮、程序化置 nil
             // 都走这里）：只恢复控制层自动隐藏计时。打开弹幕设置/弹幕
             // 检索不再自动暂停、关闭也不自动恢复（LP 2026-12-11）。
             if previousSheet != nil, sheet == nil {
@@ -764,67 +745,77 @@ struct PlayerScreen: View {
                                          details: details.isEmpty ? state : "\(state) \(details)")
     }
 
-    /// 各种弹窗页面的内容（居中面板）。抽成方法是因为
-    /// 原来这段 switch 直接写在 `.sheet` 里，修饰符链一长，编译器的
-    /// 类型检查就超时了。
+    /// 五弹窗面板层：playbackScaffold ZStack 同级 overlay，与
+    /// 选集抽屉同一呈现方式。全屏打开用选集式右侧抽屉，非全屏
+    /// 居中六成宽面板；形态按打开那一刻定格。抽成独立视图是
+    /// 免得 playbackScaffold 表达式太长类型检查超时。
+    @ViewBuilder
+    private var sheetPanelLayer: some View {
+        if let sheet = menu.activeSheet {
+            if sheetPresentedInFullscreen {
+                PlayerSheetDrawer(
+                    surfaceWidth: surfaceWidth,
+                    fullscreenBottomPadding: fullscreenBottomPadding,
+                    controlTrailingPadding: controlTrailingPadding,
+                    isClosing: sheetClosing,
+                    onClose: { closeSheet() }
+                ) {
+                    sheetContent(sheet, isFullscreenDrawer: true)
+                }
+            } else {
+                PlayerCenteredPanel(
+                    screenWidth: windowSize.width > 0 ? windowSize.width : containerSize.width,
+                    onClose: { closeSheet() }
+                ) {
+                    sheetContent(sheet, isFullscreenDrawer: false)
+                }
+            }
+        }
+    }
+
+    /// 各种弹窗页面的内容。抽成方法是因为原来这段 switch 直接
+    /// 写在修饰符链里，链一长编译器的类型检查就超时了。
+    /// 内容一律不带 NavigationStack：面板挂播放页 overlay，
+    /// 内层导航容器嵌进外层 NavigationStack(path:) 的
+    /// destination 后与外层栈冲突，点菜单项直接把播放页 pop
+    /// 掉（LP 2026-12-11 真机症状）；标题行自绘，关闭走
+    /// 回调，不用 dismiss。
     @ViewBuilder
     private func sheetContent(_ sheet: PlayerSheet, isFullscreenDrawer: Bool) -> some View {
         switch sheet {
         case .danmakuSettings:
-            NavigationStack {
-                VStack(spacing: 0) {
-                    // 全屏抽屉：标题居左、关闭居右，与选集抽屉顶行
-                    // 一致，内容自带导航栏藏掉（LP 2026-12-11）；
-                    // 非全屏居中面板保持导航栏标题 + X 不变。
-                    if isFullscreenDrawer {
-                        PlayerDrawerHeader(
-                            title: String(localized: "弹幕设置"),
-                            onClose: { closeSheet() }
-                        )
-                    }
-                    // 全屏抽屉里的弹幕设置精简：只留关键词屏蔽与外观
-                    // 自定义（LP 2026-12-11）；非全屏保持完整。
-                    DanmakuSettingsScreen(
-                        isSlim: isFullscreenDrawer,
-                        onClose: isFullscreenDrawer ? { closeSheet() } : nil
+            VStack(spacing: 0) {
+                // 标题行自绘：抽屉标题居左、关闭居右，与选集抽屉
+                // 顶行一致；居中面板标题居中、关闭居右，复刻原
+                // 导航栏外观（LP 2026-12-11）。
+                if isFullscreenDrawer {
+                    PlayerDrawerHeader(
+                        title: String(localized: "弹幕设置"),
+                        onClose: { closeSheet() }
                     )
-                    .navigationTitle("弹幕设置")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(isFullscreenDrawer ? .hidden : .visible, for: .navigationBar)
-                    .toolbar {
-                        if !isFullscreenDrawer {
-                        // 右上角关闭：跟下滑关闭是同一个动作。标题居中，
-                        // 左边不放东西，也不再加「取消」（Colo 2026-10-27）。
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                closeSheet()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 17, weight: .regular))
-                                    // 弹窗是浅底，跟系统走；白色只属于播放器的控制层
-                                    // （LP 2026-10-28「关闭怎么变白色了」/ Colo 同条）。
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("关闭")
-                        }
-                        }
-                    }
+                } else {
+                    PlayerCenteredPanelHeader(
+                        title: String(localized: "弹幕设置"),
+                        onClose: { closeSheet() }
+                    )
                 }
+                // 全屏抽屉里的弹幕设置精简：只留关键词屏蔽与外观
+                // 自定义（LP 2026-12-11）；非全屏保持完整。
+                DanmakuSettingsScreen(
+                    isSlim: isFullscreenDrawer,
+                    inPlayerPanel: true
+                )
             }
             .environment(settings)
             .environment(environment.router)
         case .danmakuSource:
-            NavigationStack {
-                DanmakuSourceSheet(
-                    initialKeyword: danmakuInitialKeyword,
-                    currentEpisode: controller?.currentEpisode ?? episode,
-                    onGlass: isFullscreenDrawer,
-                    onSelectEpisode: applyManualDanmaku,
-                    onClose: { closeSheet() }
-                )
-            }
+            DanmakuSourceSheet(
+                initialKeyword: danmakuInitialKeyword,
+                currentEpisode: controller?.currentEpisode ?? episode,
+                onGlass: isFullscreenDrawer,
+                onSelectEpisode: applyManualDanmaku,
+                onClose: { closeSheet() }
+            )
         case .airPlay:
             PlayerCastSheetView(surface: surface, mediaURL: controllerURLString, onGlass: isFullscreenDrawer, onClose: { closeSheet() })
         case .syncPlay:
@@ -2135,30 +2126,26 @@ struct PlayerScreen: View {
         // 打开弹幕设置/弹幕检索不再自动暂停（LP 2026-12-11：会和手动
         // 暂停冲突）。播放状态完全由用户手动控制，关面板也不自动恢复。
         Task { @MainActor in
+            // 等菜单收起动画一拍再挂面板层，免得菜单与面板同拍
+            // 抢触摸（「更多里的选项点了没反应」里的一半）。
             try? await Task.sleep(for: .milliseconds(220))
-            // 居中面板不要系统 cover 的上滑动画：关掉呈现动画，
-            // 面板自己淡入缩放。
             sheetClosing = false
-            withTransaction(Transaction(animation: nil)) {
-                menu.activeSheet = sheet
-            }
+            menu.activeSheet = sheet
         }
     }
 
-    /// 关面板：收键盘 + 置空 activeSheet（系统 cover 的下滑动画
-    /// 关掉）。非全屏居中面板直接消失；全屏抽屉先滑出（与选集
-    /// 菜单同一套 0.12 秒 easeOut，黑幕同步淡出），动画完再置空
-    /// dismiss cover。所有关闭入口（黑幕、右上角 X、面板内程序化
-    /// 关闭）都汇到这里，滑出只有一条路；退出播放页走 onDisappear
-    /// 直接置空，不等动画。控制层计时在 activeSheet 的 onChange
+    /// 关面板：收键盘 + 置空 activeSheet。非全屏居中面板直接
+    /// 消失；全屏抽屉先滑出（与选集菜单同一套 0.12 秒
+    /// easeOut，黑幕同步淡出），动画完再置空摘掉面板层。
+    /// 所有关闭入口（黑幕、右上角 X、面板内程序化关闭）都汇
+    /// 到这里，滑出只有一条路；退出播放页走 onDisappear 直接
+    /// 置空，不等动画。控制层计时在 activeSheet 的 onChange
     /// 里统一处理。
     private func closeSheet() {
         guard !sheetClosing else { return }
         dismissKeyboard()
         guard sheetPresentedInFullscreen, let sheet = menu.activeSheet else {
-            withTransaction(Transaction(animation: nil)) {
-                menu.activeSheet = nil
-            }
+            menu.activeSheet = nil
             return
         }
         sheetClosing = true
@@ -2167,9 +2154,7 @@ struct PlayerScreen: View {
             // 期间页面已退出（onDisappear 置空）或已换了别的面板，
             // 就别再动 activeSheet；sheetClosing 照常复位。
             if menu.activeSheet == sheet {
-                withTransaction(Transaction(animation: nil)) {
-                    menu.activeSheet = nil
-                }
+                menu.activeSheet = nil
             }
             sheetClosing = false
         }
