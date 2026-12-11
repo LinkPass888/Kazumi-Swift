@@ -105,6 +105,7 @@ struct PlayerControlLayer: View {
                     ) {
                         PlayerMoreMenu(
                             playback: playback,
+                            isFullscreen: isFullscreen,
                             showsInlineSuperResolution: showsInlineSuperResolution,
                             // 与底栏弹幕设置按钮同一口径：宽栏底栏
                             // （width >= 600 或非就地全屏）且全屏时底栏有按钮，

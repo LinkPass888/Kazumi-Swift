@@ -85,6 +85,9 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
             scrubber(height: 40, skipSegments: activeSegments)
             timeLabel
             speedButton
+            if isFullscreen {
+                aspectRatioButton
+            }
             fullscreenButton
         }
         .padding(.leading, leadingPadding)
@@ -136,6 +139,7 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 }
                 speedButton
                 if isFullscreen {
+                    aspectRatioButton
                     episodesButton
                 }
                 fullscreenButton
@@ -334,6 +338,30 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 symbolSize: l2ComplexSymbolSize,
                 symbolWeight: .medium,
                 symbolOptical: .standard,
+                hitSize: toolbarHitSize,
+                onOpen: { onPinControlsWhileMenuOpen() }
+            )
+        }
+    }
+
+    /// 视频比例（LP 2026-12-12：从更多菜单移到底栏倍速按钮右侧，
+    /// 仅全屏显示；图标、选项与选中态与原菜单项一致）。
+    /// 非全屏底栏不摆，更多菜单里入口不动。
+    private var aspectRatioButton: some View {
+        PlayerIconButton(hitSize: toolbarHitSize) {
+            SystemMenuButton(
+                selection: .init(options: PlayerAspectRatioMode.allCases.map { mode in
+                    .init(title: mode.label, isSelected: playback.aspectRatioMode == mode) {
+                        playback.aspectRatioMode = mode
+                        onNoteInteraction()
+                    }
+                }),
+                title: nil,
+                symbol: "aspectratio",
+                accessibilityLabel: String(localized: "视频比例 \(String(describing: playback.aspectRatioMode.label))"),
+                symbolSize: l2SymbolSize,
+                symbolWeight: .medium,
+                symbolOptical: .detailed,
                 hitSize: toolbarHitSize,
                 onOpen: { onPinControlsWhileMenuOpen() }
             )

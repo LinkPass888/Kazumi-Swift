@@ -12,9 +12,13 @@
 import SwiftUI
 
 /// 「更多」菜单（L2 常驻工具栏层级，§5 / §6）：
-/// 统一收纳弹幕设置、弹幕检索、片头快进（及秒数设置）、视频比例、定时关闭、播放信息、投屏与一起看。
+/// 统一收纳弹幕设置、弹幕检索、超分辨率、视频比例、投屏、一起看与播放信息
+/// （播放信息放最下面，LP 2026-12-12）。
+/// 视频比例全屏时在底栏倍速按钮右侧，菜单里不放；非全屏菜单里照原样保留
+/// （LP 2026-12-12 纠正：移走的只是全屏那份）。
 struct PlayerMoreMenu: View {
     var playback: PlayerPlaybackModel
+    var isFullscreen: Bool
     var showsInlineSuperResolution: Bool
     /// 菜单里要不要放「弹幕设置」：底栏已有弹幕设置按钮时菜单里不再重复放
     /// （LP 2026-12-11，和原来一致）。判定与底栏按钮出现条件对齐，
@@ -95,21 +99,24 @@ struct PlayerMoreMenu: View {
             )
         }
 
+        // 非全屏视频比例照原样在菜单里；全屏已在底栏倍速右侧，菜单里不重复
+        // （LP 2026-12-12）。
+        if !isFullscreen {
+            items.append(
+                SystemMenuButton.Item(
+                    title: String(localized: "视频比例"),
+                    symbol: "aspectratio",
+                    subtitle: playback.aspectRatioMode.label,
+                    selection: .init(options: PlayerAspectRatioMode.allCases.map { mode in
+                        .init(title: mode.label, isSelected: playback.aspectRatioMode == mode) {
+                            playback.aspectRatioMode = mode
+                        }
+                    })
+                ) {}
+            )
+        }
+
         items.append(contentsOf: [
-            SystemMenuButton.Item(
-                title: String(localized: "视频比例"),
-                symbol: "aspectratio",
-                subtitle: playback.aspectRatioMode.label,
-                selection: .init(options: PlayerAspectRatioMode.allCases.map { mode in
-                    .init(title: mode.label, isSelected: playback.aspectRatioMode == mode) {
-                        playback.aspectRatioMode = mode
-                    }
-                })
-            ) {},
-            SystemMenuButton.Item(title: String(localized: "播放信息"), symbol: "info.circle") {
-                onCloseMenu()
-                onOpenSheet(.videoInfo)
-            },
             SystemMenuButton.Item(title: String(localized: "远程投屏"), symbol: "airplayvideo") {
                 onCloseMenu()
                 onOpenSheet(.airPlay)
@@ -122,6 +129,11 @@ struct PlayerMoreMenu: View {
             ) {
                 onCloseMenu()
                 onOpenSheet(.syncPlay)
+            },
+            // 播放信息放最下面（LP 2026-12-12），其余顺序不变。
+            SystemMenuButton.Item(title: String(localized: "播放信息"), symbol: "info.circle") {
+                onCloseMenu()
+                onOpenSheet(.videoInfo)
             },
         ])
         return items
