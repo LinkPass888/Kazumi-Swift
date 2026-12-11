@@ -16,7 +16,8 @@ import SwiftUI
 
 /// 居中面板：宽约屏幕六成（竖屏手机六成太窄装不下表单，下限
 /// 300pt；上限 640pt 免得大屏铺太开），高不超过可用区 86%，
-/// 横竖屏都居中且不贴安全区。点面板外关闭；可用区是 cover 的
+/// 横竖屏都居中且不贴安全区。点面板外关闭，外面透明无变暗
+/// 遮罩（LP 2026-12-11 定：遮罩没必要）；可用区是 cover 的
 /// 安全区，键盘弹起时它随之收高，面板跟着收高居中，输入框
 /// 不被遮住，面板内列表照常滚动。系统 cover 的滑动动画已在
 /// PlayerScreen 关掉，面板自己淡入缩放。
@@ -41,7 +42,7 @@ struct PlayerCenteredPanel<Content: View>: View {
                 Button {
                     onClose()
                 } label: {
-                    Color.black.opacity(0.4)
+                    Color.clear
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                 }

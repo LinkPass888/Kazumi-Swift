@@ -45,6 +45,18 @@ struct PlayerScreen: View {
     @State private var proxyURL: String?
     /// 画面量出来的宽度：底栏宽窄断点与左栏画面比例均按左栏局部几何判断。
     @State private var surfaceWidth: CGFloat = 0
+    /// 非全屏时播放区的实际 bounds 尺寸，及记录那一刻的窗口尺寸与
+    /// 画面比例：不转屏退出全屏时按它钉住单次重建。不能拿全屏期间
+    /// 的 `containerSize` 推算落回小框——全屏藏了状态栏与 Home 指示
+    /// 条，安全区与舞台尺寸口径和退出后不一致，推算出的小框与落回
+    /// 的实际 bounds 对不上（手机横屏宽栏的高度上限正好卡在安全区
+    /// 差值上），钉住的画面先按错尺寸出图、停稳解钉后又补一次重建
+    /// 放大（LP 2026-12-11 真机反馈）。进入前的实际 bounds 是量出来
+    /// 的，不存在口径差；窗口尺寸或画面比例变了（竖屏进、横屏退
+    /// 这类）才回退推算。
+    @State private var inlinePlayerSize: CGSize = .zero
+    @State private var inlinePlayerWindowSize: CGSize = .zero
+    @State private var inlinePlayerAspectRatio: CGFloat = 0
     /// 播放区所在容器的尺寸（全屏时要按它铺满，见 `boxAspectRatio`）。
     @State private var containerSize: CGSize = .zero
     /// 播放页四周的安全区内缩（全屏时画面要绕过刘海，按它算窗口尺寸）。
@@ -254,7 +266,16 @@ struct PlayerScreen: View {
         .background {
             GeometryReader { proxy in
                 Color.clear
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        windowSize = size
+                        // 与播放区尺寸记录配对：转屏时两个回调谁先到
+                        // 不一定，两边都更新配对，停稳后记录的窗口
+                        // 尺寸与小框尺寸必然是同一时刻的（见
+                        // inlinePlayerSize）。
+                        if !isFullscreen, inlinePlayerSize.width > 0 {
+                            inlinePlayerWindowSize = size
+                        }
+                    }
             }
             .ignoresSafeArea()
         }
@@ -1402,6 +1423,14 @@ struct PlayerScreen: View {
             proxy.size
         } action: { size in
             surfaceWidth = size.width
+            // 记下非全屏小框的实际尺寸供退出全屏钉住用（见
+            // inlinePlayerSize）；全屏尺寸不记，免得把大图尺寸
+            // 当成落回小框。
+            if !isFullscreen, size.width > 0, size.height > 0 {
+                inlinePlayerSize = size
+                inlinePlayerWindowSize = windowSize
+                inlinePlayerAspectRatio = playback.aspectRatioMode.frameAspectRatio
+            }
         }
     }
 
@@ -1837,13 +1866,23 @@ struct PlayerScreen: View {
         )
     }
 
-    /// 不转屏退出时落回的小画面框尺寸：与 `PlayerStageLayout`
-    /// 非全屏分支同一套算法（宽形态左栏 16:9、竖形态顶部
-    /// 16:9），总尺寸用 `containerSize`——全屏期间它记的仍是
-    /// 安全区内的舞台尺寸，正是退出后舞台的 bounds。点退出那
-    /// 一刻按这个尺寸钉住 drawable 单次重建，翻态后 bounds
-    /// 一步落到这里，位置一步对（LP 2026-12-11 定案）。
+    /// 不转屏退出时落回的小画面框尺寸。优先用进入全屏前量到的
+    /// 实际小框 bounds（`inlinePlayerSize`）：点退出那一刻按它
+    /// 钉住 drawable 单次重建，翻态后 bounds 一步落到这里，
+    /// 第一帧就是对的，不触发第二次重建。窗口尺寸或画面比例
+    /// 与记录时不一致（竖屏进、横屏退；全屏里改了比例）才回退
+    /// 推算：与 `PlayerStageLayout` 非全屏分支同一套算法（宽
+    /// 形态左栏 16:9、竖形态顶部 16:9），总尺寸用
+    /// `containerSize`。推算的口径差见 `inlinePlayerSize` 注释，
+    /// 只作兜底（LP 2026-12-11 定案：单次重建、不要动画）。
     private var exitTransitionTargetSize: CGSize {
+        let window = hostWindowSize(fallback: windowSize)
+        if inlinePlayerSize.width > 1, inlinePlayerSize.height > 1,
+           abs(inlinePlayerWindowSize.width - window.width) <= 1,
+           abs(inlinePlayerWindowSize.height - window.height) <= 1,
+           abs(inlinePlayerAspectRatio - playback.aspectRatioMode.frameAspectRatio) < 0.001 {
+            return inlinePlayerSize
+        }
         let total = containerSize
         guard total.width > 0, total.height > 0 else { return .zero }
         let ratio = max(playback.aspectRatioMode.frameAspectRatio, 0.1)
