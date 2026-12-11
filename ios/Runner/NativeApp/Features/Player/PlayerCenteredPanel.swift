@@ -115,7 +115,7 @@ private struct PlayerPanelAccentTint: ViewModifier {
 /// （行数×行高）经 preference 报给外壳。抽屉形态没人读，
 /// 报了也无妨。
 struct PlayerPanelContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+    static let defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
