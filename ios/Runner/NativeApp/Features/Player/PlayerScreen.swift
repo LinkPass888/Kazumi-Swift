@@ -84,6 +84,10 @@ struct PlayerScreen: View {
     @State private var isFullscreen = false
     /// 这一轮全屏里是否真的横过屏；用来区分「刚进来还没转」和「用户转回去了」。
     @State private var sawLandscape = false
+    /// 进全屏前竖屏画面框的尺寸快照：退出全屏钉住 drawable 时按它算目标，
+    /// 保证和回竖屏后宿主的实际尺寸严丝合缝。只在竖屏进全屏时记；
+    /// 横屏宽栏进的、或没记上，退出时按布局公式算。
+    @State private var preFullscreenSurfaceSize: CGSize?
     /// 画面手势那一组状态：见 `PlayerGestureModel`。
     @State private var gesture = PlayerGestureModel()
     /// 片头片尾弹窗：AniSkip 的时间轴 + 倒数 / 撤销 / 切集三态。
@@ -193,8 +197,8 @@ struct PlayerScreen: View {
         }
         .animation(.easeOut(duration: 0.12), value: episodes.showsEpisodesPanel)
         .background(Color.black.ignoresSafeArea())
-        // 竖屏全屏不做：先真的横过屏（isFullscreen 只在横了之后才翻，
-        // 见 toggleFullscreen），之后用户又转回竖屏，才退出全屏。
+        // 竖屏全屏不做：点全屏立刻翻 isFullscreen，sawLandscape 记真的
+        // 横过没有（见 toggleFullscreen），之后用户又转回竖屏，才退出全屏。
         // 只看「现在是不是竖的」会误判——转屏动画途中会报几帧中间尺寸，
         // 见一帧竖的就退全屏会把正在进行的转屏打断（LP 2026-10-25 现场；
         // @developer3 4308 的第四条）。
@@ -228,10 +232,10 @@ struct PlayerScreen: View {
                             // 不在这里立即重建视频输出：转屏途中尺寸会连续报
                             // 多次，每次都重建 VO 会掉帧，内核还会短暂报
                             // seeking / core-idle，界面就闪「正在跳转…」。
-                            // 容器 layout 已即时同步 drawableSize（旧帧按
-                            // resizeAspect 保持比例，不拉伸），VO 重建交给
-                            // 容器 32ms 去抖，尺寸一停稳就只重建一次，
-                            // 落定即大画面，不先小后大。
+                            // 按钮进出全屏在点下去那一刻就已按最终尺寸钉住
+                            // drawable 并重建（见 toggleFullscreen）；物理
+                            // 转屏这类非按钮尺寸变化交给容器 32ms 去抖，
+                            // 尺寸停稳后只重建一次。
                         } else if !usesInlineFullscreen, isFullscreen, sawLandscape {
                             sawLandscape = false
                             // 只等一个很短的防抖：转屏动画途中会报几帧中间尺寸，
@@ -1679,7 +1683,7 @@ struct PlayerScreen: View {
     /// 免得留下一个「竖着也算全屏」的状态。
     private func toggleFullscreen() {
         if isFullscreen {
-            exitFullscreen()
+            exitFullscreen(pinTransition: true)
         } else if usesInlineFullscreen {
             // 常规宽度不转屏：只收起选集区、藏状态栏（Colo 7725 §4.2 A）。
             isFullscreen = true
@@ -1688,6 +1692,13 @@ struct PlayerScreen: View {
             // 已经按全屏铺画面，视频在转的过程中就放大。反过来等系统真横了
             // 才翻态的话，转的那一下布局先掉进横屏宽栏、视频先小着转、转完
             // 才跳大（LP 2026-12-11 真机验证，e0b5236 的方向修错了）。
+            // 钉住要在翻态和发请求之前：容器按横屏全屏的最终尺寸立即
+            // 重建一次 VO，转屏全程大图、落定不跳。只靠尺寸停稳后去抖
+            // 重建消不掉落定那一下的突变（LP 2026-12-11 真机验证）。
+            preFullscreenSurfaceSize = containerSize.width <= containerSize.height
+                ? surfaceSize
+                : nil
+            surface.onBeginFullscreenTransition?(fullscreenTransitionTargetSize)
             isFullscreen = true
             enterLandscape()
         }
@@ -1759,8 +1770,52 @@ struct PlayerScreen: View {
         return scene?.screen
     }
 
-    private func exitFullscreen() {
+    /// 进全屏转屏钉住的目标尺寸：全屏时宿主铺满窗口
+    /// （`PlayerStageLayout` 全屏分支把播放器放到整个 bounds，
+    /// 外层又忽略四边安全区），横屏最终尺寸就是窗口长边为宽、
+    /// 短边为高；手机已经横着拿时即当前窗口尺寸。
+    private var fullscreenTransitionTargetSize: CGSize {
+        let window = hostWindowSize(fallback: containerSize)
+        return CGSize(
+            width: max(window.width, window.height),
+            height: min(window.width, window.height)
+        )
+    }
+
+    /// 退出全屏回竖屏钉住的目标尺寸：优先进全屏前的画面框快照；
+    /// 没有快照（横屏宽栏进的全屏）就按 `PlayerStageLayout` 竖屏分支的
+    /// 公式算：宽 = 竖屏容器宽，高 = min(宽 / 画面比例, 容器高 × 0.65)，
+    /// 容器尺寸由窗口短长边减竖屏安全区快照得到。
+    private var portraitTransitionTargetSize: CGSize {
+        if let snapshot = preFullscreenSurfaceSize,
+           snapshot.width > 1, snapshot.height > 1 {
+            return snapshot
+        }
+        let window = hostWindowSize(fallback: containerSize)
+        let insets = portraitSafeInsetsSnapshot
+        let containerWidth = min(window.width, window.height)
+            - insets.leading - insets.trailing
+        let containerHeight = max(window.width, window.height)
+            - insets.top - insets.bottom
+        let ratio = max(playback.aspectRatioMode.frameAspectRatio, 0.1)
+        let playerHeight = min(
+            (containerWidth / ratio).rounded(),
+            (containerHeight * 0.65).rounded()
+        )
+        return CGSize(width: containerWidth, height: playerHeight)
+    }
+
+    /// `pinTransition` 只给用户主动退出（按钮 / Esc）传 true：物理转回
+    /// 竖屏的兜底退出不钉，继续走容器去抖路径
+    /// （那时转屏已经在进行中，钉了也赶不上动画开头）。
+    private func exitFullscreen(pinTransition: Bool = false) {
         guard isFullscreen else { return }
+        // 按钮退出且要转回竖屏时，先按回竖屏后的画面框尺寸钉住 drawable
+        // 并立即重建，转屏全程画面尺寸就对，落定不跳。手机横着拿退出
+        // （不转屏、落到横屏宽栏）不钉，走现有去抖路径。
+        if pinTransition, !usesInlineFullscreen, needsPortraitOnExit {
+            surface.onBeginFullscreenTransition?(portraitTransitionTargetSize)
+        }
         isFullscreen = false
         sawLandscape = false
         if !usesInlineFullscreen {
@@ -5444,7 +5499,7 @@ struct PlayerScreen: View {
                 return .handled
             }
             if isFullscreen {
-                exitFullscreen()
+                exitFullscreen(pinTransition: true)
                 return .handled
             }
             return .ignored

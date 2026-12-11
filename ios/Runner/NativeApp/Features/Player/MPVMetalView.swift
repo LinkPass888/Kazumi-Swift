@@ -69,6 +69,15 @@ final class MPVMetalView: UIView {
 
     var metalLayer: MPVMetalLayer { videoLayer }
 
+    /// 转屏过渡期间钉住的物理 drawable 尺寸（按钮进出全屏时由宿主视图设定）：
+    /// 钉住期间 `updateDrawableSize()` 一律写这个值，不跟 bounds 走——
+    /// mpv 已按最终尺寸重建好视频输出，转屏动画里画面就是大图，
+    /// 靠系统动画平滑缩放。钉法本身是原理推导、未经真机验证；
+    /// 已验证的是反面：停稳后才重建必然落定突变（LP 2026-12-11）。
+    /// 解钉由宿主视图在尺寸停稳后做；后台线程的旧尺寸写入仍被
+    /// `MPVMetalLayer` 的守卫丢弃，那正是想要的，不要动那个守卫。
+    var pinnedDrawableSize: CGSize?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         configureMetalLayer()
@@ -125,6 +134,13 @@ final class MPVMetalView: UIView {
         let scaleValue = scale > 0 ? scale : 1
         if metalLayer.contentsScale != scaleValue {
             metalLayer.contentsScale = scaleValue
+        }
+        // 钉住期间不跟 bounds：drawable 保持最终目标尺寸（见 pinnedDrawableSize）。
+        if let pinnedDrawableSize {
+            if metalLayer.drawableSize != pinnedDrawableSize {
+                metalLayer.drawableSize = pinnedDrawableSize
+            }
+            return
         }
         let targetSize = CGSize(
             width: max(1, bounds.width * scaleValue),
