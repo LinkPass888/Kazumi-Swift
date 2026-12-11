@@ -306,6 +306,16 @@ struct PlayerScreen: View {
                     }
             }
         }
+    }
+
+    /// playbackScaffold 的后半截修饰符：状态栏/工具栏显隐、侧滑返回、
+    /// 居中面板与分享面板。
+    ///
+    /// 与 playbackScaffold 分开是同一个原因：控制层拆分后整段表达式
+    /// 类型检查超时（CI 0958fb3 实证，报错定位在 .toolbar 一带），
+    /// 分段后修饰符应用顺序不变，行为与布局完全一致。
+    private var scaffoldChrome: some View {
+        playbackScaffold
         .statusBarHidden(isFullscreen)
         // 全屏连 home 指示条一起藏：LP 2026-10-29 定这里保持原样（不动这一行）。
         // 「上滑退 app 要两下」改在手势那侧：画面最底下那条起手让给系统。
@@ -383,7 +393,7 @@ struct PlayerScreen: View {
     /// 这一串拆成几段，是因为整条链放在一个表达式里，编译器的类型检查会超时
     /// （「unable to type-check this expression in reasonable time」）。
     private var contentObservers: some View {
-        playbackScaffold
+        scaffoldChrome
         // 竖屏侧滑返回：导航栏藏了之后系统的手势会失效，这里把它接回来（全屏时不认）。
 
         .animation(.easeOut(duration: 0.2), value: surface.toastMessage)

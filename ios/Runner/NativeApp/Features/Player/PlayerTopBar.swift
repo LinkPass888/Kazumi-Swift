@@ -332,7 +332,9 @@ enum PlayerDanmakuSettingsIcon {
         return rendered
     }
 
-    private static func renderIcon(scheme: ColorScheme) -> UIImage {
+    /// `ImageRenderer` 是 @MainActor：与缓存和入口 `image(colorScheme:)` 同隔离，
+    /// 拆分前在 PlayerScreen 的 @MainActor 上下文里没暴露，搬出来后必须显式标。
+    @MainActor private static func renderIcon(scheme: ColorScheme) -> UIImage {
         let dark = scheme == .dark
         let renderer = ImageRenderer(
             content: DanmakuSettingsGlyph(color: dark ? .white : .black)
