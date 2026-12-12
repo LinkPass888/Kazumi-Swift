@@ -64,8 +64,7 @@ enum PopularHeroCarousel {
     ///
     /// 卡片宽度取的是所有封面里最窄那张的宽高比（`aspects.min()`），而封面是逐张
     /// 异步解码的：每完成一张就重算一次，卡片宽高和 Hero 槽高会连着跳好几次。
-    /// 整组等齐再一次性采用真实比例，几何切换只发生一次，且与最后一张图出现同时；
-    /// 切换本身由 PopularHero 以就绪状态为键加动画，摊成渐变而不是瞬间跳变。
+    /// 整组等齐再一次性采用真实比例，跳变只发生一次，且与最后一张图出现同时。
     static func resolvedImageSizes(_ imageSizes: [CGSize?]) -> [CGSize?] {
         let allReady = imageSizes.allSatisfy { size in
             guard let size else { return false }

@@ -32,9 +32,6 @@ struct PopularHero: View {
     // 保留本页原有的前台检测，避免切后台后继续轮播。
     @State private var isAppActive = UIApplication.shared.applicationState == .active
     @State private var lastPageChangeAt = Date()
-    /// 占位→真实比例几何动画的截止时刻。动画中途槽宽/边距还在插值，
-    /// 滚动偏移的无声纠正若按最终步长算偏差会误判错位，先挡住这一小段。
-    @State private var geometryTransitionUntil = Date.distantPast
     /// 阅读简介时冻结当前条目；关闭后从新的时间点恢复轮播。
     @State private var readerPoster: PopularPoster?
 
@@ -79,13 +76,6 @@ struct PopularHero: View {
         let current = self.current
         let fit: PopularHeroLayout.Fit = current == nil || dynamicTypeSize.isAccessibilitySize ? .fixed : layoutFit
         let images = coverImages
-        // 与 resolvedImageSizes 同口径：全部封面解码完才算就绪，几何在这一刻
-        // 从 2:3 占位整组切真实比例。下面的 animation 只认这个布尔翻转，
-        // 把卡宽、卡高、槽高、标题位置、倒影的跳变摊成一次渐变；
-        // 翻页、滑动、吸附不改变它，不受影响。
-        let coversReady = !images.isEmpty && images.allSatisfy {
-            ($0?.size.width ?? 0) > 0 && ($0?.size.height ?? 0) > 0
-        }
         let metrics = PopularHeroCarousel.ArtworkMetrics(
             viewport: posterViewportWidth, imageSizes: images.map { $0?.size },
             mode: coverFlowMode, reduceMotion: reduceMotion
@@ -125,15 +115,6 @@ struct PopularHero: View {
         }
         // 高度直接交给 Layout，纵向 ScrollView 的内容可以按自然高度收起。
         .frame(width: size.width)
-        // 占位→真实比例的整组几何切换走与自动翻页相同的曲线渐变，
-        // 让封面几何渐变而不是瞬间跳变。刷新换清单后再次未就绪→就绪同样动画；
-        // Reduce Motion 时直接切换，与本页其它动画的口径一致。
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: coversReady)
-        .onChange(of: coversReady) { _, _ in
-            if !reduceMotion {
-                geometryTransitionUntil = Date().addingTimeInterval(0.4)
-            }
-        }
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -632,8 +613,7 @@ struct PopularHero: View {
     /// 静默改 pageIndex 会再发 geometry/phase 事件，此时 `isRecentr` 为真或已落中间组，
     /// 两个条件都不会满足，因此不会反复归位。
     private func recenterToMiddleGroup() {
-        guard !isRecentr, !isScrolling, readerPoster == nil, Date() >= geometryTransitionUntil,
-              let index = pageIndex else { return }
+        guard !isRecentr, !isScrolling, readerPoster == nil, let index = pageIndex else { return }
         let ids = items.map(\.id)
         guard ids.count > 1, !isInMiddleGroup(index) else { return }
         guard let target = PopularHeroCarousel.centeredPage(for: index, in: ids), target != index else { return }
@@ -642,8 +622,7 @@ struct PopularHero: View {
 
     /// ScrollView 保留旧像素偏移时无声纠正；已经在中间组，只修偏移不换海报。
     private func recentreIfNeeded(focus: ScrollFocus) {
-        guard !isRecentr, let page = pageIndex, !isScrolling, readerPoster == nil,
-              Date() >= geometryTransitionUntil else { return }
+        guard !isRecentr, let page = pageIndex, !isScrolling, readerPoster == nil else { return }
         guard items.count > 1, isInMiddleGroup(page) else { return }
         let error = PopularHeroCarousel.centeringErrorX(
             pageIndex: page, visibleMidX: focus.visibleMidX, contentInsetX: focus.contentInsetX,
