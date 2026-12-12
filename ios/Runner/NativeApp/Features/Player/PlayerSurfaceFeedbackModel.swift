@@ -30,46 +30,39 @@ final class PlayerSurfaceFeedbackModel {
     var isLocked = false
     /// 锁着时点一下只把解锁那一颗浮出来几秒——这是唯一的解锁入口。
     var unlockAffordanceShown = false
-    var unlockAffordanceTask: Task<Void, Never>?
+    /// 解锁提示收回计时的重排序号：PlayerScreen 的 `.task(id:)` 据此
+    /// 取消上一轮并重新计时，视图消失时系统自动取消。
+    var unlockAffordanceSerial = 0
     /// 截图取景框动画进度（0 → 1 走一遍）。
     var screenshotFlash: CGFloat = 0
-    var screenshotFlashTask: Task<Void, Never>?
+    var screenshotFlashSerial = 0
     /// 超分档位提示文案，1.4 秒后自己收回。
     /// 切超分档位时在 1/4 那条线上提示一下（Colo 2026-10-28）。
     var superResolutionHUD: String?
-    var superResolutionHUDTask: Task<Void, Never>?
+    var superResolutionHUDSerial = 0
 
     /// 锁着时点一下：只把解锁那一颗浮出来，3 秒后自己收回。
     func showUnlockAffordance() {
         if unlockAffordanceShown { return }
         withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = true }
-        unlockAffordanceTask?.cancel()
-        unlockAffordanceTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = false }
-        }
+        unlockAffordanceSerial &+= 1
+    }
+
+    /// 锁上 / 解开时立刻收回解锁提示，并作废它的收回计时。
+    func cancelUnlockAffordance() {
+        unlockAffordanceSerial &+= 1
+        unlockAffordanceShown = false
     }
 
     /// 取景框从外往里收、同时淡入淡出，0 → 1 走 0.55 秒（Colo 3667 的数）。
     func flashScreenshot() {
-        screenshotFlashTask?.cancel()
         withAnimation(.linear(duration: 0.55)) { screenshotFlash = 1 }
-        screenshotFlashTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.6))
-            guard !Task.isCancelled else { return }
-            screenshotFlash = 0
-        }
+        screenshotFlashSerial &+= 1
     }
 
     /// 超分档位提示：1.4 秒后自己收回。
     func flashSuperResolution(_ text: String) {
         withAnimation(.easeOut(duration: 0.15)) { superResolutionHUD = text }
-        superResolutionHUDTask?.cancel()
-        superResolutionHUDTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { superResolutionHUD = nil }
-        }
+        superResolutionHUDSerial &+= 1
     }
 }

@@ -1,6 +1,86 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "手势设置": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手勢設定"
+          }
+        }
+      }
+    },
+    "双击快进/快退时长": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙擊快轉/倒轉時長"
+          }
+        }
+      }
+    },
+    "双击播放/暂停": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙擊播放/暫停"
+          }
+        }
+      }
+    },
+    "长按倍速播放": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "長按倍速播放"
+          }
+        }
+      }
+    },
+    "横向滑动调整进度": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "橫向滑動調整進度"
+          }
+        }
+      }
+    },
+    "关闭后两侧双击改为播放或暂停": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉後兩側雙擊改為播放或暫停"
+          }
+        }
+      }
+    },
+    "关闭后长按画面不再加速": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉後長按畫面不再加速"
+          }
+        }
+      }
+    },
+    "关闭双击快进/快退后，画面两侧双击改为播放或暂停。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉雙擊快轉/倒轉後，畫面兩側雙擊改為播放或暫停。"
+          }
+        }
+      }
+    },
     "弹幕检索": {
       "localizations": {
         "zh-Hant": {

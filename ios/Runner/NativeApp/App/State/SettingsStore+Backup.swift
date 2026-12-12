@@ -103,6 +103,10 @@ extension SettingsStore {
             SettingsKey.backgroundAutoPiP,
             SettingsKey.resumeOnForeground,
             SettingsKey.brightnessVolumeGesture,
+            SettingsKey.doubleTapSkipGestureEnabled,
+            SettingsKey.longPressSpeedGestureEnabled,
+            SettingsKey.horizontalSeekGestureEnabled,
+            SettingsKey.doubleTapPlayPauseGestureEnabled,
             SettingsKey.privateMode,
             SettingsKey.buttonSkipTime,
             SettingsKey.doubleTapSkipTime,
@@ -192,6 +196,10 @@ extension SettingsStore {
             (SettingsKey.backgroundAutoPiP, .bool(backgroundAutoPiP)),
             (SettingsKey.resumeOnForeground, .bool(resumeOnForeground)),
             (SettingsKey.brightnessVolumeGesture, .bool(brightnessVolumeGesture)),
+            (SettingsKey.doubleTapSkipGestureEnabled, .bool(doubleTapSkipGestureEnabled)),
+            (SettingsKey.longPressSpeedGestureEnabled, .bool(longPressSpeedGestureEnabled)),
+            (SettingsKey.horizontalSeekGestureEnabled, .bool(horizontalSeekGestureEnabled)),
+            (SettingsKey.doubleTapPlayPauseGestureEnabled, .bool(doubleTapPlayPauseGestureEnabled)),
             (SettingsKey.privateMode, .bool(privateMode)),
             (SettingsKey.buttonSkipTime, .int(buttonSkipTime)),
             (SettingsKey.doubleTapSkipTime, .int(doubleTapSkipTime)),
@@ -436,6 +444,22 @@ extension SettingsStore {
         }
         if let flag = value(SettingsKey.brightnessVolumeGesture)?.boolValue {
             brightnessVolumeGesture = flag
+            restored += 1
+        }
+        if let flag = value(SettingsKey.doubleTapSkipGestureEnabled)?.boolValue {
+            doubleTapSkipGestureEnabled = flag
+            restored += 1
+        }
+        if let flag = value(SettingsKey.longPressSpeedGestureEnabled)?.boolValue {
+            longPressSpeedGestureEnabled = flag
+            restored += 1
+        }
+        if let flag = value(SettingsKey.horizontalSeekGestureEnabled)?.boolValue {
+            horizontalSeekGestureEnabled = flag
+            restored += 1
+        }
+        if let flag = value(SettingsKey.doubleTapPlayPauseGestureEnabled)?.boolValue {
+            doubleTapPlayPauseGestureEnabled = flag
             restored += 1
         }
         if let flag = value(SettingsKey.privateMode)?.boolValue {

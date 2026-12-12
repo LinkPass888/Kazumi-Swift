@@ -20,7 +20,10 @@ import SwiftUI
 @Observable
 final class PlayerGestureModel {
     /// 按住画面那一下的计时：手指一落下就开始数，到点就倍速。
-    var surfacePressTask: Task<Void, Never>?
+    /// 武装标志 + 重排序号驱动 PlayerScreen 的 `.task(id:)`，
+    /// 松手 / 开始拖动时撤防并抬序号作废上一轮。
+    var surfacePressArmed = false
+    var surfacePressSerial = 0
     /// 亮度 / 音量的横条浮层：左半边调亮度、右半边调音量，都自己画。
     var gestureHUD: GestureHUDValue?
     /// 横滑调进度时中间那朵「+15s」。
@@ -37,8 +40,9 @@ final class PlayerGestureModel {
     /// 方向锁定那一刻手指已经走过的距离：算进度 / 亮度 / 音量时从 0 起算，
     /// 不把跨过死区的那 24pt 直接算成进度或亮度。
     var dragOriginOffset: CGFloat = 0
-    /// 浮层淡出的定时器，下一次滑动会把它作废重排。
-    var hudHideTask: Task<Void, Never>?
+    /// 浮层淡出的重排序号与本轮时长，下一次滑动抬序号作废重排。
+    var hudHideSerial = 0
+    var hudHideDelay: Double = 0.6
     /// 画面 1/4 处那句话的重排序号：同一句文案连着来两次（比如连着标两集）
     /// 要重新计时，不能沿用上一条的 2 秒（LP 2026-11-08）。
     var hudToastSerial = 0

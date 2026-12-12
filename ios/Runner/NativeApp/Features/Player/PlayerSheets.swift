@@ -109,9 +109,15 @@ struct PlayerVideoInfoSheet: View {
         // 超过外壳上限内部滚动（LP 2026-12-11：竖屏弹窗
         // 太长）。抽屉不读。
         .playerPanelContentHeight(528)
+        // 「已复制」1.2 秒后收回；面板关掉时 .task 自动取消，
+        // onDisappear 再把状态清干净，下次打开不带着上一次的。
+        .task(id: menu.mediaURLCopiedSerial) {
+            guard menu.mediaURLCopied else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            menu.mediaURLCopied = false
+        }
         .onDisappear {
-            // 关掉时把「已复制」与定时器收干净，下次打开不带着上一次的状态。
-            menu.mediaURLCopiedTask?.cancel()
             menu.mediaURLCopied = false
         }
     }
@@ -150,12 +156,7 @@ struct PlayerVideoInfoSheet: View {
             UIPasteboard.general.string = urlString
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             menu.mediaURLCopied = true
-            menu.mediaURLCopiedTask?.cancel()
-            menu.mediaURLCopiedTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1200))
-                guard !Task.isCancelled else { return }
-                menu.mediaURLCopied = false
-            }
+            menu.mediaURLCopiedSerial &+= 1
         } label: {
             HStack(spacing: 16) {
                 Text("媒体地址")

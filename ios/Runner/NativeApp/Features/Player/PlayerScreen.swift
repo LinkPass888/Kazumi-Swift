@@ -90,7 +90,9 @@ struct PlayerScreen: View {
     /// 系统原话只记运行日志，不进播放信息）。
     @State private var orientationFailure = OrientationFailure()
     /// 布局看到竖屏时先等它稳住再退全屏，别打断正在进行的转屏。
-    @State private var landscapeExitTask: Task<Void, Never>?
+    /// 武装标志 + 重排序号驱动 `.task(id:)` 防抖，看到横屏就撤防。
+    @State private var landscapeExitArmed = false
+    @State private var landscapeExitSerial = 0
     /// 本次按压是否已经进入长按状态（用来区分「松手时是短按还是长按结束」）。
     /// 全屏：画面占满窗口、横屏、隐藏状态栏，选集与线路区收起。
     /// 对应原版 `fillsWindow = fullscreen || (maxWidth > maxHeight)`。
@@ -363,8 +365,8 @@ struct PlayerScreen: View {
                         // 这回事（Colo 7725 §4.2 A）。
                         if !usesInlineFullscreen, size.width > size.height {
                             sawLandscape = true
-                            landscapeExitTask?.cancel()
-                            landscapeExitTask = nil
+                            landscapeExitArmed = false
+                            landscapeExitSerial &+= 1
                             // 不在这里立即重建视频输出：转屏途中尺寸会连续报
                             // 多次，每次都重建 VO 会掉帧，内核还会短暂报
                             // seeking / core-idle，界面就闪「正在跳转…」。
@@ -381,14 +383,8 @@ struct PlayerScreen: View {
                             // 延迟，用户转回竖屏后还要等半天（LP 2026-12-11）。
                             // 退的时候请求的是竖屏，正是系统本来要去的方向，
                             // 加上 needsPortraitOnExit 挡着，不会来回抖。
-                            landscapeExitTask?.cancel()
-                            landscapeExitTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(120))
-                                guard !Task.isCancelled, isFullscreen, sawLandscape == false,
-                                      containerSize.width <= containerSize.height
-                                else { return }
-                                exitFullscreen()
-                            }
+                            landscapeExitArmed = true
+                            landscapeExitSerial &+= 1
                         }
                     }
             }
@@ -450,7 +446,83 @@ struct PlayerScreen: View {
     }
 
     var body: some View {
+        timedFeedbackObservers
+    }
+
+    /// 第五段修饰符：画面反馈与手势浮层的定时收回，全部 `.task(id:)`
+    /// 按模型里的重排序号重排，离开页面系统自动取消，不再手写存 Task。
+    private var timedFeedbackObservers: some View {
+        timedPointerObservers
+        .task(id: feedback.unlockAffordanceSerial) {
+            guard feedback.unlockAffordanceShown else { return }
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, feedback.unlockAffordanceShown else { return }
+            withAnimation(.easeOut(duration: 0.2)) { feedback.unlockAffordanceShown = false }
+        }
+        .task(id: feedback.screenshotFlashSerial) {
+            guard feedback.screenshotFlashSerial > 0 else { return }
+            try? await Task.sleep(for: .seconds(0.6))
+            guard !Task.isCancelled else { return }
+            feedback.screenshotFlash = 0
+        }
+        .task(id: feedback.superResolutionHUDSerial) {
+            guard feedback.superResolutionHUD != nil else { return }
+            try? await Task.sleep(for: .seconds(1.4))
+            guard !Task.isCancelled, feedback.superResolutionHUD != nil else { return }
+            withAnimation(.easeOut(duration: 0.2)) { feedback.superResolutionHUD = nil }
+        }
+        .task(id: gesture.hudHideSerial) {
+            guard gesture.hudHideSerial > 0 else { return }
+            try? await Task.sleep(for: .seconds(gesture.hudHideDelay))
+            guard !Task.isCancelled else { return }
+            let keepsPausedIndicator = gesture.playPauseHUD != nil && !surface.isPlaying
+            withAnimation(.easeOut(duration: 0.2)) {
+                gesture.gestureHUD = nil
+                gesture.seekHUD = nil
+                if !keepsPausedIndicator { gesture.playPauseHUD = nil }
+            }
+        }
+        .task(id: gesture.surfacePressSerial) {
+            guard gesture.surfacePressArmed else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, gesture.surfacePressArmed else { return }
+            gesture.lastLongPressAt = Date()
+            beginTemporarySpeed()
+        }
+    }
+
+    /// 第六段修饰符：指针静止隐藏、音量悬浮收起、转回竖屏退全屏防抖。
+    private var timedPointerObservers: some View {
         desktopInputObservers
+        .task(id: pointer.pointerIdleHideSerial) {
+            guard pointer.pointerIdleHideArmed else { return }
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, pointer.pointerIdleHideArmed, canHideControls else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                controls.controlsVisible = false
+            }
+            #if targetEnvironment(macCatalyst)
+            pointer.pointerCursorHidden = true
+            #endif
+        }
+        .task(id: pointer.volumeHoverDismissSerial) {
+            guard pointer.volumeHoverDismissArmed else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, pointer.volumeHoverDismissArmed else { return }
+            pointer.volumeHoverDismissArmed = false
+            withAnimation(.easeOut(duration: 0.16)) {
+                pointer.isHoveringVolumeControl = false
+            }
+        }
+        .task(id: landscapeExitSerial) {
+            guard landscapeExitArmed else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, landscapeExitArmed, isFullscreen, sawLandscape == false,
+                  containerSize.width <= containerSize.height
+            else { return }
+            landscapeExitArmed = false
+            exitFullscreen()
+        }
     }
 
     /// 第四段修饰符：硬件键盘快捷键（`.onKeyPress`）与选源面板后续跳转（§6 / §8）。
@@ -774,10 +846,6 @@ struct PlayerScreen: View {
             volume.volumeSliderObserver?.invalidate()
             volume.volumeSliderObserver = nil
             volume.isObservingVolume = false
-            pointer.pointerIdleHideTask?.cancel()
-            pointer.pointerIdleHideTask = nil
-            pointer.volumeHoverDismissTask?.cancel()
-            pointer.volumeHoverDismissTask = nil
             pointer.pointerCursorHidden = false
             // 离开播放器：屏幕常亮无论如何都要还回去，不能带出这个页面。
             UIApplication.shared.isIdleTimerDisabled = false
@@ -1535,7 +1603,8 @@ struct PlayerScreen: View {
             let videoBoxSize = proxy.size
             let gestureWidth = max(1, proxy.size.width)
             let gestureHeight = max(1, proxy.size.height)
-            let allowsSurfaceDrag = settings.brightnessVolumeGesture && !feedback.isLocked
+            let allowsSurfaceDrag = (settings.brightnessVolumeGesture
+                || settings.horizontalSeekGestureEnabled) && !feedback.isLocked
 
             ZStack {
                 Color.black
@@ -1558,20 +1627,16 @@ struct PlayerScreen: View {
                     dragGesture: surfaceDragGesture(
                         width: gestureWidth,
                         height: gestureHeight,
-                        allowsDrag: allowsSurfaceDrag
+                        allowsDrag: allowsSurfaceDrag,
+                        allowsHorizontalSeek: settings.horizontalSeekGestureEnabled,
+                        allowsVerticalAdjust: settings.brightnessVolumeGesture
                     ),
+                    isLongPressEnabled: settings.longPressSpeedGestureEnabled,
                     onLongPressTriggered: { gesture.lastLongPressAt = Date() },
                     onPressingChanged: { pressing in
-                        gesture.surfacePressTask?.cancel()
-                        gesture.surfacePressTask = nil
-                        if pressing, !feedback.isLocked {
-                            gesture.surfacePressTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(400))
-                                guard !Task.isCancelled else { return }
-                                gesture.lastLongPressAt = Date()
-                                beginTemporarySpeed()
-                            }
-                        } else {
+                        gesture.surfacePressArmed = pressing && !feedback.isLocked
+                        gesture.surfacePressSerial &+= 1
+                        if !gesture.surfacePressArmed {
                             endTemporarySpeed()
                         }
                     }
@@ -1583,7 +1648,9 @@ struct PlayerScreen: View {
     private func surfaceDragGesture(
         width: CGFloat,
         height: CGFloat,
-        allowsDrag: Bool
+        allowsDrag: Bool,
+        allowsHorizontalSeek: Bool,
+        allowsVerticalAdjust: Bool
     ) -> some Gesture {
         DragGesture(
             // 拖动被禁用时把起手距离设成不可达：手势类型不变，不会重建画面里的 mpv。
@@ -1607,6 +1674,12 @@ struct PlayerScreen: View {
                     let absW = abs(value.translation.width)
                     let absH = abs(value.translation.height)
                     if absW > absH * 1.35 {
+                        // 横滑调进度关时整段忽略，不猜成竖滑。
+                        guard allowsHorizontalSeek else {
+                            gesture.dragAxis = .ignored
+                            gesture.dragOriginOffset = 0
+                            return
+                        }
                         // 全屏下贴系统左边缘起手预留给系统边缘手势；非全屏侧滑返回已避开播放器区域，画面内全宽可拖进度。
                         if isFullscreen, value.startLocation.x < 16, value.translation.width > 0 {
                             gesture.dragAxis = .ignored
@@ -1618,6 +1691,12 @@ struct PlayerScreen: View {
                         gesture.seekDragStart = surface.currentTime
                         gesture.seekDragTarget = surface.currentTime
                     } else if absH > absW * 1.35 {
+                        // 竖滑调音量/亮度关时整段忽略，不猜成横滑。
+                        guard allowsVerticalAdjust else {
+                            gesture.dragAxis = .ignored
+                            gesture.dragOriginOffset = 0
+                            return
+                        }
                         if isFullscreen, value.startLocation.y > window.height - Self.bottomSystemStrip {
                             gesture.dragAxis = .ignored
                             gesture.dragOriginOffset = 0
@@ -1643,8 +1722,10 @@ struct PlayerScreen: View {
                     }
                 }
                 if gesture.dragAxis != nil, gesture.dragAxis != .ignored {
-                    gesture.surfacePressTask?.cancel()
-                    gesture.surfacePressTask = nil
+                    if gesture.surfacePressArmed {
+                        gesture.surfacePressArmed = false
+                        gesture.surfacePressSerial &+= 1
+                    }
                     if abs(value.translation.height) > 24 || abs(value.translation.width) > 24 {
                         endTemporarySpeed()
                     }
@@ -1776,16 +1857,12 @@ struct PlayerScreen: View {
     private func toggleSurfaceLock() {
         if feedback.isLocked {
             feedback.isLocked = false
-            feedback.unlockAffordanceTask?.cancel()
-            feedback.unlockAffordanceTask = nil
-            feedback.unlockAffordanceShown = false
+            feedback.cancelUnlockAffordance()
             // 解开就露一下控制层，让人看清刚才锁的是哪里。
             showControlsBriefly()
         } else {
             feedback.isLocked = true
-            feedback.unlockAffordanceTask?.cancel()
-            feedback.unlockAffordanceTask = nil
-            feedback.unlockAffordanceShown = false
+            feedback.cancelUnlockAffordance()
             menu.hideGeneration &+= 1
             withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
         }
@@ -2123,20 +2200,24 @@ struct PlayerScreen: View {
         markOrientationDirty(controller.presentedViewController)
     }
 
-    /// 双击：左 30% 快退、中 40% 播放 / 暂停、右 30% 快进（LP 2026-11-06 改回分区；
-    /// 秒数走设置里「快进快退时长」）。即时反馈复用 1/4 线上那条浮层，不另画。
+    /// 双击分区（LP 2026-11-06 改回分区，2026-12-12 手势设置）：
+    /// 双击快进/快退开时左 30% 快退、中 40% 播放/暂停、右 30% 快进；
+    /// 关时两侧触发区归双击播放/暂停，全宽都是播放/暂停。
+    /// 双击播放/暂停关时，播放/暂停那部分不触发（两侧快进/快退不受影响）。
+    /// 即时反馈复用 1/4 线上那条浮层，不另画。
     private func handleSurfaceDoubleTap(at x: CGFloat, width: CGFloat) {
         // 锁着时双击也不生效：这把锁就是防误触的（LP 2026-10-28 第 4 条）。
         guard !feedback.isLocked else { return }
         let seconds = settings.doubleTapSkipTime
         let ratio = width > 0 ? x / width : 0.5
-        if ratio < 0.3 {
+        if settings.doubleTapSkipGestureEnabled, ratio < 0.3 {
             surface.seek(to: max(0, surface.currentTime - Double(seconds)))
             flashSeekHUD(-seconds)
-        } else if ratio > 0.7 {
+        } else if settings.doubleTapSkipGestureEnabled, ratio > 0.7 {
             surface.skipForward(seconds: Double(seconds))
             flashSeekHUD(seconds)
         } else {
+            guard settings.doubleTapPlayPauseGestureEnabled else { return }
             surface.togglePlay()
             flashPlayPauseHUD()
         }
@@ -2201,7 +2282,7 @@ struct PlayerScreen: View {
     private func beginTemporarySpeed() {
         // 已经在临时倍速里就什么都不做：起点只记一次，
         // 重复调用会把 2x 记成起点，松手就回不到原来的速度。
-        guard !playback.isTemporarySpeed else { return }
+        guard settings.longPressSpeedGestureEnabled, !playback.isTemporarySpeed else { return }
         playback.isTemporarySpeed = true
         playback.rateBeforeTemporarySpeed = playback.playbackRate
         PlayerHaptics.bump()
@@ -2995,17 +3076,8 @@ struct PlayerScreen: View {
 
     /// 手指离开后淡出（默认 0.6 秒），0.2 秒 easeOut；三朵浮层共用这一个定时器。
     private func scheduleHUDHide(after seconds: Double = 0.6) {
-        gesture.hudHideTask?.cancel()
-        gesture.hudHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            let keepsPausedIndicator = gesture.playPauseHUD != nil && !surface.isPlaying
-            withAnimation(.easeOut(duration: 0.2)) {
-                gesture.gestureHUD = nil
-                gesture.seekHUD = nil
-                if !keepsPausedIndicator { gesture.playPauseHUD = nil }
-            }
-        }
+        gesture.hudHideDelay = seconds
+        gesture.hudHideSerial &+= 1
     }
 
     // MARK: - 选集与评论
@@ -3044,6 +3116,7 @@ struct PlayerScreen: View {
     /// 从播放页内打开完整多规则选源面板，点选新源后就地切换不断栈（§6 F3）。
     private func presentSourceSwitcherSheet(_ controller: PlayerController, fallbackTitle: String) {
         guard environment.router.pendingExternalLink == nil else { return }
+        SheetTiming.begin()
         let infoController: InfoController
         if let existing = menu.playerSourceController, existing.item.id == bangumiID {
             infoController = existing
@@ -3109,22 +3182,13 @@ struct PlayerScreen: View {
             if !feedback.isLocked {
                 showControls()
             }
-            pointer.pointerIdleHideTask?.cancel()
-            pointer.pointerIdleHideTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(2500))
-                guard !Task.isCancelled, canHideControls else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    controls.controlsVisible = false
-                }
-                #if targetEnvironment(macCatalyst)
-                pointer.pointerCursorHidden = true
-                #endif
-            }
+            pointer.pointerIdleHideArmed = true
+            pointer.pointerIdleHideSerial &+= 1
         case .ended:
             pointer.lastHoverLocation = nil
             pointer.pointerCursorHidden = false
-            pointer.pointerIdleHideTask?.cancel()
-            pointer.pointerIdleHideTask = nil
+            pointer.pointerIdleHideArmed = false
+            pointer.pointerIdleHideSerial &+= 1
         }
     }
 

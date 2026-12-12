@@ -43,6 +43,22 @@ enum SheetTiming {
     static var ready: Double = 0
     static var now: Double { CFAbsoluteTimeGetCurrent() }
 
+    /// 一次开面板的起点：点下「开始观看 / 换源」或播放页点换源那一刻。
+    /// 上一轮的各段先清掉，免得这一轮量到上一轮的旧值。
+    static func begin() {
+        tap = now
+        bodyFirst = 0
+        listFirst = 0
+        appear = 0
+        ready = 0
+    }
+
+    /// 控制器建好、开始弹面板。详情页那条路控制器本来就在，
+    /// begin 后立刻 markReady，「准备」段就是 0。
+    static func markReady() {
+        if ready == 0 { ready = now }
+    }
+
     /// 三段都记下来，一次写一行。
     static func logIfNeeded() {
         guard tap > 0, listFirst > 0 else { return }
@@ -51,6 +67,10 @@ enum SheetTiming {
             String(localized: "选源面板耗时 准备 \(String(describing: ms(ready)))ms / 开始画 \(String(describing: ms(bodyFirst)))ms / 上屏 \(String(describing: ms(appear)))ms / 列表 \(String(describing: ms(listFirst)))ms")
         )
         tap = 0
+        bodyFirst = 0
+        listFirst = 0
+        appear = 0
+        ready = 0
     }
 }
 

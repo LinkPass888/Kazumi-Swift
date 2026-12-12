@@ -93,6 +93,7 @@ final class SourceSheetCoordinator {
         self.onPlay = onPlay
         self.onOpenRuleShop = onOpenRuleShop
         reopenSourcesBangumiID = nil
+        SheetTiming.markReady()
         isPresented = true
     }
 

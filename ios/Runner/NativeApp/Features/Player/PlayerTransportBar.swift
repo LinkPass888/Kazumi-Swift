@@ -232,25 +232,20 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 .accessibilityLabel(String(localized: "音量"))
             }
         }
+        // 悬浮离开 350ms 后收起滑块：计时挂在 PlayerScreen 的 .task(id:) 上。
         .onContinuousHover { phase in
             switch phase {
             case .active:
-                pointer.volumeHoverDismissTask?.cancel()
-                pointer.volumeHoverDismissTask = nil
+                pointer.volumeHoverDismissArmed = false
+                pointer.volumeHoverDismissSerial &+= 1
                 if !pointer.isHoveringVolumeControl {
                     withAnimation(.easeOut(duration: 0.16)) {
                         pointer.isHoveringVolumeControl = true
                     }
                 }
             case .ended:
-                pointer.volumeHoverDismissTask?.cancel()
-                pointer.volumeHoverDismissTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        pointer.isHoveringVolumeControl = false
-                    }
-                }
+                pointer.volumeHoverDismissArmed = true
+                pointer.volumeHoverDismissSerial &+= 1
             }
         }
     }

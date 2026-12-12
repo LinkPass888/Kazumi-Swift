@@ -30,7 +30,8 @@ final class PlayerMenuModel {
     var activeSheet: PlayerSheet?
     /// 「播放信息」里点了媒体地址后的「已复制」提示，1.2 秒后自动收回。
     var mediaURLCopied = false
-    var mediaURLCopiedTask: Task<Void, Never>?
+    /// 「已复制」收回计时的重排序号，驱动播放信息面板的 `.task(id:)`。
+    var mediaURLCopiedSerial = 0
     /// 定时关闭：截止时刻，nil 就是没定。
     var sleepTimerEnd: Date?
     var sleepTimerChosenMinutes: Int?

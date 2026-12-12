@@ -309,6 +309,8 @@ struct BangumiInfoScreen: View {
             guard opensSourcesOnEntry, !didHandleEntrySources,
                   router.pendingExternalLink == nil, isActiveSourcesEntry else { return }
             didHandleEntrySources = true
+            SheetTiming.begin()
+            SheetTiming.markReady()
             isShowingSources = true
         }
         // 从播放页或规则商店返回：仅在从规则商店返回，或播放失败页显式点「返回选源」时重弹面板。
@@ -322,6 +324,8 @@ struct BangumiInfoScreen: View {
             returnToSourcesAfterPlayer = false
             didPushPlayerFromHere = false
             guard shouldOpen else { return }
+            SheetTiming.begin()
+            SheetTiming.markReady()
             isShowingSources = true
         }
         .confirmationDialog(
@@ -862,6 +866,8 @@ extension BangumiInfoScreen {
             if let latestRecord, latestRecord.episodeNumber > 0 {
                 // 已有观看记录时主按钮升级为 1 键续播，旁留紧凑「换源」入口（U1）。
                 Button {
+                    SheetTiming.begin()
+                    SheetTiming.markReady()
                     isShowingSources = true
                 } label: {
                     HStack(spacing: 5) {
@@ -899,6 +905,8 @@ extension BangumiInfoScreen {
                 .accessibilityLabel(String(localized: "继续观看第 \(latestRecord.episodeNumber) 集"))
             } else {
                 Button {
+                    SheetTiming.begin()
+                    SheetTiming.markReady()
                     isShowingSources = true
                 } label: {
                     HStack(spacing: 6) {

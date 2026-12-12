@@ -22,11 +22,14 @@ final class PlayerPointerModel {
     /// 是否检测到过指针（桌面端 / 外接指针设备才展示独立音量滑块）。
     var hasDetectedPointer = false
     var lastHoverLocation: CGPoint?
-    /// 指针静止满 2.5 秒后隐藏控制栏并隐藏光标的定时器。
-    var pointerIdleHideTask: Task<Void, Never>?
+    /// 指针静止满 2.5 秒后隐藏控制栏并隐藏光标：武装标志 + 重排序号
+    /// 驱动 PlayerScreen 的 `.task(id:)`，指针一动就重新计时。
+    var pointerIdleHideArmed = false
+    var pointerIdleHideSerial = 0
     var pointerCursorHidden = false
     /// 桌面音量滑块是否因悬浮展开。
     var isHoveringVolumeControl = false
-    /// 音量滑块悬浮收起的防抖定时器。
-    var volumeHoverDismissTask: Task<Void, Never>?
+    /// 音量滑块悬浮收起防抖：武装标志 + 重排序号驱动底栏的 `.task(id:)`。
+    var volumeHoverDismissArmed = false
+    var volumeHoverDismissSerial = 0
 }

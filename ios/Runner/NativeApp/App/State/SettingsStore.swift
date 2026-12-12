@@ -161,6 +161,16 @@ enum SettingsKey {
     static let resumeOnForeground = "resumeOnForeground"
     /// 竖向滑动调节音量和亮度，沿用原版 `SettingsKeys.brightnessVolumeGesture` 的键名，默认开启。
     static let brightnessVolumeGesture = "brightnessVolumeGesture"
+    /// 双击两侧快进/快退开关（手势设置，默认开）；关时两侧双击归播放/暂停。
+    /// 秒数仍存 doubleTapSkipTime，关再开不丢档位。
+    static let doubleTapSkipGestureEnabled = "doubleTapSkipGestureEnabled"
+    /// 长按倍速开关（手势设置，默认开）；关时不监听长按。
+    /// 倍速仍存 longPressSpeed，关再开不丢档位。
+    static let longPressSpeedGestureEnabled = "longPressSpeedGestureEnabled"
+    /// 横向滑动调整进度开关（手势设置，默认开）。
+    static let horizontalSeekGestureEnabled = "horizontalSeekGestureEnabled"
+    /// 双击播放/暂停开关（手势设置，默认开）。
+    static let doubleTapPlayPauseGestureEnabled = "doubleTapPlayPauseGestureEnabled"
     /// 隐身模式（不保留观看记录），沿用原版 `SettingsKeys.privateMode` 的键名，默认关闭。
     static let privateMode = "privateMode"
     /// 低内存模式三档（跟随网络 / 始终开启 / 始终关闭），沿用原版 Flutter 的 `lowMemoryPolicy`。
@@ -535,6 +545,26 @@ final class SettingsStore {
     /// 画面上竖向滑动调节亮度与音量（对应原版「滑动手势」开关，默认开启）。
     var brightnessVolumeGesture: Bool {
         didSet { persist(brightnessVolumeGesture, SettingsKey.brightnessVolumeGesture) }
+    }
+
+    /// 双击两侧快进/快退（默认开）。关时两侧双击改走播放/暂停。
+    var doubleTapSkipGestureEnabled: Bool {
+        didSet { persist(doubleTapSkipGestureEnabled, SettingsKey.doubleTapSkipGestureEnabled) }
+    }
+
+    /// 长按临时倍速（默认开）。关时播放页不挂长按监听。
+    var longPressSpeedGestureEnabled: Bool {
+        didSet { persist(longPressSpeedGestureEnabled, SettingsKey.longPressSpeedGestureEnabled) }
+    }
+
+    /// 横向滑动调整进度（默认开）。
+    var horizontalSeekGestureEnabled: Bool {
+        didSet { persist(horizontalSeekGestureEnabled, SettingsKey.horizontalSeekGestureEnabled) }
+    }
+
+    /// 双击播放/暂停（默认开）。关时双击不切换播放状态。
+    var doubleTapPlayPauseGestureEnabled: Bool {
+        didSet { persist(doubleTapPlayPauseGestureEnabled, SettingsKey.doubleTapPlayPauseGestureEnabled) }
     }
 
     /// 隐身模式：不写入观看记录（对应原版「隐身模式」开关，默认关闭）。
@@ -945,6 +975,10 @@ final class SettingsStore {
         backgroundAutoPiP = resolvedAutoPiP
         resumeOnForeground = Self.read(defaults, SettingsKey.resumeOnForeground, true)
         brightnessVolumeGesture = Self.read(defaults, SettingsKey.brightnessVolumeGesture, true)
+        doubleTapSkipGestureEnabled = Self.read(defaults, SettingsKey.doubleTapSkipGestureEnabled, true)
+        longPressSpeedGestureEnabled = Self.read(defaults, SettingsKey.longPressSpeedGestureEnabled, true)
+        horizontalSeekGestureEnabled = Self.read(defaults, SettingsKey.horizontalSeekGestureEnabled, true)
+        doubleTapPlayPauseGestureEnabled = Self.read(defaults, SettingsKey.doubleTapPlayPauseGestureEnabled, true)
         privateMode = Self.read(defaults, SettingsKey.privateMode, false)
         hardwareDecodeEnabled = Self.read(defaults, SettingsKey.hardwareDecodeEnabled, true)
         let savedHWDecMode = HardwareDecodeMode(
@@ -1066,6 +1100,10 @@ final class SettingsStore {
         backgroundAutoPiP = false
         resumeOnForeground = true
         brightnessVolumeGesture = true
+        doubleTapSkipGestureEnabled = true
+        longPressSpeedGestureEnabled = true
+        horizontalSeekGestureEnabled = true
+        doubleTapPlayPauseGestureEnabled = true
         privateMode = false
         hardwareDecodeEnabled = true
         hardwareDecodeMode = .videotoolbox
