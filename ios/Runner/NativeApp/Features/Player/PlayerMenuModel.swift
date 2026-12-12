@@ -36,6 +36,11 @@ final class PlayerMenuModel {
     var sleepTimerEnd: Date?
     var sleepTimerChosenMinutes: Int?
     var sleepTimerTask: Task<Void, Never>?
+    /// 定时关闭世代号：每次定/取消 +1，到点核对还是不是当前这轮。
+    var sleepTimerGeneration = 0
+    /// 本页实例是否还在屏上（onAppear/onDisappear 维护）：定时关闭
+    /// 到点只许退还活着的本页，页面已销毁或被盖住就只清状态。
+    var isPlayerScreenOnScreen = false
     /// 播放页内呼出选源面板的控制器与「去规则仓库」延迟跳转标志（§6）。
     var playerSourceController: InfoController?
     var openRuleShopAfterSourceSheet = false

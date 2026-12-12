@@ -101,9 +101,10 @@ enum PlayerScreenshot {
     }
 }
 
-/// 截图时闪的那一下（Colo 3667 的数）：
-/// 四角取景框从外往里收、同时淡入淡出，底下垫一层黑脉冲。
-/// 系统开了「减弱动态效果」就整段不播。
+/// 截图时闪的那一下：整幅画面先闪一下白（照系统截屏手感，
+/// 快速淡入淡出，LP 2026-12-12 定案，此前只有取景框且一直
+/// 没真正生效过），四角取景框从外往里收、同时淡入淡出
+/// （Colo 3667 的数），底下垫一层黑脉冲。
 struct ScreenshotFlashView: View {
     /// 从 0 到 1 走一遍的进度。
     var progress: CGFloat
@@ -124,8 +125,13 @@ struct ScreenshotFlashView: View {
             let opacity = flashOpacity(progress)
             // 黑底脉冲：18% 到峰值 12%，62% 前散尽。
             let pulse = pulseOpacity(progress)
+            // 白闪：整段 0.55 秒里前 8%（约 44ms）冲到 90% 白，
+            // 45%（约 250ms）前散尽，跟系统截屏那一下同手感；
+            // 取景框在白闪散后还收一会儿，不抢这一闪。
+            let whiteFlash = whiteFlashOpacity(progress)
 
             ZStack {
+                Color.white.opacity(whiteFlash)
                 Color.black.opacity(pulse)
                 CornersShape(cornerLength: corner)
                     .stroke(
@@ -149,6 +155,12 @@ struct ScreenshotFlashView: View {
         if t <= 0.14 { return min(max(t / 0.14, 0), 1) }
         if t < 0.58 { return 1 }
         return max(0, 1 - (t - 0.58) / 0.42)
+    }
+
+    private func whiteFlashOpacity(_ t: CGFloat) -> CGFloat {
+        guard t > 0, t < 0.45 else { return 0 }
+        if t <= 0.08 { return 0.9 * (t / 0.08) }
+        return 0.9 * max(0, 1 - (t - 0.08) / 0.37)
     }
 
     private func pulseOpacity(_ t: CGFloat) -> CGFloat {

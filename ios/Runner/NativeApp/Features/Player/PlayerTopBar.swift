@@ -147,7 +147,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                 }),
                 title: nil,
                 symbol: isRunning ? "moon.zzz.fill" : "timer",
-                accessibilityLabel: String(localized: "定时关闭"),
+                accessibilityLabel: String(localized: "定时关闭，到点暂停并退出播放页"),
                 tint: .white,
                 symbolSize: isRunning ? l2SymbolSize : 17.4,
                 symbolWeight: .medium,

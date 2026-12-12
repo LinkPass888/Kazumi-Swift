@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "定时关闭，到点暂停并退出播放页": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定時關閉，到點暫停並退出播放頁"
+          }
+        }
+      }
+    },
     "手势设置": {
       "localizations": {
         "zh-Hant": {
@@ -4458,22 +4468,12 @@
         }
       }
     },
-    "定时关闭：%@ 分钟后暂停": {
+    "定时关闭：%@ 分钟后暂停并退出播放页": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "定時關閉：%@ 分鐘後暫停"
-          }
-        }
-      }
-    },
-    "定时关闭：已暂停": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定時關閉：已暫停"
+            "value": "定時關閉：%@ 分鐘後暫停並退出播放頁"
           }
         }
       }

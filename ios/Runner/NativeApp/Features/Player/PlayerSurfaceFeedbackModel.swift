@@ -42,9 +42,12 @@ final class PlayerSurfaceFeedbackModel {
     var superResolutionHUDSerial = 0
 
     /// 锁着时点一下：只把解锁那一颗浮出来，3 秒后自己收回。
+    /// 已经浮着时再点也重新计时（序号照样抬，`.task(id:)` 重排），
+    /// 不然第二次点完只剩上一轮的零头，看着像刚出来就消失。
     func showUnlockAffordance() {
-        if unlockAffordanceShown { return }
-        withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = true }
+        if !unlockAffordanceShown {
+            withAnimation(.easeOut(duration: 0.2)) { unlockAffordanceShown = true }
+        }
         unlockAffordanceSerial &+= 1
     }
 
@@ -55,9 +58,17 @@ final class PlayerSurfaceFeedbackModel {
     }
 
     /// 取景框从外往里收、同时淡入淡出，0 → 1 走 0.55 秒（Colo 3667 的数）。
+    /// 先无动画归零、等这一帧真画出来，下一拍再动画到 1：同拍直接
+    /// `withAnimation { = 1 }` 时闪光层是条件插入的，插入那一刻拿到
+    /// 的就是终值 1（不透明度函数在 1 处为 0），整段动画被吞、看不见。
     func flashScreenshot() {
-        withAnimation(.linear(duration: 0.55)) { screenshotFlash = 1 }
+        screenshotFlash = 0
         screenshotFlashSerial &+= 1
+        let serial = screenshotFlashSerial
+        DispatchQueue.main.async { [weak self] in
+            guard let self, serial == screenshotFlashSerial else { return }
+            withAnimation(.linear(duration: 0.55)) { screenshotFlash = 1 }
+        }
     }
 
     /// 超分档位提示：1.4 秒后自己收回。

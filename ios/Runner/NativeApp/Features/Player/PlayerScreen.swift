@@ -827,7 +827,13 @@ struct PlayerScreen: View {
                 persistProgress(controller)
             }
         }
+        .onAppear {
+            // 定时关闭的会话判定靠这个标志：只有本页实例还在屏上，
+            // 到点才许暂停并退出（见 startSleepTimer）。
+            menu.isPlayerScreenOnScreen = true
+        }
         .onDisappear {
+            menu.isPlayerScreenOnScreen = false
             // 面板状态不许残留到下一次进页面：activeSheet 非 nil 会
             // 关掉侧滑返回、让呈现层和页面生命周期纠缠，退出重进
             // 可能叠出两个播放页（LP 2026-12-11 真机反馈）。
@@ -1409,9 +1415,11 @@ struct PlayerScreen: View {
             interactiveSurface(controller)
 
             // 截图那一下的取景框（Colo 3667 的规格）：压在画面上、控制层之下。
-            if feedback.screenshotFlash > 0 {
-                ScreenshotFlashView(progress: feedback.screenshotFlash)
-            }
+            // 常驻不条件插入：进度 0 时不透明度为 0 看不见；条件插入会让
+            // 它在动画终值那一刻才进层级，0 → 1 的插值整段被吞（真机
+            // 反馈截屏没有闪光）。
+            ScreenshotFlashView(progress: feedback.screenshotFlash)
+                .allowsHitTesting(false)
 
             // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
             if surface.showsLoadingHUD,
@@ -1837,7 +1845,9 @@ struct PlayerScreen: View {
                 min(72, min(max(64, videoHeight * 0.33), videoHeight * 0.45))
                     - Self.playerTopInset
             )
-            return (fade, min(fade, Self.portraitBottomShadowContent + 6))
+            // 顶遮罩往下探得有点多，收 10pt（LP 2026-12-12）；底遮罩
+            // 仍按原 fade 算，不跟着缩。
+            return (max(0, fade - 10), min(fade, Self.portraitBottomShadowContent + 6))
         }
         var top = max(0, min(96, videoHeight * 0.25) - Self.playerTopInset)
         var bottom = min(
@@ -1850,10 +1860,11 @@ struct PlayerScreen: View {
             top *= scale
             bottom *= scale
         }
-        return (top, bottom)
+        // 同上：顶遮罩收 10pt，缩放之后再减，实际少探的正好 10pt。
+        return (max(0, top - 10), bottom)
     }
 
-    /// 锁上 / 解开。锁上顺手把控制层收掉：那一档屏幕上不该再有任何可点的东西。
+    /// 锁上 / 解开。锁上顺手把控制层收掉，只留解锁那一颗浮 3 秒。
     private func toggleSurfaceLock() {
         if feedback.isLocked {
             feedback.isLocked = false
@@ -1862,9 +1873,12 @@ struct PlayerScreen: View {
             showControlsBriefly()
         } else {
             feedback.isLocked = true
-            feedback.cancelUnlockAffordance()
             menu.hideGeneration &+= 1
             withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
+            // 锁上后只留解锁那一颗浮 3 秒再收回：控制层一收它跟着
+            // 0.2 秒就没了（真机反馈消失太快），人还没看清锁没锁上、
+            // 想反悔也找不到钮。3 秒后收回，之后点画面照常唤出。
+            feedback.showUnlockAffordance()
         }
     }
 
@@ -2601,27 +2615,68 @@ struct PlayerScreen: View {
         return true
     }
 
-    /// 到点暂停。定时器是一次性的 Task，改定或取消都要把上一个收掉。
+    /// 到点暂停并退出播放页（LP 2026-12-12 改定案，不退出 App）。
+    /// 定时器是一次性的 Task，改定或取消都要把上一个收掉。
+    ///
+    /// 会话判定：定时器属于定它那次播放会话。它捕获的是本页实例的
+    /// menu 模型（每个播放页一份）与世代号，到点先核对世代号还是
+    /// 当前这轮、且本页实例还在屏上（onAppear/onDisappear 维护
+    /// isPlayerScreenOnScreen），两样都对才暂停并 dismiss。已经
+    /// 手动退回详情/首页、被别的页面盖住、或重新进了另一个播放页
+    /// 时，旧定时器到点只清自己的状态，不动当前页面——新播放页是
+    /// 另一份 menu，它的标志与世代号都与旧定时器无关。
+    ///
+    /// 退出走与手动返回同一条路：pause 后 dismiss，历史落盘、
+    /// 弹幕与 Syncplay 断开、PiP 拆卸、方向锁释放、控制层状态
+    /// 清理全在 onDisappear 里照常跑，这里不重复写进度，也不拿
+    /// 旧位置盖新进度。后台音频播放中到点同样成立：进程还在跑，
+    /// 睡眠到点照常暂停并 pop，回前台停在详情页。
     private func startSleepTimer(minutes: Int) {
         noteInteraction()
         menu.sleepTimerTask?.cancel()
         let seconds = Double(minutes * 60)
+        menu.sleepTimerGeneration &+= 1
+        let generation = menu.sleepTimerGeneration
         menu.sleepTimerEnd = Date().addingTimeInterval(seconds)
         menu.sleepTimerChosenMinutes = minutes
+        let menu = menu
+        let surface = surface
+        let dismiss = dismiss
         menu.sleepTimerTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, menu.sleepTimerGeneration == generation else { return }
             menu.sleepTimerEnd = nil
             menu.sleepTimerChosenMinutes = nil
+            menu.sleepTimerTask = nil
+            // 本页实例已不在屏上：只清状态，不误退当前页面。
+            guard menu.isPlayerScreenOnScreen else { return }
             surface.pause()
-            // 定时关闭那句跟倍速、收藏同一条线（LP 4668）。
-            surface.hudToastMessage = String(localized: "定时关闭：已暂停")
-            showControls()
+            // 换源面板挂在根层、盖在播放页上时 onDisappear 不会来，
+            // 标志仍为真；先把面板关掉等动画走完再退页，免得在
+            // 面板底下 pop、面板回调还抓着已销毁的播放页。
+            if SourceSheetCoordinator.shared.isPresented {
+                SourceSheetCoordinator.shared.dismiss()
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled,
+                      menu.sleepTimerGeneration == generation,
+                      menu.isPlayerScreenOnScreen else { return }
+            }
+            // 弹幕输入/面板输入框可能还占着第一响应者，先收键盘
+            // 再退页，免得键盘留在详情页上。
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil,
+                from: nil,
+                for: nil
+            )
+            dismiss()
         }
-        surface.hudToastMessage = String(localized: "定时关闭：\(String(describing: minutes)) 分钟后暂停")
+        surface.hudToastMessage = String(localized: "定时关闭：\(String(describing: minutes)) 分钟后暂停并退出播放页")
     }
 
     private func cancelSleepTimer() {
+        // 世代号先抬：万一取消与到点同拍，旧任务醒来也对不上号。
+        menu.sleepTimerGeneration &+= 1
         menu.sleepTimerTask?.cancel()
         menu.sleepTimerTask = nil
         menu.sleepTimerEnd = nil
