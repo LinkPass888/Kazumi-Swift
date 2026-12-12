@@ -14,6 +14,7 @@
 //  比自己拼 Data 稳。
 //
 
+import CryptoKit
 import Foundation
 
 /// 线程安全的取消标记。下载循环在后台线程，用户在界面点取消，靠它立即传话并触发正在进行的任务取消。
@@ -354,7 +355,7 @@ final class DownloadEngine: Sendable {
             }
         }
 
-        // 初始化段（fMP4 少了它不能播），与短分片一起走复用的 ProxyAwareURLSession。
+        // 初始化段（fMP4 少了它不能播），与短分片一起走后台会话。
         var initName: String?
         var receivedBytes: Int64 = 0
         if let initURL = plan.initURL {
@@ -585,8 +586,20 @@ final class DownloadEngine: Sendable {
         )
     }
 
-    /// HLS 短分片与初始化段下载：走复用的 `ProxyAwareURLSession` 以绕开 `nsurlsessiond` 高频 XPC 瓶颈，
-    /// 并即时响应代理热切换。分片下来直接写盘，不报单片进度（一集的总进度按片数汇总）。
+    /// HLS 短分片与初始化段下载：走系统级后台 `URLSession`
+    /// （`BackgroundDownloadSession.shared`），跟直链同一条路。分片下来直接
+    /// 写盘，不报单片进度（一集的总进度按片数汇总）。
+    ///
+    /// 以前分片走前台 `ProxyAwareURLSession`：App 一退后台、后台时间窗用完
+    /// 被系统挂起，前台会话的任务就冻在原地，连接被对端关掉也无从得知，
+    /// 界面停在「快下完了」不报错；回前台后任务才发现连接已断，抛
+    /// `networkConnectionLost`，重试又可能在再次退后台时重演。后台会话的
+    /// 任务由 `nsurlsessiond` 接管，挂起期间照常下、照常按
+    /// `timeoutIntervalForRequest` 判死，不再冻住。代理热切换照吃：
+    /// 后台会话按当前代理分代（见 `BackgroundDownloadSession`），每片
+    /// 开下时选当时代理的那份会话，中途改代理后新分片走新代理。
+    /// 代价只剩高频小任务多一层 XPC；分片并发本来就由设置卡在
+    /// 1–10，可接受。
     private func fetchSegmentToFile(
         _ url: URL,
         referer: String?,
@@ -601,7 +614,7 @@ final class DownloadEngine: Sendable {
                 throw DownloadEngineError.cancelled
             }
             do {
-                return try await fetchSegmentViaProxySession(
+                return try await fetchSegmentViaBackgroundSession(
                     url,
                     referer: referer,
                     userAgent: userAgent,
@@ -624,8 +637,16 @@ final class DownloadEngine: Sendable {
         throw lastError
     }
 
-    /// 单次通过复用的 `ProxyAwareURLSession` 拉取一个短分片并原子落盘，支持 `CancellationFlag` 与 Task 取消即时中断。
-    private func fetchSegmentViaProxySession(
+    /// 单次通过后台会话拉取一个短分片并落盘，支持 `CancellationFlag` 与
+    /// Task 取消即时中断。
+    ///
+    /// 另加一道停滞看门狗：单片 60 秒还没落盘就取消这一尝试、按超时走
+    /// 上层重试。后台会话的空闲超时本该先判死，看门狗兜的是 delegate
+    /// 事件迟迟不投递这类「任务死了、没人通知」的卡住——挂起期间睡眠
+    /// 时钟照走，回前台那一刻已过期的看门狗立刻触发取消重试，不用等
+    /// 用户再退一次后台才暴露错误。正常分片远小于这个量级，慢网下
+    /// 单片真下超过 60 秒会被误杀重试，属可接受代价。
+    private func fetchSegmentViaBackgroundSession(
         _ url: URL,
         referer: String?,
         userAgent: String?,
@@ -643,102 +664,44 @@ final class DownloadEngine: Sendable {
         if let userAgent, !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
         applyCookie(to: &request, url: url, cookieForURL: cookieForURL)
 
-        final class SegmentTaskState: @unchecked Sendable {
-            private let lock = NSLock()
-            private var continuation: CheckedContinuation<Int64, Error>?
-            private var cancelToken: UUID?
-            private var task: URLSessionDownloadTask?
-
-            func attach(
-                task: URLSessionDownloadTask,
-                continuation: CheckedContinuation<Int64, Error>,
-                cancelToken: UUID
-            ) {
-                lock.lock()
-                self.task = task
-                self.continuation = continuation
-                self.cancelToken = cancelToken
-                lock.unlock()
-            }
-
-            func cancelTask() {
-                lock.lock()
-                let currentTask = task
-                lock.unlock()
-                currentTask?.cancel()
-            }
-
-            func finish(
-                with result: Result<Int64, Error>,
-                cancellation: CancellationFlag
-            ) {
-                lock.lock()
-                let pending = continuation
-                let token = cancelToken
-                continuation = nil
-                cancelToken = nil
-                task = nil
-                lock.unlock()
-
-                if let token {
-                    cancellation.removeCancelHandler(token)
-                }
-                pending?.resume(with: result)
-            }
+        // 这一尝试自己的取消标记：父级取消转发进来，看门狗也只掐这一尝试，
+        // 不污染整集的 cancellation，重试才能继续。
+        let attemptCancellation = CancellationFlag()
+        let parentToken = cancellation.addCancelHandler {
+            attemptCancellation.cancel()
+        }
+        defer { cancellation.removeCancelHandler(parentToken) }
+        if cancellation.isCancelled {
+            attemptCancellation.cancel()
         }
 
-        let state = SegmentTaskState()
-        let currentSession = session
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let task = currentSession.downloadTask(with: request) { location, response, error in
-                    if let error {
-                        if cancellation.isCancelled || (error as? URLError)?.code == .cancelled {
-                            state.finish(with: .failure(DownloadEngineError.cancelled), cancellation: cancellation)
-                        } else {
-                            state.finish(with: .failure(error), cancellation: cancellation)
-                        }
-                        return
-                    }
-                    if let http = response as? HTTPURLResponse,
-                       !(200..<300).contains(http.statusCode) {
-                        if let location { try? FileManager.default.removeItem(at: location) }
-                        state.finish(with: .failure(DownloadEngineError.badStatus(http.statusCode)), cancellation: cancellation)
-                        return
-                    }
-                    if cancellation.isCancelled {
-                        if let location { try? FileManager.default.removeItem(at: location) }
-                        state.finish(with: .failure(DownloadEngineError.cancelled), cancellation: cancellation)
-                        return
-                    }
-                    guard let location else {
-                        state.finish(with: .failure(URLError(.cannotWriteToFile)), cancellation: cancellation)
-                        return
-                    }
-                    let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
-                    do {
-                        try? FileManager.default.removeItem(at: target)
-                        try FileManager.default.moveItem(at: location, to: target)
-                        state.finish(with: .success(size), cancellation: cancellation)
-                    } catch {
-                        try? FileManager.default.removeItem(at: location)
-                        state.finish(with: .failure(error), cancellation: cancellation)
-                    }
-                }
-
-                let token = cancellation.addCancelHandler {
-                    state.cancelTask()
-                }
-                state.attach(task: task, continuation: continuation, cancelToken: token)
-
-                task.resume()
-                if cancellation.isCancelled || Task.isCancelled {
-                    task.cancel()
-                }
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(60))
+            if !Task.isCancelled {
+                attemptCancellation.cancel()
             }
-        } onCancel: {
-            state.cancelTask()
+        }
+        defer { watchdog.cancel() }
+
+        do {
+            return try await BackgroundDownloadSession.shared.download(
+                request: request,
+                resumeData: nil,
+                resumeSaveURL: nil,
+                targetURL: target,
+                expectedBytes: -1,
+                cancellation: attemptCancellation,
+                onProgress: nil
+            )
+        } catch {
+            if cancellation.isCancelled || Task.isCancelled {
+                throw DownloadEngineError.cancelled
+            }
+            if attemptCancellation.isCancelled {
+                // 不是用户取消，那就是看门狗掐的：按超时上报，上层重试。
+                throw URLError(.timedOut)
+            }
+            throw error
         }
     }
 
@@ -848,9 +811,27 @@ final class DownloadEngine: Sendable {
 
 /// 全局后台下载会话：使用 `URLSessionConfiguration.background(withIdentifier:)` 与会话级 delegate，
 /// 让 iOS 在 App 退后台/锁屏后继续由 `nsurlsessiond` 持续拉取视频与分片，并在暂停时等续传数据落盘后再结束任务。
+///
+/// 代理热切换：`connectionProxyDictionary` 是建配置时定死的，后台会话的
+/// identifier 又决定系统把任务交给哪份会话，所以按「当前生效代理」分代
+/// 建会话——直连用基础 identifier（也是旧版本那份，老任务事件照常接），
+/// 走代理时 identifier 带上代理地址的指纹。每个新任务（直链整集、HLS
+/// 每片）开下时选当时代理的那份会话，中途改代理后新任务走新代理，
+/// 在飞的任务留在旧代理上跑完，跟前台 `ProxyAwareURLSession` 作废重建
+/// 的语义一致。旧代会话不 invalidate：同 identifier 在进程内重建的
+/// 语义不可靠，且旧任务的 delegate 事件还要靠它投递；代数只随用户改
+/// 代理的次数增长，进程内留着可接受。
 final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    /// 直连那代的 identifier，也是分代之前旧版本用的那份。
     static let identifier = "com.linkpass.kazumi.download.background"
     static let shared = BackgroundDownloadSession()
+
+    /// 登记表键：`taskIdentifier` 只在同一份会话内唯一，分代后必须带上
+    /// 会话 identifier 才不会串。
+    private struct EntryKey: Hashable {
+        let sessionID: String
+        let taskID: Int
+    }
 
     /// 一个后台下载任务的登记项。
     ///
@@ -896,22 +877,92 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
     }
 
-    /// 守 `entries`、`backgroundCompletionHandler`，以及每个 TaskEntry 的
-    /// 可变字段（见 TaskEntry 类注释）。delegate 在 URLSession 的队列上回调，
-    /// 取消从任意线程进来，都靠这把锁串行化。
+    /// 守 `entries`、`sessions`、`backgroundCompletionHandlers`，以及每个
+    /// TaskEntry 的可变字段（见 TaskEntry 类注释）。delegate 在 URLSession
+    /// 的队列上回调，取消从任意线程进来，都靠这把锁串行化。
     private let stateLock = NSLock()
-    private var entries: [Int: TaskEntry] = [:]
-    private var backgroundCompletionHandler: (() -> Void)?
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.background(withIdentifier: Self.identifier)
+    private var entries: [EntryKey: TaskEntry] = [:]
+    /// 按 identifier 存的各代会话，建好不 invalidate，见类注释。
+    private var sessions: [String: URLSession] = [:]
+    private var backgroundCompletionHandlers: [String: () -> Void] = [:]
+
+    /// 代理代 identifier → 代理 `host:port` 的落盘映射。App 被杀后系统
+    /// 拿 identifier 把它拉起来投递事件时，凭映射把那代会话按原代理
+    /// 重建出来；不然重建时读的是当前代理，用户切回旧代理时这份会话
+    /// 的配置就对不上 identifier 了。只存 host:port，跟设置里的
+    /// `proxyUrl` 同一份信息。
+    private static let proxyByIdentifierDefaultsKey = "kazumi.download.backgroundProxyByIdentifier"
+
+    /// 当前生效代理那代的 identifier 与代理字典。没开代理或地址解析
+    /// 不了（跟 `KazumiNetworkPolicy.applyProxy` 同口径，交给系统代理）
+    /// 就是直连代。代理只解析一次，identifier 与字典同源，不会一个
+    /// 认新代理、一个认旧代理。
+    private static func currentProxySessionSpec() -> (
+        identifier: String,
+        proxyDictionary: [AnyHashable: Any]?,
+        hostPort: String?
+    ) {
+        let proxyURL = KazumiNetworkPolicy.proxyURL
+        guard !proxyURL.isEmpty, let parsed = ProxyURL.parse(proxyURL) else {
+            return (identifier, nil, nil)
+        }
+        let hostPort = "\(parsed.host):\(parsed.port)"
+        let digest = SHA256.hash(data: Data(hostPort.utf8))
+        let fingerprint = digest.map { String(format: "%02x", $0) }.joined()
+        return (
+            "\(identifier).p\(fingerprint)",
+            KazumiNetworkPolicy.proxyDictionary(host: parsed.host, port: parsed.port),
+            hostPort
+        )
+    }
+
+    /// 取（或建）某个 identifier 那代会话。建会话在锁内做：同 identifier
+    /// 并发建两份的语义不可靠，必须串行化；URLSession 初始化不会同步
+    /// 回调 delegate，不会跟 stateLock 死锁（`ProxyAwareURLSession`
+    /// 同样在锁内建）。
+    private func session(
+        forIdentifier identifier: String,
+        proxyDictionary: [AnyHashable: Any]?,
+        hostPort: String? = nil
+    ) -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = sessions[identifier] {
+            return existing
+        }
+        if let hostPort {
+            // 落盘 identifier → 代理映射，供被杀后重建那代会话时用。
+            let defaults = UserDefaults.standard
+            var mapping = defaults.dictionary(forKey: Self.proxyByIdentifierDefaultsKey) as? [String: String] ?? [:]
+            if mapping[identifier] != hostPort {
+                mapping[identifier] = hostPort
+                defaults.set(mapping, forKey: Self.proxyByIdentifierDefaultsKey)
+            }
+        }
+        let config = URLSessionConfiguration.background(withIdentifier: identifier)
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60 * 60
         config.httpMaximumConnectionsPerHost = 10
-        KazumiNetworkPolicy.applyProxy(to: config)
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+        config.connectionProxyDictionary = proxyDictionary
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        sessions[identifier] = session
+        return session
+    }
+
+    /// 当前代理那代会话，新任务都从这里选，代理热切换靠它。
+    private func currentSession() -> (identifier: String, session: URLSession) {
+        let spec = Self.currentProxySessionSpec()
+        return (
+            spec.identifier,
+            session(
+                forIdentifier: spec.identifier,
+                proxyDictionary: spec.proxyDictionary,
+                hostPort: spec.hostPort
+            )
+        )
+    }
 
     private override init() {
         super.init()
@@ -919,15 +970,25 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
     /// 供 `KazumiAppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)` 接入。
     func handleBackgroundEvents(identifier: String, completionHandler: @escaping () -> Void) {
-        guard identifier == Self.identifier else {
+        guard identifier == Self.identifier || identifier.hasPrefix(Self.identifier + ".p") else {
             completionHandler()
             return
         }
-        stateLock.lock()
-        backgroundCompletionHandler = completionHandler
-        stateLock.unlock()
-        // 确保后台 session 已初始化并重新绑定代理以接收待投递事件。
-        _ = session
+        stateLock.withLock { backgroundCompletionHandlers[identifier] = completionHandler }
+        // 确保那代后台 session 已初始化并重新绑定 delegate 以接收待投递
+        // 事件。代理代凭落盘映射按原代理重建；映射缺失（不该发生）就
+        // 按直连重建，只影响这份会话日后新任务的代理，老任务的事件
+        // 投递不受影响。
+        let proxyDictionary: [AnyHashable: Any]?
+        if identifier == Self.identifier {
+            proxyDictionary = nil
+        } else if let hostPort = (UserDefaults.standard.dictionary(forKey: Self.proxyByIdentifierDefaultsKey) as? [String: String])?[identifier],
+                  let parsed = ProxyURL.parse(hostPort) {
+            proxyDictionary = KazumiNetworkPolicy.proxyDictionary(host: parsed.host, port: parsed.port)
+        } else {
+            proxyDictionary = nil
+        }
+        _ = session(forIdentifier: identifier, proxyDictionary: proxyDictionary)
     }
 
     func download(
@@ -943,12 +1004,16 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             throw DownloadEngineError.cancelled
         }
 
+        // 开下这一刻选当前代理那代会话：中途改代理后新任务走新代理，
+        // 在飞的任务留在旧代跑完。续传数据也进当前代，代理同理热切换。
+        let (sessionID, session) = currentSession()
         let task: URLSessionDownloadTask
         if let resumeData, !resumeData.isEmpty {
             task = session.downloadTask(withResumeData: resumeData)
         } else {
             task = session.downloadTask(with: request)
         }
+        let key = EntryKey(sessionID: sessionID, taskID: task.taskIdentifier)
 
         let entry = TaskEntry(
             task: task,
@@ -963,32 +1028,32 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             try await withCheckedThrowingContinuation { continuation in
                 stateLock.lock()
                 entry.continuation = continuation
-                entries[task.taskIdentifier] = entry
+                entries[key] = entry
                 stateLock.unlock()
 
                 let token = cancellation.addCancelHandler { [weak self] in
-                    self?.cancelEntry(taskID: task.taskIdentifier)
+                    self?.cancelEntry(key: key)
                 }
                 stateLock.lock()
                 entry.cancelToken = token
                 stateLock.unlock()
 
                 if cancellation.isCancelled || Task.isCancelled {
-                    cancelEntry(taskID: task.taskIdentifier)
+                    cancelEntry(key: key)
                 } else {
                     task.resume()
                 }
             }
         } onCancel: { [weak self] in
-            self?.cancelEntry(taskID: task.taskIdentifier)
+            self?.cancelEntry(key: key)
         }
     }
 
-    private func cancelEntry(taskID: Int) {
+    private func cancelEntry(key: EntryKey) {
         let entry: TaskEntry?
         var shouldSaveResume = false
         stateLock.lock()
-        entry = entries[taskID]
+        entry = entries[key]
         if let entry, !entry.didRequestCancel {
             entry.didRequestCancel = true
             shouldSaveResume = entry.resumeSaveURL != nil
@@ -1007,14 +1072,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 if let data, !data.isEmpty {
                     try? data.write(to: saveURL, options: .atomic)
                 }
-                self?.markResumeDataFlushed(taskID: taskID)
+                self?.markResumeDataFlushed(key: key)
             }
         } else {
             entry.task.cancel()
         }
     }
 
-    private func markResumeDataFlushed(taskID: Int) {
+    private func markResumeDataFlushed(key: EntryKey) {
         var toResume: CheckedContinuation<Int64, Error>?
         var completionError: Error?
         var finishOutcome: Result<Int64, Error>?
@@ -1023,7 +1088,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var cancellation: CancellationFlag?
 
         stateLock.lock()
-        if let entry = entries[taskID] {
+        if let entry = entries[key] {
             entry.waitingForResumeDataFlush = false
             if entry.didComplete {
                 toResume = entry.continuation
@@ -1033,7 +1098,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 wasCancelled = entry.cancellation.isCancelled || entry.didRequestCancel
                 cancelToken = entry.cancelToken
                 cancellation = entry.cancellation
-                entries.removeValue(forKey: taskID)
+                entries.removeValue(forKey: key)
             }
         }
         stateLock.unlock()
@@ -1123,10 +1188,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         didResumeAtOffset fileOffset: Int64,
         expectedTotalBytes: Int64
     ) {
-        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
+        let key = EntryKey(
+            sessionID: session.configuration.identifier ?? Self.identifier,
+            taskID: downloadTask.taskIdentifier
+        )
+        let entry = stateLock.withLock { entries[key] }
         guard let entry else { return }
         if entry.cancellation.isCancelled {
-            cancelEntry(taskID: downloadTask.taskIdentifier)
+            cancelEntry(key: key)
             return
         }
         emitProgress(
@@ -1144,10 +1213,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
+        let key = EntryKey(
+            sessionID: session.configuration.identifier ?? Self.identifier,
+            taskID: downloadTask.taskIdentifier
+        )
+        let entry = stateLock.withLock { entries[key] }
         guard let entry else { return }
         if entry.cancellation.isCancelled {
-            cancelEntry(taskID: downloadTask.taskIdentifier)
+            cancelEntry(key: key)
             return
         }
         emitProgress(
@@ -1162,7 +1235,11 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
+        let key = EntryKey(
+            sessionID: session.configuration.identifier ?? Self.identifier,
+            taskID: downloadTask.taskIdentifier
+        )
+        let entry = stateLock.withLock { entries[key] }
         guard let entry else {
             try? FileManager.default.removeItem(at: location)
             return
@@ -1200,8 +1277,12 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var cancellation: CancellationFlag?
         var resumeDataToWrite: (data: Data, url: URL)?
 
+        let key = EntryKey(
+            sessionID: session.configuration.identifier ?? Self.identifier,
+            taskID: task.taskIdentifier
+        )
         stateLock.lock()
-        if let entry = entries[task.taskIdentifier] {
+        if let entry = entries[key] {
             // 若因系统中断或网络错误附带了续传数据，取出后在锁外落盘避免持锁执行磁盘 I/O。
             if let saveURL = entry.resumeSaveURL,
                let nsError = error as NSError?,
@@ -1218,7 +1299,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 wasCancelled = entry.cancellation.isCancelled || entry.didRequestCancel
                 cancelToken = entry.cancelToken
                 cancellation = entry.cancellation
-                entries.removeValue(forKey: task.taskIdentifier)
+                entries.removeValue(forKey: key)
             }
         }
         stateLock.unlock()
@@ -1235,10 +1316,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let identifier = session.configuration.identifier ?? Self.identifier
         let handler: (() -> Void)? = stateLock.withLock {
-            let current = backgroundCompletionHandler
-            backgroundCompletionHandler = nil
-            return current
+            backgroundCompletionHandlers.removeValue(forKey: identifier)
         }
         guard let handler else { return }
         DispatchQueue.main.async {
