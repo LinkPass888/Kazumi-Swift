@@ -323,19 +323,18 @@ final class PluginsController {
         try await task.value.get()
     }
 
-    /// 将 JSON 序列化与原子写盘移至后台 utility 优先级任务，避免阻塞主线程。
+    /// JSON 序列化与原子写盘不在主线程做：本函数已是非隔离 async，
+    /// 在通用执行器上跑，直接同步写盘即可。
     nonisolated private static func writeInBackground(
         _ plugins: [Plugin],
         to fileURL: URL
     ) async -> Result<Void, Error> {
-        await Task.detached(priority: .utility) {
-            do {
-                try Self.write(plugins, to: fileURL)
-                return .success(())
-            } catch {
-                return .failure(error)
-            }
-        }.value
+        do {
+            try Self.write(plugins, to: fileURL)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
     }
 
     /// 写盘只剩纯 IO，因此不要求 actor 隔离，可安全地在后台任务里调用。

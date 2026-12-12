@@ -66,14 +66,24 @@ final class SyncplayClient: @unchecked Sendable {
     // 已知成员
     private var members: [String: SyncplayMember] = [:]
 
-    var onEvent: (@Sendable (SyncplayClientEvent) -> Void)?
+    /// 事件回调在 init 时定死：赋值发生在主线程、调用全在 `queue` 上，
+    /// 做成 `let` 就没有跨线程读写这回事，不需要再靠「赋值后不再改」的约定。
+    private let onEvent: @Sendable (SyncplayClientEvent) -> Void
 
-    init(host: String, port: Int, username: String, room: String, password: String? = nil) {
+    init(
+        host: String,
+        port: Int,
+        username: String,
+        room: String,
+        password: String? = nil,
+        onEvent: @escaping @Sendable (SyncplayClientEvent) -> Void
+    ) {
         self.host = host
         self.port = port
         self.username = username
         self.room = room
         self.password = password
+        self.onEvent = onEvent
     }
 
     func connect() {
@@ -97,7 +107,7 @@ final class SyncplayClient: @unchecked Sendable {
                     self.sendHello()
                     self.startReading()
                     self.startPingLoop()
-                    self.onEvent?(.userListUpdated(Array(self.members.values)))
+                    self.onEvent(.userListUpdated(Array(self.members.values)))
                 case .failed(let error):
                     self.disconnect(reason: String(localized: "连接失败：\(error.localizedDescription)"))
                 case .cancelled:
@@ -120,7 +130,7 @@ final class SyncplayClient: @unchecked Sendable {
             self.pingTimer = nil
             self.connection?.cancel()
             self.connection = nil
-            self.onEvent?(.disconnected(reason: reason))
+            self.onEvent(.disconnected(reason: reason))
         }
     }
 
@@ -173,7 +183,7 @@ final class SyncplayClient: @unchecked Sendable {
             me.fileName = name
             me.duration = duration
             self.members[self.username] = me
-            self.onEvent?(.userListUpdated(Array(self.members.values)))
+            self.onEvent(.userListUpdated(Array(self.members.values)))
 
             let fileDict: [String: Any] = [
                 "name": name,
@@ -267,7 +277,7 @@ final class SyncplayClient: @unchecked Sendable {
         if let hello = json["Hello"] as? [String: Any] {
             let user = (hello["username"] as? String) ?? username
             let roomName = ((hello["room"] as? [String: Any])?["name"] as? String) ?? room
-            onEvent?(.connected(server: "\(host):\(port)", user: user, room: roomName))
+            onEvent(.connected(server: "\(host):\(port)", user: user, room: roomName))
 
             // 设置 Ready
             sendJSON(["Set": ["ready": ["isReady": true, "manuallyInitiated": false]]])
@@ -283,10 +293,10 @@ final class SyncplayClient: @unchecked Sendable {
 
         if let chat = json["Chat"] as? [String: Any] {
             if let user = chat["username"] as? String, let msg = chat["message"] as? String {
-                onEvent?(.chatReceived(user: user, message: msg))
+                onEvent(.chatReceived(user: user, message: msg))
             }
         } else if let chatMsg = json["Chat"] as? String {
-            onEvent?(.chatReceived(user: String(localized: "系统"), message: chatMsg))
+            onEvent(.chatReceived(user: String(localized: "系统"), message: chatMsg))
         }
 
         if let error = json["Error"] as? [String: Any], let msg = error["message"] as? String {
@@ -306,7 +316,7 @@ final class SyncplayClient: @unchecked Sendable {
                 } else {
                     avgRtt = avgRtt * pingWeight + rtt * (1.0 - pingWeight)
                 }
-                onEvent?(.rttUpdated(Int(avgRtt * 1000)))
+                onEvent(.rttUpdated(Int(avgRtt * 1000)))
             }
             if let serverLatency = ping["latencyCalculation"] as? Double {
                 lastLatencyCalculation = serverLatency
@@ -337,7 +347,7 @@ final class SyncplayClient: @unchecked Sendable {
             localPosition = position
             localPaused = paused
 
-            onEvent?(.playStateChanged(SyncplayStateUpdate(
+            onEvent(.playStateChanged(SyncplayStateUpdate(
                 position: position,
                 paused: paused,
                 doSeek: doSeek,
@@ -360,12 +370,12 @@ final class SyncplayClient: @unchecked Sendable {
                 }
                 if let eventObj = userInfo["event"] as? [String: Any] {
                     if eventObj["joined"] as? Bool == true {
-                        onEvent?(.userJoined(userName))
+                        onEvent(.userJoined(userName))
                     } else if eventObj["left"] as? Bool == true {
                         if userName != username {
                             members.removeValue(forKey: userName)
                         }
-                        onEvent?(.userLeft(userName))
+                        onEvent(.userLeft(userName))
                         continue
                     }
                 }
@@ -374,7 +384,7 @@ final class SyncplayClient: @unchecked Sendable {
             if members[username] == nil {
                 members[username] = SyncplayMember(name: username, room: room)
             }
-            onEvent?(.userListUpdated(Array(members.values)))
+            onEvent(.userListUpdated(Array(members.values)))
         }
     }
 

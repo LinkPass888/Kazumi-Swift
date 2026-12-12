@@ -304,9 +304,8 @@ enum EmoticonStore {
             guard let (data, _) = try? await KazumiNetworkPolicy.requestSession.session.data(from: url) else {
                 return []
             }
-            return await Task.detached(priority: .utility) {
-                Self.decode(data)
-            }.value
+            // decode 是 nonisolated async：await 时在通用执行器上解码，不占主线程。
+            return await Self.decode(data)
         }
         inFlight[code] = task
         let images = await task.value
@@ -320,7 +319,7 @@ enum EmoticonStore {
     }
 
     /// 按 GIF 的每一帧在后台解开；不是动图就是一张。
-    private nonisolated static func decode(_ data: Data) -> [UIImage] {
+    private nonisolated static func decode(_ data: Data) async -> [UIImage] {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return [] }
         let count = CGImageSourceGetCount(source)
         var images: [UIImage] = []

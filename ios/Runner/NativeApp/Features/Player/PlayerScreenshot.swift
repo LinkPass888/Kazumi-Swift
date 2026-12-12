@@ -101,12 +101,32 @@ enum PlayerScreenshot {
     }
 }
 
-/// 截图时闪的那一下（Colo 3667 的数）：
-/// 四角取景框从外往里收、同时淡入淡出，底下垫一层黑脉冲。
-/// 系统开了「减弱动态效果」就整段不播。
-struct ScreenshotFlashView: View {
+/// 截图时闪的那一下：整幅画面先闪一下白（照系统截屏手感，
+/// 快速淡入淡出，LP 2026-12-12 定案，此前只有取景框且一直
+/// 没真正生效过），四角取景框从外往里收、同时淡入淡出
+/// （Colo 3667 的数），底下垫一层黑脉冲。
+struct ScreenshotFlashView: View, Animatable {
     /// 从 0 到 1 走一遍的进度。
     var progress: CGFloat
+
+    /// 必须把 progress 交给 SwiftUI 插值：普通存储属性在
+    /// withAnimation 里只会拿到终值 1，body 以 progress = 1
+    /// 重画一次，而各不透明度函数在 1 处全是 0，中间帧根本
+    /// 不存在——闪光代码在、动作也调了，就是永远画不出来
+    /// （LP 2026-12-12 两轮真机反馈的真因，常驻层与归零
+    /// 下一拍都救不了这一层）。
+    ///
+    /// 必须标 nonisolated：`View` 一致性把这个类型染成主
+    /// actor 隔离，而 `Animatable.animatableData` 是
+    /// nonisolated 要求，主 actor 隔离的见证满足不了它，
+    /// Swift 6 直接报 ConformanceIsolation（CI 三 job 全挂
+    /// 在这一行）。progress 只是一颗 CGFloat 值类型，
+    /// nonisolated 读写不碰任何隔离状态，逐帧插值照常；
+    /// body 仍按 View 要求在主 actor 上跑。
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -124,8 +144,13 @@ struct ScreenshotFlashView: View {
             let opacity = flashOpacity(progress)
             // 黑底脉冲：18% 到峰值 12%，62% 前散尽。
             let pulse = pulseOpacity(progress)
+            // 白闪：整段 0.55 秒里前 8%（约 44ms）冲到 90% 白，
+            // 45%（约 250ms）前散尽，跟系统截屏那一下同手感；
+            // 取景框在白闪散后还收一会儿，不抢这一闪。
+            let whiteFlash = whiteFlashOpacity(progress)
 
             ZStack {
+                Color.white.opacity(whiteFlash)
                 Color.black.opacity(pulse)
                 CornersShape(cornerLength: corner)
                     .stroke(
@@ -149,6 +174,12 @@ struct ScreenshotFlashView: View {
         if t <= 0.14 { return min(max(t / 0.14, 0), 1) }
         if t < 0.58 { return 1 }
         return max(0, 1 - (t - 0.58) / 0.42)
+    }
+
+    private func whiteFlashOpacity(_ t: CGFloat) -> CGFloat {
+        guard t > 0, t < 0.45 else { return 0 }
+        if t <= 0.08 { return 0.9 * (t / 0.08) }
+        return 0.9 * max(0, 1 - (t - 0.08) / 0.37)
     }
 
     private func pulseOpacity(_ t: CGFloat) -> CGFloat {

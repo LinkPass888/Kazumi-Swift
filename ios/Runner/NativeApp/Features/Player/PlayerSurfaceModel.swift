@@ -30,6 +30,18 @@ final class PlayerSurfaceModel {
     var isPaused: Bool { corePaused || !isPlaying }
     /// 内核最后一次报的 idle：没暂停却没在走，就是缓冲被打空（underrun）。
     private(set) var coreIdle = false
+    /// core-idle 连续持续的快照拍数（快照 4Hz，一拍 250ms）。
+    ///
+    /// 转屏那一下画面输出重配，内核会短暂报 idle——单拍就够让加载圈闪出来
+    /// （全屏/小屏来回切时有概率在画面中间闪一下圈，播的还是离线视频）。
+    /// 所以要攒够 3 拍（约 0.75 秒）才算真卡住；真实网络卡住以秒计，
+    /// 0.75 秒的延迟几乎感觉不到。8 秒那个断流自愈阈值（`stallRecoveryDelay`）
+    /// 不走这里，不受影响。
+    private static let stallDebounceSnapshots = 3
+    @ObservationIgnored private var consecutiveIdleSnapshots = 0
+    /// 防抖后的 idle：连续 3 拍 idle 才为真。`coreIdle` 本身仍是原始值，
+    /// 诊断日志照旧用它；`isStalled` 只看这个。
+    private(set) var debouncedCoreIdle = false
     /// 正在缓冲 / 卡住：想播、没在播、内核也没被暂停。界面用它显示加载符号，
     /// 而不是暂停图标和控制栏。
     /// 缓冲/等数据：想播、没暂停、内核却在 idle。
@@ -37,7 +49,8 @@ final class PlayerSurfaceModel {
     /// 原来写成 `wantsPlaying && !isPlaying && !corePaused`，但「没暂停却没走」那档会把
     /// `isPlaying` 设成 true，条件永远不成立——登录源播到一半一顿一顿、加载圈却从不出来
     /// （LP 5536 的日志里「暂停=否 空闲=是」反复出现）。改用 `coreIdle` 判断（Fuck 5538）。
-    var isStalled: Bool { wantsPlaying && !corePaused && coreIdle }
+    /// 再叠一层防抖：单拍 idle 不算卡住，见 `debouncedCoreIdle`。
+    var isStalled: Bool { wantsPlaying && !corePaused && debouncedCoreIdle }
     var isReady = false
     /// 这一集的第一帧是不是已经画上屏了。
     var hasFirstFrame = false
@@ -57,7 +70,17 @@ final class PlayerSurfaceModel {
     private(set) var hasStartedPlayback = false
     /// 当前下载速度（字节/秒），加载符号下面那行网速。平滑过，不然一秒跳四个数字。
     private(set) var downloadSpeed: Double = 0
-    /// 内核正在 seek（拖进度、换集）。
+    /// seeking 连续持续的快照拍数（快照 4Hz，一拍 250ms）。
+    ///
+    /// 转屏重建视频输出那一下内核会短暂报 seeking，单拍直通界面就闪
+    /// 「正在跳转…」（全屏/小屏来回切时，播的还是离线视频）。攒够 2 拍
+    /// （约 0.5 秒）才算真跳转：比 `isStalled` 的 3 拍少一拍，因为拖进度 /
+    /// 双击快进时用户正盯着画面，圈晚 0.75 秒才出来会显得迟钝；真 seek
+    /// 是持续的，晚一拍亮圈不影响判断。
+    private static let seekDebounceSnapshots = 2
+    @ObservationIgnored private var consecutiveSeekingSnapshots = 0
+    /// 内核正在 seek（拖进度、换集），防抖后的值，见 `seekDebounceSnapshots`。
+    /// 快照里的原始 seeking 只在 `handle(snapshot:)` 内部用，不直接喂界面。
     private(set) var isSeeking = false
     /// 上一帧内核报的 `pause` / `core-idle`：只在真的变了的时候写一行日志。
     private var lastCorePaused = false
@@ -137,6 +160,19 @@ final class PlayerSurfaceModel {
     /// 模型不能因此消耗恢复额度或清掉就绪状态。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
     @ObservationIgnored var onRecoverFromStall: (@MainActor (Double) -> Bool)?
+    /// 按钮进出全屏点下去那一刻，把目标尺寸（pt）交给容器钉住：
+    /// 容器立刻按目标尺寸只重建一次视频输出，翻态后 bounds 一步
+    /// 落到目标尺寸、位置一步对。竖屏转屏进入整个动画里都是大图，
+    /// 靠系统转屏动画平滑缩放，落定不再跳；不转屏进出不带布局
+    /// 动画、单次重建（多次重建退出先偏位再回正、还闪「正在
+    /// 跳转」，LP 2026-12-11 定案）。
+    /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
+    @ObservationIgnored var onBeginPinnedTransition: (@MainActor (CGSize) -> Void)?
+    /// 转回竖屏退出那一刻取消残留的进全屏钉住，drawable 跟回实际
+    /// bounds，之后交给容器去抖路径在尺寸停稳后重建一次。
+    /// 没在转场中时是空操作。
+    /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
+    @ObservationIgnored var onCancelFullscreenTransition: (@MainActor () -> Void)?
     /// 已起播后，真实进度上次推进的时刻（单调时钟，系统校时 / 休眠都不影响）。
     @ObservationIgnored private var lastRealProgressAt: TimeInterval = 0
     @ObservationIgnored private var lastRealProgressTime = 0.0
@@ -199,11 +235,6 @@ final class PlayerSurfaceModel {
     /// 画中画在跑的时候不要上锁：它的帧正是靠这条渲染路径出的。
     func setRenderingLocked(_ locked: Bool) {
         engine?.setRenderingLocked(locked)
-    }
-
-    /// 请求重新出图并按当前图层尺寸重构交换链（转屏完成、退出/进入全屏等突变时使用）。
-    func requestRender() {
-        engine?.requestRender()
     }
 
     /// 抓当前这一帧（截图）。mpv 的 `screenshot-raw` 直接给解码后的原始帧，
@@ -346,6 +377,10 @@ final class PlayerSurfaceModel {
         if snapshot.loadID != activeLoadID {
             activeLoadID = snapshot.loadID
             bufferedRefreshTick = 0
+            consecutiveIdleSnapshots = 0
+            setIfChanged(\.debouncedCoreIdle, to: false)
+            consecutiveSeekingSnapshots = 0
+            setIfChanged(\.isSeeking, to: false)
             setIfChanged(\.hasFirstFrame, to: false)
             setIfChanged(\.hasStartedPlayback, to: false)
             didReportPlaybackStarted = false
@@ -364,7 +399,15 @@ final class PlayerSurfaceModel {
         // 内核没在走有三种：正在缓冲/卡住（idle 但没暂停）、被暂停（用户或系统）、
         // 还没起播。只有第二种才算暂停，第一种要留给界面转加载圈。
         setIfChanged(\.corePaused, to: snapshot.isPaused)
-        setIfChanged(\.isSeeking, to: snapshot.isSeeking)
+        // 防抖：转屏重建 VO 那一下内核会短暂报 seeking，单拍直通就闪
+        // 「正在跳转…」。连续 2 拍（约 0.5 秒）才算真跳转；seek 一停，
+        // 下一拍就清零收圈，不拖尾。
+        if snapshot.isSeeking {
+            consecutiveSeekingSnapshots &+= 1
+        } else {
+            consecutiveSeekingSnapshots = 0
+        }
+        setIfChanged(\.isSeeking, to: consecutiveSeekingSnapshots >= Self.seekDebounceSnapshots)
         // 内核自己停下来（或者自己进 idle）也要留一行：真机上「回前台停着、
         // 又不转圈」这种，圈不转就说明 `isStalled` 是 false，也就是内核的
         // `pause` 或 `idle` 为真——而这两件事都不是我们主动做的。
@@ -440,7 +483,17 @@ final class PlayerSurfaceModel {
         setIfChanged(\.isPlaying, to: nextIsPlaying)
         // 内核「没暂停但也没在走」= 缓冲/等数据。`isStalled` 靠它算，
         // 不能靠 `isPlaying`：上面那一档会把缓冲态的 isPlaying 也设成 true。
+        // 下面那段防抖把单拍 idle 滤掉，`isStalled` 只看防抖后的值。
         setIfChanged(\.coreIdle, to: snapshot.isIdle)
+        // 防抖：转屏重配那一下内核会短暂报 idle，单拍就够让圈闪出来。
+        // 只有连续 3 拍（约 0.75 秒）都 idle 才算真卡住。seek 自带圈、
+        // 暂停、换集都不计入——这几处各有自己的状态，混进来会让计数失真。
+        if snapshot.isIdle, wantsPlaying, !snapshot.isPaused, !snapshot.isSeeking {
+            consecutiveIdleSnapshots &+= 1
+        } else {
+            consecutiveIdleSnapshots = 0
+        }
+        setIfChanged(\.debouncedCoreIdle, to: consecutiveIdleSnapshots >= Self.stallDebounceSnapshots)
         evaluateStallRecovery(snapshot: snapshot)
         if snapshot.videoWidth > 0, snapshot.videoHeight > 0 {
             let size = CGSize(width: snapshot.videoWidth, height: snapshot.videoHeight)
@@ -603,6 +656,9 @@ final class PlayerSurfaceModel {
         duration = 0
         bufferedTime = 0
         bufferedRefreshTick = 0
+        consecutiveIdleSnapshots = 0
+        debouncedCoreIdle = false
+        consecutiveSeekingSnapshots = 0
         isReady = false
         hasFirstFrame = false
         hasStartedPlayback = false
@@ -632,6 +688,10 @@ final class PlayerSurfaceModel {
         didReportPlaybackStarted = false
         isReady = false
         loadPhase = .opening
+        consecutiveIdleSnapshots = 0
+        debouncedCoreIdle = false
+        consecutiveSeekingSnapshots = 0
+        isSeeking = false
         downloadSpeed = 0
         // 原位重连的 start=<time> 几乎不让媒体时间跳变，PiP 不会触发跳变兜底；
         // 这里直接告诉它重锚一次，别让小窗抱着上一轮的 PTS / host time。
@@ -661,5 +721,11 @@ final class PlayerSurfaceModel {
 extension PlayerSurfaceModel: PlayerClockProvider {
     var currentPlaybackTime: Double { currentTime }
     var isPlayingNow: Bool { isPlaying }
-    var isStalledNow: Bool { isStalled }
+    /// 弹幕时钟看未防抖的原始 coreIdle，不看给加载圈用的
+    /// `isStalled`（3 拍防抖，约 0.75 秒）：防抖期间播放时间
+    /// 已停滞、弹幕时钟却还按墙钟外推往前滚，防抖一到又被
+    /// 绝对时间硬拽回去，真机就是加载时弹幕先往前滚动再回退
+    /// （LP 2026-12-11）。原始 idle 第一拍就冻结外推；转屏重建
+    /// 那一下的短暂 idle 也只是弹幕跟着画面一起停一拍，不回跳。
+    var isStalledNow: Bool { wantsPlaying && !corePaused && coreIdle }
 }

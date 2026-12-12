@@ -56,6 +56,14 @@ final class TimelineCache {
     /// 当季内存快照：直接存已校验的 `[JSONValue]`，避免在主线程反复对几百 KB 字符串做 JSON 反解。
     private var memoryCurrentSeason: String?
     private var memoryCurrentDays: [JSONValue]?
+    /// 落盘那份当季缓存的季身份（`seasonRange().start`）的内存副本。
+    ///
+    /// 与 `memoryCurrentSeason` 分开记：那份只在当季数据真正铺出来时才有，
+    /// 这里记的是「时间表上次成功拉到的是哪一季」，跨季后、还没打开时间表时
+    /// 它仍是上一季——推荐页本季新番行就靠它判断时间表有没有进入新季度。
+    /// `storedSeasonLoaded` 表示已经确认过（包括确认没有），避免每次都读盘。
+    private var storedSeason: String?
+    private var storedSeasonLoaded = false
     /// 往期季度内存缓存（`start -> rawDays`）。
     private var memorySeasonDays: [String: [JSONValue]] = [:]
 
@@ -73,6 +81,8 @@ final class TimelineCache {
         }
         memoryCurrentSeason = seasonStart
         memoryCurrentDays = rawDays
+        storedSeason = seasonStart
+        storedSeasonLoaded = true
         let targetURL = fileURL(currentSeason: true, seasonStart: nil)
         Self.writeAsync(rawDays: rawDays, season: seasonStart, to: targetURL)
     }
@@ -126,9 +136,7 @@ final class TimelineCache {
         }
         let previousSeason = memoryCurrentSeason
         let url = fileURL(currentSeason: true, seasonStart: nil)
-        let read = await Task.detached(priority: .userInitiated) {
-            Self.readDays(at: url, seasonStart: seasonStart)
-        }.value
+        let read = await Self.readDays(at: url, seasonStart: seasonStart)
         guard !Task.isCancelled else { return nil }
         // 读盘时另一次刷新可能已经交付了新快照（包括跨季后的新文件）。
         if memoryCurrentSeason == seasonStart, let days = memoryCurrentDays { return days }
@@ -137,11 +145,16 @@ final class TimelineCache {
         case let .ok(days):
             memoryCurrentSeason = seasonStart
             memoryCurrentDays = days
+            storedSeason = seasonStart
+            storedSeasonLoaded = true
             return days
         case .stale:
             // 跨季了：旧那份已经没用，不要留着占内存、也不要每次启动再试一次。
+            // 季身份也一并清掉：文件已经删了，再报上一季只会让跟随方一直等。
             memoryCurrentSeason = nil
             memoryCurrentDays = nil
+            storedSeason = nil
+            storedSeasonLoaded = true
             try? FileManager.default.removeItem(at: url)
             return nil
         case .missing:
@@ -157,7 +170,8 @@ final class TimelineCache {
     }
 
     /// 读盘 + 解析。不碰实例状态，所以可以放后台线程。
-    nonisolated private static func readDays(at url: URL, seasonStart: String) -> DiskRead {
+    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func readDays(at url: URL, seasonStart: String) async -> DiskRead {
         guard let data = try? Data(contentsOf: url) else { return .missing }
         let text = String(decoding: data, as: UTF8.self)
         guard let days = decodeDays(text, expectedSeason: seasonStart) else { return .stale }
@@ -178,15 +192,36 @@ final class TimelineCache {
         return (days, savedAt)
     }
 
+    /// 时间表上次成功拉到的当季季身份（`AnimeSeason.seasonRange().start`）。
+    ///
+    /// 只读本地存档、不发请求：推荐页本季新番行拿它判断时间表有没有进入
+    /// 新季度。时间表从没成功拉过（或跨季旧档已被清掉）返回 nil，
+    /// 调用方退回日历季度。文件有几百 KB，只解 `season` 一个字段，
+    /// 结果记进内存，同会话不再读盘。
+    func storedCurrentSeasonStart() -> String? {
+        if let memoryCurrentSeason { return memoryCurrentSeason }
+        if storedSeasonLoaded { return storedSeason }
+        storedSeasonLoaded = true
+        let url = fileURL(currentSeason: true, seasonStart: nil)
+        guard let data = try? Data(contentsOf: url),
+              let payload = try? JSONDecoder().decode(SeasonIdentityPayload.self, from: data)
+        else { return nil }
+        storedSeason = payload.season
+        return storedSeason
+    }
+
+    /// 当季存档里只取季身份时的解码形状，`days` 那几百 KB 直接跳过。
+    private struct SeasonIdentityPayload: Decodable {
+        let season: String?
+    }
+
     /// 往期季度的原始 JSON：先查内存，未命中时在后台线程读盘并解码。
     func seasonRawDays(start: String) async -> [JSONValue]? {
         if let cached = memorySeasonDays[start] {
             return cached
         }
         let url = fileURL(currentSeason: false, seasonStart: start)
-        let read = await Task.detached(priority: .userInitiated) {
-            Self.readDays(at: url, seasonStart: start)
-        }.value
+        let read = await Self.readDays(at: url, seasonStart: start)
         guard !Task.isCancelled else { return nil }
         if let newer = memorySeasonDays[start] { return newer }
         guard case let .ok(days) = read else { return nil }

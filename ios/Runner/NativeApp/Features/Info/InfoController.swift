@@ -8,6 +8,7 @@
 //  * 选源复用 PluginSearchService，对全部已装规则并发检索。
 //
 
+import Foundation
 import Observation
 
 @MainActor
@@ -292,7 +293,7 @@ struct BangumiEpisode: Identifiable, Hashable, Sendable {
     /// 而播放器里的集号是「这一季的第几集」。所以认集必须先用 `ep`，
     /// 拿不到再用绝对话数 —— 原版 `bangumi_episode_matcher.dart` 就是这条规矩。
     var ep: Double
-    /// 单集类型：0 = 本篇，1 = 特别篇，2 = OP，3 = ED 等。
+    /// 单集类型：0 = 本篇，1 = 特别篇，2 = OP，3 = ED，4 = PV，5 = MAD，6 = 其他。
     var type: Int
     var name: String
     var nameCn: String
@@ -316,5 +317,35 @@ struct BangumiEpisode: Identifiable, Hashable, Sendable {
             nameCn: json["name_cn"].stringValue ?? "",
             airdate: json["airdate"].stringValue ?? ""
         )
+    }
+}
+
+extension Array where Element == BangumiEpisode {
+    /// 已播集数：本篇（type == 0）里播期（airdate）不晚于今天的条数。
+    ///
+    /// 全 App 只有这一份口径：详情页「已更新/总集数」和时间表卡片「第 N 集」
+    /// 都用它，免得外面按放送时刻推算、里面按集数列表数，两边差一集。
+    /// airdate 为空的不算已播；特别篇、OP/ED、PV 等非本篇条目不算集数，
+    /// 与 Bangumi 条目的「话数」口径一致——它们在集数列表里照样展示，
+    /// 只是不进计数。例如《学生会也有洞！》（554779）本篇 12 集之外还有
+    /// OP×2、ED×2 且都有播出日期，全数会把已播 9 集数成 13 集。
+    /// 列表里一条本篇都没有（数据异常）时退回全数口径，避免显示 0。
+    func airedCount(today: String = AnimeSeason.format(Date())) -> Int {
+        let main = filter { $0.type == 0 }
+        let pool = main.isEmpty ? self : main
+        return pool.filter { episode in
+            let airdate = episode.airdate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !airdate.isEmpty else { return false }
+            return airdate <= today
+        }.count
+    }
+
+    /// 总集数：本篇里的最大集号（列表可能缺集，不能直接数条数；
+    /// 非本篇条目的 sort 不参与，免得 OP/ED 的编号污染总集数）。
+    /// 无本篇时退回全列表口径，与 airedCount 的兜底一致。
+    var totalEpisodeCount: Int {
+        let main = filter { $0.type == 0 }
+        let pool = main.isEmpty ? self : main
+        return pool.map { Int($0.sort) }.max() ?? count
     }
 }

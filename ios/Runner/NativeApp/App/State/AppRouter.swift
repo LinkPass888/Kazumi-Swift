@@ -494,7 +494,17 @@ final class AppRouter {
     /// 在当前 Tab 内推入页面。
     func push(_ route: AppRoute) {
         _ = SourceSheetCoordinator.shared.consumeShouldReopenSourcesOnReturn()
-        setPath(path(for: selectedDestination) + [route], for: selectedDestination)
+        var currentPath = path(for: selectedDestination)
+        // 同一条栈里不许叠两个播放页：旧播放页若因呈现状态残留
+        // 还留在栈里（真机出现过退出重进两个播放页同时放，
+        // LP 2026-12-11），新播放页替换它，旧页面随之销毁停播，
+        // 而不是压在下面继续出声。
+        if case .player = route, let last = currentPath.last, case .player = last {
+            currentPath[currentPath.count - 1] = route
+            setPath(currentPath, for: selectedDestination)
+            return
+        }
+        setPath(currentPath + [route], for: selectedDestination)
     }
 
     /// 从搜索页打开以图搜番（对应原版 context.pushNamed('/search/image')）。

@@ -242,18 +242,14 @@ struct StorageScreen: View {
             $0 + $1.episodes.filter(\.isPlayableOffline).count
         }
         // 旧目录可能几百 MB，别在主线程上扫。
-        legacyBytes = await Task.detached(priority: .utility) {
-            AppEnvironment.legacyDownloadUsage()
-        }.value
+        legacyBytes = await AppEnvironment.legacyDownloadUsage()
     }
 
     /// 删掉旧版本留在旧目录里的下载。现在的下载和记录都不动。
     private func clearLegacy() async {
         isClearing = true
         defer { isClearing = false }
-        await Task.detached(priority: .userInitiated) {
-            AppEnvironment.clearLegacyDownloads()
-        }.value
+        await AppEnvironment.clearLegacyDownloads()
         await refreshSize()
         message = String(localized: "已清除旧版本离线下载。")
     }

@@ -98,6 +98,21 @@ struct PopularHeroLayoutTests {
         #expect(8 + 16 + phone.posterOffsetX == 0)
     }
 
+    @Test("货架封面穿过右侧竖栏：单栏延伸竖栏宽，分栏再补 sidePadding，无竖栏不延伸")
+    func shelfBleedThroughVerticalToolbar() {
+        typealias Feed = PopularScreen.FeedLayout
+        let stacked = Feed(size: CGSize(width: 370, height: 800),
+                           usesVerticalToolbar: true, shelfTrailingBleed: 60)
+        #expect(stacked.shelfBleedWidth == 60)
+        #expect(stacked.shelfWidth + stacked.shelfBleedWidth == 430)
+        let columns = Feed(size: CGSize(width: 1024, height: 700),
+                           usesVerticalToolbar: true, shelfTrailingBleed: 60)
+        #expect(columns.mode == .columns)
+        #expect(columns.shelfBleedWidth == 76)
+        let noBar = Feed(size: CGSize(width: 1024, height: 700))
+        #expect(noBar.shelfBleedWidth == 0)
+    }
+
     @Test("首屏与循环分页：初始真页在中间组、缓冲首尾、标题跟随当前页")
     func paginationFollowsMain() {
         let ids = [10, 11, 12]

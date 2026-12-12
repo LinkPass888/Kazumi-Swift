@@ -35,7 +35,7 @@ enum KazumiAppInfo {
     }
 
     /// 对应 ApiEndpoints.apiLevel：规则 JSON 的 apiLevel 字段用于判断兼容性。
-    static let ruleAPILevel = 9
+    static let ruleAPILevel = 10
 
     static let projectURL = URL(string: "https://kazumi.app/")!
     static let sourceURL = URL(string: "https://github.com/LinkPass888/Kazumi-Swift")!

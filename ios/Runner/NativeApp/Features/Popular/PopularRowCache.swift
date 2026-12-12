@@ -4,14 +4,17 @@
 //
 //  推荐页每行结果的落盘缓存。
 //
-//  口径（LP 2733 / Ato 2734 / LP 2827 / Ato 2828）：
-//  * 默认 15 天（综合排名、收藏榜、本季新番），只有本周热门给 7 天；
-//  * 进推荐页先画缓存，再后台刷新；过期了才重新拉；
-//  * 换季不靠缓存过期：本季新番那行的键里直接带季度标签
-//    （如 `season-2025-Q4`），一换季键就变了，天然读不到旧数据。
+//  口径（LP 2733 / Ato 2734 / LP 2827 / Ato 2828，四行 2026-12-11
+//  先后改掉天数过期）：
+//  * 热门番组冷启动必拉最新清单，这份缓存只作首屏先画与离线兜底；
+//  * 本季新番跟随时间表的季度：键固定不变（旧季清单还能先画、离线还能看），
+//    payload 里记拉取时的季身份，时间表进入新季度、身份对不上才重新拉；
+//  * 综合排名、收藏榜跟随日历季度：键里带季度标签（如 `ranked-mirror-2025-Q4`），
+//    同一季度拉一次就一直用，跨季键变了、读不到才重新拉；
+//  * 进推荐页先画缓存，再后台刷新；
 //  * **缓存键要带上镜像来源**，否则切了加速方式还在读另一边的旧数据。
-//  * 轮播十个番补全后的文字条目信息回写进热门番组缓存，保留原有 `savedAt` 一起过期。
-//  * 推荐页支持下拉刷新强制重拉，重置对应行的缓存时间。
+//  * 轮播十个番补全后的文字条目信息回写进热门番组缓存，保留原有 `savedAt`。
+//  * 推荐页支持下拉刷新强制重拉四行。
 //
 
 import Foundation
@@ -20,19 +23,14 @@ import Foundation
 final class PopularRowCache {
     static let shared = PopularRowCache()
 
-    /// 一行缓存的过期时间。
-    enum TTL {
-        /// 本周热门（趋势榜）：7 天。
-        static let fast: TimeInterval = 7 * 24 * 60 * 60
-        /// 综合排名、收藏榜、本季新番：15 天（LP 2825）。
-        static let slow: TimeInterval = 15 * 24 * 60 * 60
-    }
-
     private struct Payload: Codable, Sendable {
         var savedAt: Date
         var items: [PopularPoster]
-        /// 已补全轮播文字条目信息的番剧 ID；不单独设过期时间，随 `savedAt` 一起过期。
+        /// 已补全轮播文字条目信息的番剧 ID；随热门清单一起落盘，新清单拉回后重置。
         var enrichedIDs: Set<Int>?
+        /// 本季新番行拉取时的时间表季身份（形如 `2026-Q4`）；其余行不记。
+        /// 旧版本存的 payload 没有这个字段，解出来是 nil，按身份对不上处理。
+        var seasonIdentity: String?
     }
 
     /// 缓存目录；传 nil 表示用应用自己的存储根（Application Support/Kazumi/popular）。
@@ -53,7 +51,7 @@ final class PopularRowCache {
         directory ?? AppEnvironment.storageRoot.appending(path: "popular")
     }
 
-    /// 取缓存，**不看是否过期**：过期的那份也照样先画出来，
+    /// 取缓存，**不看新旧**：旧的那份也照样先画出来，
     /// 再由调用方决定要不要后台刷新（这就是「先画缓存再刷新」）。
     func items(for key: String) -> [PopularPoster]? {
         guard let payload = load(key), !payload.items.isEmpty else { return nil }
@@ -65,25 +63,35 @@ final class PopularRowCache {
         load(key)?.enrichedIDs ?? []
     }
 
-    /// 这份缓存的写入时间，用于判断过期和单元测试。
+    /// 这份缓存的写入时间，供单元测试确认回写发生过。
     func savedAt(for key: String) -> Date? {
         load(key)?.savedAt
     }
 
-    /// 这份缓存还在有效期内吗。
-    func isFresh(_ key: String, ttl: TimeInterval, now: Date = Date()) -> Bool {
-        guard let payload = load(key) else { return false }
-        return now.timeIntervalSince(payload.savedAt) < ttl
-    }
-
-    func store(_ items: [PopularPoster], for key: String, enrichedIDs: Set<Int> = [], savedAt: Date = Date()) {
+    func store(
+        _ items: [PopularPoster],
+        for key: String,
+        enrichedIDs: Set<Int> = [],
+        seasonIdentity: String? = nil,
+        savedAt: Date = Date()
+    ) {
         guard !items.isEmpty else { return }
-        let payload = Payload(savedAt: savedAt, items: items, enrichedIDs: enrichedIDs.isEmpty ? nil : enrichedIDs)
+        let payload = Payload(
+            savedAt: savedAt,
+            items: items,
+            enrichedIDs: enrichedIDs.isEmpty ? nil : enrichedIDs,
+            seasonIdentity: seasonIdentity
+        )
         memory[key] = payload
         writeToDisk(payload, for: key)
     }
 
-    /// 将轮播补全后的文字条目信息回写进缓存，同时保留原有 `savedAt` 与过期时间。
+    /// 这份缓存拉取时记的季身份（只有本季新番行记），没记过返回 nil。
+    func seasonIdentity(for key: String) -> String? {
+        load(key)?.seasonIdentity
+    }
+
+    /// 将轮播补全后的文字条目信息回写进缓存，同时保留原有 `savedAt`。
     func updateEnrichedItems(_ updatedItems: [PopularPoster], enrichedIDs: Set<Int>, for key: String) {
         guard var payload = load(key), !updatedItems.isEmpty else { return }
         let byID = Dictionary(updatedItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -157,5 +165,30 @@ extension PopularRowCache {
         let month = calendar.component(.month, from: now)
         let quarter = (month - 1) / 3 + 1
         return "\(year)-Q\(quarter)"
+    }
+
+    /// 上一季度的键后缀。排名/收藏跨季后新键还没拉回来时，
+    /// 先拿上一季那份画首屏、离线兜底。
+    static func previousSeasonTag(now: Date = Date()) -> String {
+        let calendar = Calendar(identifier: .gregorian)
+        let previous = calendar.date(byAdding: .month, value: -3, to: now) ?? now
+        return currentSeasonTag(now: previous)
+    }
+
+    /// 把时间表存的季身份（`AnimeSeason.seasonRange().start`，形如 `2026-09-01`）
+    /// 换算成和 `currentSeasonTag()` 同口径的季度标签（`2026-Q4`）。
+    ///
+    /// seasonRange 的起点刻意回退到季度首月的前一个月（放送日通常比季度起点
+    /// 还早几天），所以标签月份是起点月份的下一个月；12 月起点对应下一年 Q1。
+    /// 统一成标签再比较，时间表身份和日历退回身份同季时不会误判成换季。
+    static func seasonTag(forTimelineSeasonStart start: String) -> String? {
+        let parts = start.split(separator: "-")
+        guard parts.count >= 2, let year = Int(parts[0]), let month = Int(parts[1]),
+              (1...12).contains(month)
+        else { return nil }
+        let quarterMonth = month % 12 + 1
+        let quarterYear = month == 12 ? year + 1 : year
+        let quarter = (quarterMonth - 1) / 3 + 1
+        return "\(quarterYear)-Q\(quarter)"
     }
 }

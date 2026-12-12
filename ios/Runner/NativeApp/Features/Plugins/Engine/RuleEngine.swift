@@ -96,21 +96,20 @@ struct RuleEngine: Sendable {
     func tryParseHarvestedSearch(_ config: RuleExecutionConfig, raw: String) async -> PluginSearchResponse? {
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
         if config.searchMode == .api || config.usePost { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            do {
-                let parsed = try self.xpathStrategy.parseSearch(raw, config: config, includeFragments: false)
-                if parsed.items.isEmpty { return nil }
-                self.logDiagnostics(config, "harvested search", parsed.diagnostics)
-                return PluginSearchResponse(pluginName: config.pluginName, data: parsed.items)
-            } catch {
-                if self.logFailures {
-                    KazumiLog.plugin.info(
-                        "Plugin: \(config.pluginName, privacy: .public) harvested page not parseable, falling back to re-search"
-                    )
-                }
-                return nil
+        // 本函数已是非隔离 async，在通用执行器上跑：Fuzi 解析直接同步做。
+        do {
+            let parsed = try self.xpathStrategy.parseSearch(raw, config: config, includeFragments: false)
+            if parsed.items.isEmpty { return nil }
+            self.logDiagnostics(config, "harvested search", parsed.diagnostics)
+            return PluginSearchResponse(pluginName: config.pluginName, data: parsed.items)
+        } catch {
+            if self.logFailures {
+                KazumiLog.plugin.info(
+                    "Plugin: \(config.pluginName, privacy: .public) harvested page not parseable, falling back to re-search"
+                )
             }
-        }.value
+            return nil
+        }
     }
 
     func queryChapters(

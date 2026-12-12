@@ -83,6 +83,12 @@ struct KazumiSwipeBackEnabler: UIViewRepresentable {
     /// 但在手指触屏做 `hitTest` 的第一时间先把被隐藏导航栏关掉的系统返回手势重新打开。
     @MainActor
     final class ProbeView: UIView {
+        /// push 转场后补同步的两次等待：第一次 80ms 跨一帧，第二次 350ms 覆盖
+        /// UINavigationController 的 push 动画时长（约 350ms）。改动前请确认
+        /// 转场时长未变，别把这两个数字当成随意可调的魔法数字。
+        private static let resyncFirstDelay: Duration = .milliseconds(80)
+        private static let resyncSecondDelay: Duration = .milliseconds(350)
+
         var isEnabled: Bool = true
         var excludedWindowRect: CGRect = .zero
         private weak var cachedNavigation: UINavigationController?
@@ -119,9 +125,9 @@ struct KazumiSwipeBackEnabler: UIViewRepresentable {
             installAndSync()
             // push 动画结束时 UINavigationController 会关一次 isEnabled，这里跨帧补两次确保常开。
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(80))
+                try? await Task.sleep(for: Self.resyncFirstDelay)
                 self?.syncIfNeeded()
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: Self.resyncSecondDelay)
                 self?.syncIfNeeded()
             }
         }

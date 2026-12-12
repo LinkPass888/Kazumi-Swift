@@ -487,10 +487,44 @@ final class DownloadCenter {
         persist()
 
         if !foldersToRemove.isEmpty {
-            Task.detached(priority: .utility) {
-                for folder in foldersToRemove {
-                    try? FileManager.default.removeItem(at: folder)
+            Task {
+                await Self.removeFolders(foldersToRemove)
+            }
+        }
+    }
+
+    /// 删掉一批文件夹：是 nonisolated async，调用方 await 时在通用执行器上跑。
+    nonisolated private static func removeFolders(_ folders: [URL]) async {
+        for folder in folders {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// 删掉一批分集文件（分片 + 弹幕 JSON）：是 nonisolated async，调用方
+    /// await 时在通用执行器上跑。
+    nonisolated private static func removeEpisodeFiles(
+        _ deletionTasks: [(folders: [URL], fileName: String?, number: Int)]
+    ) async {
+        var listings: [String: [URL]] = [:]
+        for task in deletionTasks {
+            for folder in task.folders {
+                let items: [URL]
+                if let cached = listings[folder.path] {
+                    items = cached
+                } else {
+                    items = (try? FileManager.default.contentsOfDirectory(
+                        at: folder,
+                        includingPropertiesForKeys: nil
+                    )) ?? []
+                    listings[folder.path] = items
                 }
+                if let file = task.fileName {
+                    // 分片一起删：本地播放列表指向它们，留下就是垃圾。
+                    try? FileManager.default.removeItem(at: folder.appending(path: file))
+                }
+                let danmakuURL = folder.appending(path: "ep-\(task.number).danmaku.json")
+                try? FileManager.default.removeItem(at: danmakuURL)
+                Self.removeSegments(in: folder, prefix: "ep-\(task.number)", items: items)
             }
         }
     }
@@ -521,25 +555,28 @@ final class DownloadCenter {
         let uniqueFolders = records
             .flatMap { recordFolders(for: $0) }
             .filter { seen.insert($0.path).inserted }
-        return await Task.detached(priority: .utility) {
-            var total: Int64 = 0
-            for folder in uniqueFolders {
-                let url = URL(filePath: folder.path)
-                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey]),
-                      values.isDirectory == true,
-                      let files = try? FileManager.default.contentsOfDirectory(
-                        at: url,
-                        includingPropertiesForKeys: [.fileSizeKey],
-                        options: [.skipsHiddenFiles]
-                      )
-                else { continue }
-                for file in files {
-                    guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
-                    total += Int64(size)
-                }
+        return await Self.totalBytes(folders: uniqueFolders)
+    }
+
+    /// 枚举一组文件夹里的文件大小：是 nonisolated async，调用方 await 时在通用执行器上跑。
+    nonisolated private static func totalBytes(folders: [URL]) async -> Int64 {
+        var total: Int64 = 0
+        for folder in folders {
+            let url = URL(filePath: folder.path)
+            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey]),
+                  values.isDirectory == true,
+                  let files = try? FileManager.default.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: [.fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                  )
+            else { continue }
+            for file in files {
+                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
+                total += Int64(size)
             }
-            return total
-        }.value
+        }
+        return total
     }
 
     /// 一次删多集（多选删除用）：先更新内存并持久化，再把文件删除丢到后台执行。
@@ -567,29 +604,8 @@ final class DownloadCenter {
         }
 
         if !deletionTasks.isEmpty {
-            Task.detached(priority: .utility) {
-                var listings: [String: [URL]] = [:]
-                for task in deletionTasks {
-                    for folder in task.folders {
-                        let items: [URL]
-                        if let cached = listings[folder.path] {
-                            items = cached
-                        } else {
-                            items = (try? FileManager.default.contentsOfDirectory(
-                                at: folder,
-                                includingPropertiesForKeys: nil
-                            )) ?? []
-                            listings[folder.path] = items
-                        }
-                        if let file = task.fileName {
-                            // 分片一起删：本地播放列表指向它们，留下就是垃圾。
-                            try? FileManager.default.removeItem(at: folder.appending(path: file))
-                        }
-                        let danmakuURL = folder.appending(path: "ep-\(task.number).danmaku.json")
-                        try? FileManager.default.removeItem(at: danmakuURL)
-                        Self.removeSegments(in: folder, prefix: "ep-\(task.number)", items: items)
-                    }
-                }
+            Task {
+                await Self.removeEpisodeFiles(deletionTasks)
             }
         }
     }
@@ -752,7 +768,10 @@ final class DownloadCenter {
                 cancellation: cancellation
             )
             mediaURL = resolved.url
-            update(item) { $0.mediaURL = mediaURL }
+            // 本地嗅探列表只给这次下载用；暂停恢复或失败重试时重新嗅探，不存临时路径。
+            let isLocalPlaylist = (mediaURL.hasPrefix("/") && !mediaURL.hasPrefix("//"))
+                || URL(string: mediaURL)?.isFileURL == true
+            update(item) { $0.mediaURL = isLocalPlaylist ? "" : mediaURL }
             persist()
             if cancellation.isCancelled { throw DownloadError.cancelled }
         }
@@ -788,9 +807,7 @@ final class DownloadCenter {
 
         // HLS 的 `target` 只是那份指向本地分片的播放列表（几百字节到几 KB），
         // 真正的体积在分片里。只算播放列表会显示成「11 KB」（LP 5112 看到的那样），统计移出主线程执行。
-        let size = await Task.detached(priority: .utility) {
-            Self.episodeBytes(folder: folder, prefix: epPrefix, target: target)
-        }.value
+        let size = await Self.episodeBytes(folder: folder, prefix: epPrefix, target: target)
         syncProgressState(
             recordKey: item.recordKey,
             number: item.episodeNumber,
@@ -814,7 +831,9 @@ final class DownloadCenter {
         if record.bangumiID > 0 {
             let episodeNum = item.episodeNumber
             let bangumiID = record.bangumiID
-            Task.detached(priority: .utility) {
+            // 主体是可挂起的网络调用，同步部分只是一次小文件编码 + 写盘：
+            // 结构化 Task 不会实质阻塞主线程，还能继承取消。
+            Task(priority: .utility) {
                 let result = await DanmakuAPI.fetch(bangumiID: bangumiID, episode: episodeNum)
                 if case .success(let comments) = result, !comments.isEmpty {
                     let fileURL = folder.appending(path: "ep-\(episodeNum).danmaku.json")
@@ -845,7 +864,8 @@ final class DownloadCenter {
 
     /// 一集真正占了多少地方：本地播放列表 + 它的全部分片。
     /// 直链下载那就只有一份文件，跟播放列表同名规则也适用。
-    nonisolated private static func episodeBytes(folder: URL, prefix: String, target: URL) -> Int64 {
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func episodeBytes(folder: URL, prefix: String, target: URL) async -> Int64 {
         let targetSize = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? 0
         guard target.pathExtension == "m3u8" else { return targetSize }
         let items = (try? FileManager.default.contentsOfDirectory(
@@ -1149,17 +1169,20 @@ final class DownloadCenter {
         // （Fuck 5263）。将磁盘文件校验移入后台线程执行，完成后再回主线程应用。
         let snapshot = records
         let directoryURL = directory.directoryURL
-        Task.detached(priority: .utility) { [weak self] in
-            let result = Self.scanMissingFiles(records: snapshot, directoryURL: directoryURL)
-            await self?.applyMissingFileCheckResult(result)
+        Task(priority: .utility) { [weak self] in
+            let result = await Self.scanMissingFiles(records: snapshot, directoryURL: directoryURL)
+            // 上面那个 await 之后执行回到主线程：applyMissingFileCheckResult
+            // 是 @MainActor 的同步方法，不需要再 await。
+            self?.applyMissingFileCheckResult(result)
         }
     }
 
     /// 在后台线程核对磁盘上的已下载文件，收集目录修正、自动恢复和缺失清理项。
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
     nonisolated private static func scanMissingFiles(
         records: [DownloadRecord],
         directoryURL: URL
-    ) -> MissingFileCheckResult {
+    ) async -> MissingFileCheckResult {
         var result = MissingFileCheckResult()
         for record in records {
             for episode in record.episodes {
@@ -1258,7 +1281,7 @@ final class DownloadCenter {
                 }
 
                 if let target = recoveredTarget, let folder = recoveredFolder {
-                    let size = episodeBytes(folder: folder, prefix: epPrefix, target: target)
+                    let size = await episodeBytes(folder: folder, prefix: epPrefix, target: target)
                     result.recoveredEpisodes.append(.init(
                         recordID: record.id,
                         episodeNumber: episode.number,

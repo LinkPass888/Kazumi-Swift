@@ -683,6 +683,25 @@ struct PlayerSurfaceStateTests {
         #expect(invalidRecoveries == 0)
     }
 
+    @Test("seeking 单拍不算跳转，连续两拍才算，停了即收")
+    func seekingDebouncesTransientReports() {
+        let model = PlayerSurfaceModel()
+        model.prepareForNewEpisode()
+        model.handle(snapshot: makeSnapshot(time: 42, isIdle: false))
+
+        // 转屏重建视频输出那一下内核会短暂报 seeking：单拍不能闪「正在跳转…」。
+        model.handle(snapshot: makeSnapshot(time: 42, isIdle: false, isSeeking: true))
+        #expect(!model.isSeeking)
+
+        // 真拖进度 / 快进时 seeking 是持续的：第二拍起正常亮圈。
+        model.handle(snapshot: makeSnapshot(time: 42, isIdle: false, isSeeking: true))
+        #expect(model.isSeeking)
+
+        // seek 一停，下一拍就收圈，不拖尾。
+        model.handle(snapshot: makeSnapshot(time: 42, isIdle: false))
+        #expect(!model.isSeeking)
+    }
+
     @Test("片尾附近不触发断流自愈")
     func nearEOFDoesNotRecover() {
         let model = PlayerSurfaceModel()

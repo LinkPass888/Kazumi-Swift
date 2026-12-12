@@ -59,7 +59,6 @@ enum CastMethod: String, CaseIterable, Identifiable {
 
 struct CastSheet: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SettingsStore.self) private var settings
 
@@ -71,6 +70,11 @@ struct CastSheet: View {
     let onSeek: (Double) -> Void
     let position: Double
     let duration: Double
+    /// 全屏抽屉的深色玻璃上：不要页面实底，卡片改半透白
+    /// （LP 2026-12-11）。居中面板为 false。
+    var onGlass = false
+    /// 居中面板呈现后没有 sheet 的 dismiss，关闭走回调置空 activeSheet。
+    let onClose: () -> Void
 
     @State private var method: CastMethod = .airPlay
     @State private var browser = DLNABrowser()
@@ -81,9 +85,29 @@ struct CastSheet: View {
 
     private var spacing: CGFloat { 16 }
 
+    /// 卡片底色：居中面板用 groupedRow 实面；抽屉恒深色、
+    /// 半透（glassSurface），不要黑色实面。
+    private var cardFill: Color {
+        onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
+        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
+        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
+        VStack(spacing: 0) {
+                if onGlass {
+                    PlayerDrawerHeader(
+                        title: String(localized: "远程投屏"),
+                        onClose: onClose
+                    )
+                } else {
+                    PlayerCenteredPanelHeader(
+                        title: String(localized: "远程投屏"),
+                        onClose: onClose
+                    )
+                }
+                ScrollView {
                 VStack(alignment: .leading, spacing: spacing) {
                     methodPicker
 
@@ -100,7 +124,11 @@ struct CastSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 16)
             }
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .background {
+                if !onGlass {
+                    KazumiPalette.groupedBackground(for: colorScheme)
+                }
+            }
             // Banner 放在导航栏下面，别盖住居中的标题和右上角关闭按钮。
             .overlay(alignment: .top) {
                 if let banner {
@@ -113,25 +141,8 @@ struct CastSheet: View {
                     )
                 }
             }
-            .navigationTitle("远程投屏")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭")
-                }
             }
-        }
-        .presentationDetents([.height(420), .medium, .large])
-        .presentationBackground(KazumiPalette.groupedBackground(for: colorScheme))
+        .playerPanelContentHeight(panelContentHeight)
         .onAppear {
             if manualIP.isEmpty {
                 manualIP = settings.lastDLNAAddress
@@ -149,6 +160,37 @@ struct CastSheet: View {
                 browser.stop()
             }
         }
+    }
+
+    /// 居中面板期望高度（标题行 44 + 方式卡 120 + 设备区 +
+    /// 两条限制说明 + 间距边距）：AirPlay 设备区矮、面板就
+    /// 短，DLNA 按搜索/设备数长，超过外壳上限内部滚动
+    /// （LP 2026-12-11：竖屏弹窗太长）。估矮了也只是多滚
+    /// 一点，不截断；抽屉不读。
+    private var panelContentHeight: CGFloat {
+        let deviceHeight: CGFloat
+        if session.isCasting {
+            deviceHeight = 200
+        } else {
+            switch method {
+            case .airPlay:
+                deviceHeight = 88
+            case .dlna:
+                let stateHeight: CGFloat = switch browser.state {
+                case .idle, .searching:
+                    96
+                case .found(let devices):
+                    devices.isEmpty
+                        ? 96
+                        : max(140, 28 + CGFloat(min(devices.count, 4)) * 56)
+                case .failed(_):
+                    140
+                }
+                // 状态区 + 手填 IP 行 + 区内边距。
+                deviceHeight = stateHeight + 12 + 70 + 32
+            }
+        }
+        return 44 + 8 + 120 + 16 + deviceHeight + 16 + 48 + 16 + 48 + 16
     }
 
     // MARK: 方式卡
@@ -189,7 +231,7 @@ struct CastSheet: View {
             .padding(.vertical, 12)
             .background {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
-                    .fill(KazumiPalette.groupedRow(for: colorScheme))
+                    .fill(cardFill)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
@@ -254,7 +296,7 @@ struct CastSheet: View {
                 .frame(width: 56, height: 56)
                 .background {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
-                        .fill(KazumiPalette.groupedRow(for: colorScheme))
+                        .fill(cardFill)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
@@ -484,7 +526,7 @@ struct CastSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
-                        .fill(highlighted ? accent.opacity(0.12) : KazumiPalette.groupedRow(for: colorScheme))
+                        .fill(highlighted ? accent.opacity(0.12) : cardFill)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: KazumiPalette.posterCornerRadius, style: .continuous)
@@ -498,7 +540,7 @@ struct CastSheet: View {
 
     private var deviceBackground: some View {
         RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
-            .fill(KazumiPalette.groupedRow(for: colorScheme))
+            .fill(cardFill)
             .overlay {
                 RoundedRectangle(cornerRadius: KazumiPalette.cardCornerRadius, style: .continuous)
                     .strokeBorder(KazumiPalette.cardStroke(for: colorScheme), lineWidth: 0.5)
@@ -506,13 +548,17 @@ struct CastSheet: View {
     }
 
     private func limitationRow(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
+        // 限制说明直接压在玻璃上（抽屉恒深色）：用白色系。
+        let captionColor = onGlass
+            ? KazumiPalette.glassSecondaryText
+            : KazumiPalette.secondaryText(for: colorScheme)
+        return HStack(alignment: .top, spacing: 6) {
             Image(systemName: "info.circle")
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(captionColor)
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(captionColor)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

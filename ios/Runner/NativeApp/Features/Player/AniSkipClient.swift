@@ -16,6 +16,7 @@
 //
 
 import Foundation
+import Synchronization
 
 /// AniSkip 查询客户端。单例，跟 main 的 `AniSkipClient.instance` 对齐。
 enum AniSkipClient {
@@ -42,25 +43,52 @@ enum AniSkipClient {
         init(task: Task<[Int: Int], Error>) { self.task = task }
     }
 
-    private nonisolated(unsafe) static var mapDownload: MapDownload?
-    /// 内存里已取到的分片（bangumi_id % 100 -> {bangumi_id: mal_id}）。
-    private nonisolated(unsafe) static var shards: [Int: [Int: Int]] = [:]
+    /// 整表下载与分片缓存的共享状态。NSLock 守不住 Swift 6 严格并发的
+    /// MutableGlobalVariable 检查（编译器只认同步原语保护的可变全局状态），
+    /// 所以改用 `Mutex`：一把锁管一份状态。
+    private struct MapState {
+        var mapDownload: MapDownload? = nil
+        /// 内存里已取到的分片（bangumi_id % 100 -> {bangumi_id: mal_id}）。
+        var shards: [Int: [Int: Int]] = [:]
+    }
+    private static let mapState = Mutex(MapState())
+
+    /// 取或创建整表下载（原子操作：重叠的查询共用一次下载，不会各下一份）。
+    private static func downloadOrCreate() -> MapDownload {
+        mapState.withLock { state in
+            if let existing = state.mapDownload { return existing }
+            let created = MapDownload(task: Task { try await loadMap() })
+            state.mapDownload = created
+            return created
+        }
+    }
+
+    /// 下载失败后只清掉“还是这一次”的下载记录，别把别人新建的清掉。
+    private static func clearDownloadIfCurrent(_ download: MapDownload) {
+        mapState.withLock { state in
+            if state.mapDownload === download { state.mapDownload = nil }
+        }
+    }
+
+    private static func cachedShard(_ shard: Int) -> [Int: Int]? {
+        mapState.withLock { $0.shards[shard] }
+    }
+
+    private static func storeShard(_ shard: Int, _ map: [Int: Int]) {
+        mapState.withLock { $0.shards[shard] = map }
+    }
 
     /// 这部番的 MAL id；查不到返回 nil（新番、或表里没有）。
     static func malID(for bangumiID: Int) async -> Int? {
         guard bangumiID > 0 else { return nil }
         // 重叠的查询共用一次下载；失败不留在内存里，下次再试。
-        if mapDownload == nil {
-            mapDownload = MapDownload(task: Task { try await loadMap() })
-        }
-        let download = mapDownload
-        guard let download else { return nil }
+        let download = downloadOrCreate()
         do {
             let map = try await download.task.value
             if let mal = map[bangumiID] { return mal }
             return await lookupShard(bangumiID)
         } catch {
-            if mapDownload === download { mapDownload = nil }
+            clearDownloadIfCurrent(download)
             return nil
         }
     }
@@ -83,19 +111,19 @@ enum AniSkipClient {
 
     private static func lookupShard(_ bangumiID: Int) async -> Int? {
         let shard = bangumiID % 100
-        if let cached = shards[shard] { return cached[bangumiID] }
+        if let cached = cachedShard(shard) { return cached[bangumiID] }
 
         let cache = shardCacheURL(shard)
         if fileAge(cache).map({ $0 < mapMaxAge }) ?? false {
             let stored = read(cache)
-            shards[shard] = stored ?? [:]
+            storeShard(shard, stored ?? [:])
             return stored?[bangumiID]
         }
         // 没有缓存或已过期：拉一次分片（~2 KB）。404 也是「没有」，落一份空表，
         // 免得每次都去问。
         let map = parseMap((try? await get(path: "\(shardPath)/\(shard).json")) ?? Data())
         write(map, to: cache)
-        shards[shard] = map
+        storeShard(shard, map)
         return map[bangumiID]
     }
 

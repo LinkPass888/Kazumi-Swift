@@ -329,21 +329,7 @@ final class BangumiAirTimeService {
         let cacheDirectory = directory
 
         // 1. 后台读盘并判鲜：7 天内直接在后台解析完成再回到主线程合入。
-        let diskOutcome = await Task.detached(priority: .userInitiated) { () -> DiskReadOutcome in
-            guard let data = try? Data(contentsOf: fileURL) else {
-                return DiskReadOutcome(isFresh: false, staleData: nil, freshParsed: nil)
-            }
-            let modified = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
-            let isFresh = modified.map { Date().timeIntervalSince($0) < maxAge } ?? false
-            if isFresh {
-                return DiskReadOutcome(
-                    isFresh: true,
-                    staleData: nil,
-                    freshParsed: Self.parseSeasonPayload(data)
-                )
-            }
-            return DiskReadOutcome(isFresh: false, staleData: data, freshParsed: nil)
-        }.value
+        let diskOutcome = await Self.readDiskCache(fileURL: fileURL, maxAge: maxAge)
 
         if diskOutcome.isFresh, let parsed = diskOutcome.freshParsed {
             apply(parsed)
@@ -357,15 +343,16 @@ final class BangumiAirTimeService {
                 let (data, response) = try await session.data(from: remote)
                 if let http = response as? HTTPURLResponse {
                     if (200...299).contains(http.statusCode) {
-                        let parsed = await Task.detached(priority: .userInitiated) {
-                            Self.parseSeasonPayload(data)
-                        }.value
+                        let parsed = await Self.parseSeasonPayload(data)
                         apply(parsed)
                         applied = true
-                        Task.detached(priority: .utility) {
-                            try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-                            try? data.write(to: fileURL, options: .atomic)
-                            Self.pruneOldCaches(in: cacheDirectory, keeping: fileURL, maxAge: cacheMaxAge)
+                        Task {
+                            await Self.writeDiskCache(
+                                data: data,
+                                fileURL: fileURL,
+                                cacheDirectory: cacheDirectory,
+                                cacheMaxAge: cacheMaxAge
+                            )
                         }
                         return
                     }
@@ -380,9 +367,7 @@ final class BangumiAirTimeService {
         // 3. 拉不到（离线 / 非 2xx）就用过期缓存，main 也是这个顺序：
         //    过期的数据总比空表好，卡片至少还有「HH:mm 更新」。
         if let staleData = diskOutcome.staleData {
-            let parsed = await Task.detached(priority: .userInitiated) {
-                Self.parseSeasonPayload(staleData)
-            }.value
+            let parsed = await Self.parseSeasonPayload(staleData)
             apply(parsed)
             applied = true
         }
@@ -411,8 +396,40 @@ final class BangumiAirTimeService {
         hhmmFormatter.string(from: date)
     }
 
+    /// 后台读盘并判鲜：7 天内直接在后台解析完成再回到主线程合入。
+    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    nonisolated private static func readDiskCache(fileURL: URL, maxAge: TimeInterval) async -> DiskReadOutcome {
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return DiskReadOutcome(isFresh: false, staleData: nil, freshParsed: nil)
+        }
+        let modified = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
+        let isFresh = modified.map { Date().timeIntervalSince($0) < maxAge } ?? false
+        if isFresh {
+            return DiskReadOutcome(
+                isFresh: true,
+                staleData: nil,
+                freshParsed: await Self.parseSeasonPayload(data)
+            )
+        }
+        return DiskReadOutcome(isFresh: false, staleData: data, freshParsed: nil)
+    }
+
+    /// 远端拉到后把缓存写回盘上并清理旧缓存：是 nonisolated async，调用方
+    /// await 时在通用执行器上跑。
+    nonisolated private static func writeDiskCache(
+        data: Data,
+        fileURL: URL,
+        cacheDirectory: URL,
+        cacheMaxAge: TimeInterval
+    ) async {
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+        Self.pruneOldCaches(in: cacheDirectory, keeping: fileURL, maxAge: cacheMaxAge)
+    }
+
     /// 单趟解析季度 JSON（非主线程安全），同时提取「bangumi id -> 时刻 / 首播+周期 / mal_id」。
-    private nonisolated static func parseSeasonPayload(_ data: Data) -> ParsedSeason {
+    /// 是 nonisolated async：调用方 await 时在通用执行器上跑。
+    private nonisolated static func parseSeasonPayload(_ data: Data) async -> ParsedSeason {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["items"] as? [String: Any]
         else { return ParsedSeason(times: [:], schedules: [:], malIDs: [:]) }

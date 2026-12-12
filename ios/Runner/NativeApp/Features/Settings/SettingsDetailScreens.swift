@@ -22,10 +22,25 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
     /// 收 LocalizedStringKey：`navigationTitle` 只有拿到 key 才会查目录
     /// （Ato 6442 第一步）。
     let title: LocalizedStringKey
+    /// 全屏抽屉的深色玻璃上（弹幕设置精简版）：不要页面实底，
+    /// 玻璃透出来（LP 2026-12-11）。设置页与居中面板为 false。
+    var onGlass = false
+    /// 在播放页弹窗里（overlay 呈现，无内层 NavigationStack）：
+    /// 不挂 navigationTitle 与页面实底，免得标题传播到外层
+    /// 导航栈（LP 2026-12-11 点菜单项退播放页）。
+    var inPlayerPanel = false
 
     @Environment(\.colorScheme) private var colorScheme
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if inPlayerPanel {
+            content
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .frame(maxWidth: 700)
+                .frame(maxWidth: .infinity)
+                .scrollContentBackground(.hidden)
+        } else {
         content
             .scrollEdgeEffectStyle(.soft, for: .top)
             // 二级页内容限宽 700 居中（§6.4），跟设置首页同一套数（Ato 7028）：
@@ -40,13 +55,26 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
             // 这里换成分组页底 #F2F2F7／深色 #121212（OLED 开时纯黑）；
             // 条目色原本不另外给——Form 的分组行本来就是白／#1C1C1E，跟规格同值。
             // Colo 3532：改为各 Section 显式给 groupedRow，不再依赖系统动态行色。
-            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .background {
+                if !onGlass {
+                    KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea()
+                }
+            }
+        }
     }
 }
 
 extension View {
-    func kazumiSettingsDetail(_ title: LocalizedStringKey) -> some View {
-        modifier(KazumiSettingsDetailStyle(title: title))
+    func kazumiSettingsDetail(
+        _ title: LocalizedStringKey,
+        onGlass: Bool = false,
+        inPlayerPanel: Bool = false
+    ) -> some View {
+        modifier(KazumiSettingsDetailStyle(
+            title: title,
+            onGlass: onGlass,
+            inPlayerPanel: inPlayerPanel
+        ))
     }
 }
 
@@ -102,7 +130,6 @@ struct PlayerSettingsScreen: View {
                     Toggle("回到前台自动播放", isOn: resumeOnForegroundBinding)
                     Toggle("自动连播", isOn: autoPlayNextBinding)
                     Toggle("自动跳转到上次播放位置", isOn: playResumeBinding)
-                    Toggle("竖向滑动调音量和亮度", isOn: brightnessVolumeGestureBinding)
                     Toggle("隐身模式", isOn: privateModeBinding)
                 }
                 // Colo 3532：灰底页面的行底色显式取 groupedRow，不跟系统动态色走。
@@ -130,23 +157,6 @@ struct PlayerSettingsScreen: View {
                         }
                     }
                     row {
-                        // 画面两侧快退/快进那两颗的秒数（LP 3643）。键名沿用原版
-                        // `doubleTapSkipTime`——两边双击早已改成播放/暂停，这档现在
-                        // 就是两侧按钮的时长，改名会让老用户的设置丢掉。
-                        Picker("快进快退时长", selection: doubleTapSkipTimeBinding) {
-                            ForEach(Self.doubleTapSkipOptions, id: \.self) { seconds in
-                                Text(String(localized: "\(String(describing: seconds)) 秒")).tag(seconds)
-                            }
-                        }
-                    }
-                    row {
-                        Picker("长按倍速", selection: longPressSpeedBinding) {
-                            ForEach(PlaybackSpeed.all, id: \.self) { speed in
-                                Text(PlaybackSpeed.label(speed)).tag(speed)
-                            }
-                        }
-                    }
-                    row {
                         HStack {
                             Text("控制栏消失时间")
                             Spacer(minLength: 8)
@@ -165,6 +175,38 @@ struct PlayerSettingsScreen: View {
                     }
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+            }
+            Section {
+                Group {
+                    row {
+                        // 双击两侧快进/快退的秒数；选「关闭」只关手势，
+                        // 秒数档位保留，重新选秒数即恢复（LP 2026-12-12）。
+                        Picker("双击快进/快退时长", selection: doubleTapSkipTimeBinding) {
+                            Text("关闭").tag(0)
+                            ForEach(Self.doubleTapSkipOptions, id: \.self) { seconds in
+                                Text(String(localized: "\(String(describing: seconds)) 秒")).tag(seconds)
+                            }
+                        }
+                        .accessibilityHint(String(localized: "关闭后两侧双击改为播放或暂停"))
+                    }
+                    Toggle("双击播放/暂停", isOn: doubleTapPlayPauseGestureBinding)
+                    row {
+                        Picker("长按倍速播放", selection: longPressSpeedBinding) {
+                            Text("关闭").tag(0.0)
+                            ForEach(PlaybackSpeed.all, id: \.self) { speed in
+                                Text(PlaybackSpeed.label(speed)).tag(speed)
+                            }
+                        }
+                        .accessibilityHint(String(localized: "关闭后长按画面不再加速"))
+                    }
+                    Toggle("横向滑动调整进度", isOn: horizontalSeekGestureBinding)
+                    Toggle("竖向滑动调音量和亮度", isOn: brightnessVolumeGestureBinding)
+                }
+                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+            } header: {
+                Text("手势设置")
+            } footer: {
+                Text("关闭双击快进/快退后，画面两侧双击改为播放或暂停。")
             }
             // `Section("标题") { } footer: { }` 这个重载不存在，带页脚就得改成 header 写法。
             Section {
@@ -312,20 +354,57 @@ struct PlayerSettingsScreen: View {
         Binding(get: { settings.playSpeed }, set: { settings.playSpeed = $0 })
     }
 
-    /// 快进快退的秒数档位：只给系统符号自带数字的那七档
+    private var doubleTapPlayPauseGestureBinding: Binding<Bool> {
+        Binding(
+            get: { settings.doubleTapPlayPauseGestureEnabled },
+            set: { settings.doubleTapPlayPauseGestureEnabled = $0 }
+        )
+    }
+
+    private var horizontalSeekGestureBinding: Binding<Bool> {
+        Binding(
+            get: { settings.horizontalSeekGestureEnabled },
+            set: { settings.horizontalSeekGestureEnabled = $0 }
+        )
+    }
+
+    /// 双击快进/快退的秒数档位：只给系统符号自带数字的那七档
     /// （`goforward.15` 这种），按钮上的数字不用自己画（LP 2026-10-28）。
     private static let doubleTapSkipOptions = SettingsStore.skipSecondTiers
 
+    /// 0 是菜单里的「关闭」档：只关手势开关，秒数原样保留。
     private var doubleTapSkipTimeBinding: Binding<Int> {
         Binding(
-            get: { SettingsStore.nearestSkipSecond(settings.doubleTapSkipTime) },
-            set: { settings.doubleTapSkipTime = SettingsStore.nearestSkipSecond($0) }
+            get: {
+                settings.doubleTapSkipGestureEnabled
+                    ? SettingsStore.nearestSkipSecond(settings.doubleTapSkipTime)
+                    : 0
+            },
+            set: { seconds in
+                if seconds == 0 {
+                    settings.doubleTapSkipGestureEnabled = false
+                } else {
+                    settings.doubleTapSkipTime = SettingsStore.nearestSkipSecond(seconds)
+                    settings.doubleTapSkipGestureEnabled = true
+                }
+            }
         )
     }
 
     /// 长按画面时的临时倍速，松手回到原来的倍速。
+    /// 0 是菜单里的「关闭」档：只关手势开关，倍速原样保留。
     private var longPressSpeedBinding: Binding<Double> {
-        Binding(get: { settings.longPressSpeed }, set: { settings.longPressSpeed = $0 })
+        Binding(
+            get: { settings.longPressSpeedGestureEnabled ? settings.longPressSpeed : 0 },
+            set: { speed in
+                if speed == 0 {
+                    settings.longPressSpeedGestureEnabled = false
+                } else {
+                    settings.longPressSpeed = speed
+                    settings.longPressSpeedGestureEnabled = true
+                }
+            }
+        )
     }
 
     private var buttonSkipTimeBinding: Binding<Int> {
@@ -374,6 +453,24 @@ private struct DanmakuRequestHeaderRow: Identifiable {
 }
 
 struct DanmakuSettingsScreen: View {
+    /// 精简版（全屏抽屉）：只保留关键词屏蔽、弹幕显示与弹幕样式；
+    /// 弹幕来源、自定义 API、恢复默认设置只在完整版出现。底层功能
+    /// 与设置存储不动，非全屏与设置页仍是完整版。
+    var isSlim = false
+    /// 在播放页弹窗里（overlay 呈现）：不带 NavigationStack，
+    /// 关键词屏蔽直接嵌在第一页就地展开，不另起子页
+    /// （LP 2026-12-11）。
+    var inPlayerPanel = false
+    /// 行底色：全屏抽屉恒深色、半透（glassSurface），不要
+    /// 黑色实面；完整版照旧 groupedRow。
+    private var rowBackground: Color {
+        isSlim ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
+    }
+    /// 分组标题/页脚直接压在玻璃上（抽屉精简版恒深色）：用
+    /// 白色系次级色；完整版/居中面板照旧系统次级色。
+    private var sectionCaptionColor: Color {
+        isSlim ? KazumiPalette.glassSecondaryText : Color.secondary
+    }
     @Environment(SettingsStore.self) private var settings
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
@@ -390,7 +487,14 @@ struct DanmakuSettingsScreen: View {
     @State private var didPrefillDanmakuAPIConfig = false
 
     var body: some View {
+        settingsForm
+    }
+
+    private var settingsForm: some View {
         Form {
+            // 全屏抽屉精简版（isSlim）只留关键词屏蔽与外观自定义，
+            // 弹幕来源/自定义 API/恢复默认不进全屏面板（LP 2026-12-11）。
+            if !isSlim {
             // 三路来源都只是内容筛选开关。DanDanPlay 返回的每条弹幕自带来路标记，
             // 这三颗就是按标记筛——关掉的那一路不画。接口凭据在页面底部单独配置。
             Section("弹幕来源") {
@@ -405,21 +509,35 @@ struct DanmakuSettingsScreen: View {
                         Label("弹弹play", systemImage: "bubble.left.and.bubble.right")
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            }
             }
             Section {
                 Group {
-                    NavigationLink {
-                        DanmakuShieldScreen()
-                    } label: {
-                        Label("关键词屏蔽", systemImage: "eye.slash")
+                    if inPlayerPanel {
+                        // 弹窗里关键词屏蔽直接放第一页就地展开，
+                        // 不再另起一页（LP 2026-12-11）；与设置页
+                        // 整页共用 DanmakuShieldEditor 一份实现。
+                        DanmakuShieldEditor(onGlass: isSlim)
+                    } else {
+                        NavigationLink {
+                            DanmakuShieldScreen()
+                        } label: {
+                            Label("关键词屏蔽", systemImage: "eye.slash")
+                        }
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            } header: {
+                if inPlayerPanel {
+                    Text("关键词屏蔽")
+                        .foregroundStyle(sectionCaptionColor)
+                }
             } footer: {
                 Text("按关键词过滤掉不想看的弹幕，规则可同步到 WebDAV。")
+                    .foregroundStyle(sectionCaptionColor)
             }
-            Section("弹幕显示") {
+            Section {
                 Group {
                     Toggle("显示弹幕", isOn: enabledBinding)
                     sliderRow(
@@ -450,9 +568,12 @@ struct DanmakuSettingsScreen: View {
                     Toggle("弹幕叠加绘制", isOn: massiveBinding)
                     Toggle("弹幕去重", isOn: dedupBinding)
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            } header: {
+                Text("弹幕显示")
+                    .foregroundStyle(sectionCaptionColor)
             }
-            Section("弹幕样式") {
+            Section {
                 Group {
                     Toggle("弹幕描边", isOn: borderBinding)
                     sliderRow(
@@ -485,8 +606,12 @@ struct DanmakuSettingsScreen: View {
                         step: 0.05
                     )
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            } header: {
+                Text("弹幕样式")
+                    .foregroundStyle(sectionCaptionColor)
             }
+            if !isSlim {
             Section {
                 Group {
                     // LP 7041：API 地址常驻，右侧一颗回退符号把自定义 API 清回安装包内置。
@@ -574,7 +699,7 @@ struct DanmakuSettingsScreen: View {
                                 .frame(height: 40)
                             }
                             .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                            .listRowBackground(rowBackground)
                         }
                         // LP 7113：系统原生上下拖动。这个 SDK 的 ForEach 上没有 .editActions
                         // （绑定版/非绑定版都报 no member，两轮构建证实），常驻 editMode 方案
@@ -597,7 +722,7 @@ struct DanmakuSettingsScreen: View {
                         }
                         .buttonStyle(.borderless)
                         .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20))
-                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                        .listRowBackground(rowBackground)
 
                         if let danmakuAPIConfigError {
                             Text(danmakuAPIConfigError)
@@ -621,7 +746,7 @@ struct DanmakuSettingsScreen: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(isDanmakuAPITesting)
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
             } header: {
                 Text("自定义弹幕接口")
             } footer: {
@@ -636,13 +761,14 @@ struct DanmakuSettingsScreen: View {
                         Text("恢复默认设置")
                     }
                 }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                .listRowBackground(rowBackground)
+            }
             }
             // 页脚那句「将相关设置恢复为默认值」删了（Camo 3510）：点下去弹的确认框里就是这句，
             // 行里再说一遍是重复。
         }
-        .kazumiSettingsDetail("弹幕设置")
-        .onAppear { prefillDanmakuAPIConfig() }
+        .kazumiSettingsDetail("弹幕设置", onGlass: isSlim, inPlayerPanel: inPlayerPanel)
+        .onAppear { if !isSlim { prefillDanmakuAPIConfig() } }
         .confirmationDialog(
             "恢复默认弹幕设置",
             isPresented: $isConfirmingRestore,

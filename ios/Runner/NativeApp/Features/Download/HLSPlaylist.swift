@@ -10,14 +10,66 @@
 //  解不了，早点报出来，别下到一半才炸。
 //
 
+import CryptoKit
 import Foundation
 
 enum HLSPlaylist {
+    private static let uriAttributePattern = try! NSRegularExpression(pattern: #"URI="([^"]*)""#)
+    private static let sniffedFilePrefix = "kazumi_"
+
+    /// 非 GET 请求不能靠地址重放。补全 URI 后原子落盘，避免播放器读到半份列表。
+    static func writeSniffedFile(_ content: String, baseURL: URL) throws -> URL {
+        let playlist = absolutizeURIs(content, baseURL: baseURL)
+        let digest = Insecure.MD5.hash(data: Data(playlist.utf8))
+        let hash = digest.map { String(format: "%02x", $0) }.joined()
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(sniffedFilePrefix)\(hash).m3u8")
+        try playlist.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    /// 只有嗅探器生成的临时列表需要从本地文件转去拉网络分片，离线列表不需要。
+    static func isSniffedFile(_ url: URL) -> Bool {
+        url.isFileURL && url.pathExtension == "m3u8" && url.lastPathComponent.hasPrefix(sniffedFilePrefix)
+            && url.deletingLastPathComponent().standardizedFileURL.path
+                == FileManager.default.temporaryDirectory.standardizedFileURL.path
+    }
+
+    /// 嗅探到的播放列表另存到本地后，分片、子列表和标签里的 URI 仍要按原地址解析。
+    static func absolutizeURIs(_ content: String, baseURL: URL) -> String {
+        func absoluteURI(_ uri: String) -> String {
+            guard let reference = URL(string: uri), reference.scheme == nil else { return uri }
+            return URL(string: uri, relativeTo: baseURL)?.absoluteURL.absoluteString ?? uri
+        }
+
+        var result = ""
+        for rawLine in content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            var line = String(rawLine)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") {
+                // 从后往前替换，改长一个 URI 也不会挪动前面匹配的位置。
+                let matches = uriAttributePattern.matches(in: line, range: NSRange(line.startIndex..., in: line))
+                for match in matches.reversed() {
+                    guard let range = Range(match.range(at: 1), in: line) else { continue }
+                    let uri = absoluteURI(String(line[range]))
+                    line.replaceSubrange(range, with: uri)
+                }
+            } else if !trimmed.isEmpty, let range = line.range(of: trimmed) {
+                line.replaceSubrange(range, with: absoluteURI(trimmed))
+            }
+            result += line
+            // 保留原来的空行和换行（包括 CRLF），只改 URI 本身。
+            if rawLine.endIndex != content.endIndex {
+                result.append(content[rawLine.endIndex])
+            }
+        }
+        return result
+    }
+
     /// 主列表里码率最高的那条子列表地址。
     static func bestVariant(from text: String, baseURL: URL) -> URL? {
         var best: (bandwidth: Int, url: URL)?
         var pendingBandwidth = 0
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+        for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.hasPrefix("#EXT-X-STREAM-INF") {
                 pendingBandwidth = bandwidth(from: line)
@@ -92,7 +144,7 @@ enum HLSPlaylist {
         var initFileName: String?
         var lines: [String] = []
 
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+        for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
 
             // 加密的先拦下来。

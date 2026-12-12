@@ -581,9 +581,7 @@ struct ImageSearchScreen: View {
                     controller.rejectInput(.unreadablePhoto)
                     return
                 }
-                let picked = await Task.detached(priority: .userInitiated) {
-                    PickedImage.prepare(from: data, fileName: "screenshot")
-                }.value
+                let picked = await PickedImage.prepare(from: data, fileName: "screenshot")
                 guard let picked else {
                     controller.rejectInput(.unreadablePhoto)
                     return
@@ -662,7 +660,8 @@ struct PickedImage: @unchecked Sendable {
     let jpegData: Data
 
     /// 在后台用 ImageIO 解码长边 ≤ 1600px 的缩略图，并编码为质量 0.85 的 JPEG。
-    static func prepare(from rawData: Data, fileName: String) -> PickedImage? {
+    /// 是 async：调用方 await 时在通用执行器上跑，不占主线程。
+    static func prepare(from rawData: Data, fileName: String) async -> PickedImage? {
         let decoded: UIImage? = {
             guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else {
                 return UIImage(data: rawData)

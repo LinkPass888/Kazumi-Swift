@@ -186,9 +186,7 @@ final class UpdateNotificationScheduler {
         candidates.sort { $0.fireAt < $1.fireAt }
         let selected = Array(candidates.prefix(Self.maxPendingRequests))
 
-        let preparedCoverURLs: [String: URL] = await Task.detached(priority: .utility) {
-            Self.prepareCoverAttachmentFiles(for: selected)
-        }.value
+        let preparedCoverURLs: [String: URL] = await Self.prepareCoverAttachmentFiles(for: selected)
 
         var tempURLsToClean = Array(preparedCoverURLs.values)
         defer {
@@ -316,9 +314,10 @@ final class UpdateNotificationScheduler {
         case miss
     }
 
+    // 是 nonisolated async：调用方 await 时在通用执行器上跑。
     private nonisolated static func prepareCoverAttachmentFiles(
         for candidates: [CandidateMeta]
-    ) -> [String: URL] {
+    ) async -> [String: URL] {
         var encodedCache: [String: CachedCover] = [:]
         var result: [String: URL] = [:]
         let tempDir = FileManager.default.temporaryDirectory

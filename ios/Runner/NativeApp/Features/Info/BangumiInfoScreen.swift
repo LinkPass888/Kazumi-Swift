@@ -309,6 +309,8 @@ struct BangumiInfoScreen: View {
             guard opensSourcesOnEntry, !didHandleEntrySources,
                   router.pendingExternalLink == nil, isActiveSourcesEntry else { return }
             didHandleEntrySources = true
+            SheetTiming.begin()
+            SheetTiming.markReady()
             isShowingSources = true
         }
         // 从播放页或规则商店返回：仅在从规则商店返回，或播放失败页显式点「返回选源」时重弹面板。
@@ -322,6 +324,8 @@ struct BangumiInfoScreen: View {
             returnToSourcesAfterPlayer = false
             didPushPlayerFromHere = false
             guard shouldOpen else { return }
+            SheetTiming.begin()
+            SheetTiming.markReady()
             isShowingSources = true
         }
         .confirmationDialog(
@@ -755,15 +759,10 @@ extension BangumiInfoScreen {
     private func updateProgress(_ controller: InfoController) -> String? {
         let episodes = controller.episodes
         guard !episodes.isEmpty else { return nil }
-        let today = AnimeSeason.format(Date())
-        let aired = episodes.filter { episode in
-            let airdate = episode.airdate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !airdate.isEmpty else { return false }
-            return airdate <= today
-        }.count
+        // 口径与时间表卡片共用一份（见 BangumiEpisode 的 airedCount）。
+        let aired = episodes.airedCount()
         guard aired > 0 else { return nil }
-        let total = episodes.map { Int($0.sort) }.max() ?? episodes.count
-        return String(format: "%02d/%02d", aired, total)
+        return String(format: "%02d/%02d", aired, episodes.totalEpisodeCount)
     }
 }
 
@@ -867,6 +866,8 @@ extension BangumiInfoScreen {
             if let latestRecord, latestRecord.episodeNumber > 0 {
                 // 已有观看记录时主按钮升级为 1 键续播，旁留紧凑「换源」入口（U1）。
                 Button {
+                    SheetTiming.begin()
+                    SheetTiming.markReady()
                     isShowingSources = true
                 } label: {
                     HStack(spacing: 5) {
@@ -904,6 +905,8 @@ extension BangumiInfoScreen {
                 .accessibilityLabel(String(localized: "继续观看第 \(latestRecord.episodeNumber) 集"))
             } else {
                 Button {
+                    SheetTiming.begin()
+                    SheetTiming.markReady()
                     isShowingSources = true
                 } label: {
                     HStack(spacing: 6) {
@@ -1126,7 +1129,11 @@ extension BangumiInfoScreen {
                 rating: item.ratingScore,
                 rank: item.rank,
                 tags: item.tags.map(\.name),
-                totalEpisodes: controller.episodes.count,
+                // 只数本篇（OP/ED 不算），与详情页「已更新/总集数」同一口径；
+                // 集数列表还没加载时退回条目的话数，别把已知的总集数存成 0。
+                totalEpisodes: controller.episodes.totalEpisodeCount > 0
+                    ? controller.episodes.totalEpisodeCount
+                    : max(0, item.eps),
                 currentEpisode: library.entry(for: item.id)?.currentEpisode ?? 0,
                 addedAt: library.entry(for: item.id)?.addedAt ?? Date(),
                 updatedAt: Date()
@@ -1204,7 +1211,9 @@ extension BangumiInfoScreen {
 
     /// 确认「标记为在看并添加」后：若开启 Bangumi 自动同步，先同步追番状态再落库并添加到时间表。
     private func markWatchingAndEnableTimeline(_ item: BangumiItem) {
-        let totalEpisodes = controller?.item.id == item.id ? (controller?.episodes.count ?? item.eps) : item.eps
+        // 只数本篇（OP/ED 不算）；列表未加载（0）时退回条目的话数。
+        let listedTotal = controller?.item.id == item.id ? (controller?.episodes.totalEpisodeCount ?? 0) : 0
+        let totalEpisodes = listedTotal > 0 ? listedTotal : item.eps
         let syncEnabled = settings.bangumiSyncEnable
         guard syncEnabled else {
             applyWatchingAndEnableTimeline(item, totalEpisodes: max(0, totalEpisodes))

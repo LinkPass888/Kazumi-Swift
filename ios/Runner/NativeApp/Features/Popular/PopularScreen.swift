@@ -42,11 +42,23 @@ struct PopularScreen: View {
                     respectsHorizontalSafeArea: usesVerticalToolbar || proxy.size.width > proxy.size.height
                 )
                 let viewportSize = CGSize(width: viewport.contentWidth, height: rawSize.height)
+                // 竖栏在右侧时，货架封面正常穿过竖栏下方，不在竖栏前截断（LP 2026-12-12）。
+                // 外层视口仍是安全区宽度：放宽它会让纵向 ScrollView 按安全区内缩内容并居中溢出，
+                // 轮播被右移进竖栏、货架右缘反而够不到原始边缘。穿栏靠货架自身溢出绘制。
+                // rawSize 可能已被系统按安全区内缩（此时右缘差为 0），竖栏宽改从右安全区取，两者取大。
+                let rightInset = layoutDirection == .leftToRight ? insets.trailing : insets.leading
+                let shelfTrailingBleed = usesVerticalToolbar
+                    ? max(0, rawSize.width - (viewport.contentOffsetX + viewport.contentWidth), rightInset)
+                    : 0
                 feed(FeedLayout(size: viewportSize, posterViewportWidth: viewport.posterWidth,
                                 posterViewportOffsetX: viewport.posterOffsetX,
-                                usesVerticalToolbar: usesVerticalToolbar))
+                                usesVerticalToolbar: usesVerticalToolbar,
+                                shelfTrailingBleed: shelfTrailingBleed))
                     // 固定的是纵向 ScrollView 的视口，不是它的内容或 Hero。
+                    // 裁剪只在有竖栏延伸时加：右界放行到原始右缘，其余三边仍按视口裁，
+                    // 轮播在竖栏前止步；无竖栏时不裁，海报贴边溢出照旧。
                     .frame(width: viewportSize.width, height: viewportSize.height)
+                    .modifier(ShelfBleedClip(trailingBleed: shelfTrailingBleed))
                     .position(x: viewport.contentOffsetX + viewportSize.width / 2, y: viewportSize.height / 2)
                     .frame(width: rawSize.width, height: rawSize.height)
                     .background {
@@ -172,6 +184,8 @@ struct PopularScreen: View {
                         .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)
+                // 货架封面溢出到竖栏下方绘制；纵向溢出由外层 ShelfBleedClip 仍按视口裁。
+                .scrollClipDisabled(layout.shelfTrailingBleed > 0)
                 .scrollPosition(id: $visibleFeedTarget)
                 .refreshable {
                     await controller.refresh()
@@ -189,6 +203,8 @@ struct PopularScreen: View {
                 .padding(.top, 12)
                 .padding(.bottom, 16)
             }
+            // 同分栏：只放行货架封面向右溢出，轮播自带横向裁剪仍在竖栏前止步。
+            .scrollClipDisabled(layout.shelfTrailingBleed > 0)
             .scrollPosition(id: $visibleFeedTarget)
         }
     }
@@ -226,7 +242,7 @@ struct PopularScreen: View {
             ? max(PopularPosterTile.width, min(180, 0.4 * layout.shelfWidth))
             : layout.defaultTileWidth
         if isShowingSkeleton {
-            loadingShelf(width: layout.shelfWidth, tileWidth: tileWidth)
+            loadingShelf(width: layout.shelfWidth, trailingBleed: layout.shelfBleedWidth, tileWidth: tileWidth)
                 .padding(.top, firstSpacing)
         } else {
             let rows = controller.rows.filter { !$0.items.isEmpty }
@@ -234,6 +250,8 @@ struct PopularScreen: View {
                 PopularShelf(
                     row: row,
                     tileWidth: tileWidth,
+                    viewportWidth: layout.shelfWidth,
+                    trailingBleed: layout.shelfBleedWidth,
                     zoomNamespace: zoomNamespace,
                     suppressedZoomIDs: controller.shelfSuppressedZoomIDs[row.id] ?? [],
                     onMore: { router.push(.popularList($0)) }
@@ -248,8 +266,8 @@ struct PopularScreen: View {
         controller.isLoading && controller.rows.isEmpty && controller.heroItems.isEmpty
     }
 
-    private func loadingShelf(width: CGFloat, tileWidth: CGFloat) -> some View {
-        let count = max(1, Int(ceil(max(0, width - Self.sidePadding) / (tileWidth + 12))))
+    private func loadingShelf(width: CGFloat, trailingBleed: CGFloat, tileWidth: CGFloat) -> some View {
+        let count = max(1, Int(ceil(max(0, width + trailingBleed - Self.sidePadding) / (tileWidth + 12))))
         return VStack(alignment: .leading, spacing: 4) {
             ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -263,8 +281,10 @@ struct PopularScreen: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.leading, Self.sidePadding)
-            .frame(width: width, alignment: .leading)
+            // 与货架一致：布局宽仍是安全区宽，骨架封面溢出穿过竖栏，只在原始右缘裁。
+            .frame(width: width + trailingBleed, alignment: .leading)
             .clipped()
+            .frame(width: width, alignment: .leading)
             .accessibilityHidden(true)
         }
     }
@@ -341,13 +361,16 @@ struct PopularScreen: View {
         let posterViewportOffsetX: CGFloat
         /// 系统把工具栏放在侧边竖栏（如 iPhone Duo 合起/展开）时，轮播视口有硬边界。
         let usesVerticalToolbar: Bool
+        /// 右侧竖栏占去的宽度；货架封面穿过竖栏下方，不在此截断。无竖栏或竖栏在左侧时为 0。
+        let shelfTrailingBleed: CGFloat
 
         init(size: CGSize, posterViewportWidth: CGFloat? = nil, posterViewportOffsetX: CGFloat = 0,
-             usesVerticalToolbar: Bool = false) {
+             usesVerticalToolbar: Bool = false, shelfTrailingBleed: CGFloat = 0) {
             self.size = size
             self.posterViewportWidth = posterViewportWidth ?? size.width
             self.posterViewportOffsetX = posterViewportOffsetX
             self.usesVerticalToolbar = usesVerticalToolbar
+            self.shelfTrailingBleed = shelfTrailingBleed
         }
 
         struct HorizontalViewport {
@@ -435,7 +458,38 @@ struct PopularScreen: View {
             mode == .columns ? insetWidth - columnSpacing - cardWidth : size.width
         }
 
+        /// 货架横向滚动区实际向右延伸的量：分栏时货架右缘离安全区右缘还差一个 sidePadding，
+        /// 一并补上，封面才能穿到原始宽度右缘；无竖栏时不延伸，非 Duo 形态不变。
+        var shelfBleedWidth: CGFloat {
+            guard shelfTrailingBleed > 0 else { return 0 }
+            return shelfTrailingBleed + (mode == .columns ? sidePadding : 0)
+        }
+
         var defaultTileWidth: CGFloat { mode == .wideStack ? 132 : PopularPosterTile.width }
+    }
+}
+
+/// 有右侧竖栏时给 feed 加的裁剪：右界放行货架封面穿过竖栏到原始右缘，
+/// 左/上/下仍按安全区视口裁，轮播与纵向滚动内容不渗出。无延伸时不裁。
+private struct ShelfBleedClip: ViewModifier {
+    let trailingBleed: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if trailingBleed > 0 {
+            content.clipShape(ShelfBleedClipShape(trailingBleed: trailingBleed))
+        } else {
+            content
+        }
+    }
+}
+
+private struct ShelfBleedClipShape: Shape {
+    let trailingBleed: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY,
+                    width: rect.width + trailingBleed, height: rect.height))
     }
 }
 

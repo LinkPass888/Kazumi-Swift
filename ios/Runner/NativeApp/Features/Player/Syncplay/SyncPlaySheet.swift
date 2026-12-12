@@ -12,6 +12,21 @@ struct SyncPlaySheet: View {
     @Bindable var settings: SettingsStore
     @Binding var isPresented: Bool
     @Bindable var surface: PlayerSurfaceModel
+    /// 全屏抽屉的深色玻璃上：表单行改半透白，不要实底盖住
+    /// 玻璃（LP 2026-12-11）。居中面板为 false、行底色照旧系统。
+    var onGlass = false
+
+    private var rowBackground: Color {
+        // 非玻璃时取 groupedRow，与系统分组行同值（白／#1C1C1E）；
+        // 抽屉恒深色、半透（glassSurface），不要黑色实面。
+        onGlass ? KazumiPalette.glassSurface : KazumiPalette.groupedRow(for: colorScheme)
+    }
+
+    /// 分组标题/页脚直接压在玻璃上（抽屉恒深色）：用白色系
+    /// 次级色；居中面板照旧系统次级色。
+    private var sectionCaptionColor: Color {
+        onGlass ? KazumiPalette.glassSecondaryText : Color.secondary
+    }
 
     @State private var syncplay = SyncplayManager.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -22,27 +37,48 @@ struct SyncPlaySheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if syncplay.isConnected {
-                    connectedView
+        // 不带 NavigationStack：面板挂播放页 overlay，内层导航
+        // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。
+        // 标题行自绘：抽屉居左、居中面板居中，关闭统一 X。
+        VStack(spacing: 0) {
+                if onGlass {
+                    PlayerDrawerHeader(
+                        title: syncplay.isConnected
+                            ? String(localized: "房间 · \(syncplay.currentRoom)")
+                            : String(localized: "一起看"),
+                        onClose: { isPresented = false }
+                    )
                 } else {
-                    connectForm
+                    PlayerCenteredPanelHeader(
+                        title: syncplay.isConnected
+                            ? String(localized: "房间 · \(syncplay.currentRoom)")
+                            : String(localized: "一起看"),
+                        onClose: { isPresented = false }
+                    )
                 }
-            }
-            .navigationTitle(syncplay.isConnected ? String(localized: "房间 · \(syncplay.currentRoom)") : String(localized: "一起看"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
-                        isPresented = false
+                Group {
+                    if syncplay.isConnected {
+                        connectedView
+                    } else {
+                        connectForm
                     }
                 }
-            }
         }
-        .frame(maxWidth: 600)
-        .frame(maxWidth: .infinity)
-        .presentationDetents([.medium, .large])
+        .playerPanelContentHeight(panelContentHeight)
+    }
+
+    /// 居中面板期望高度（标题行 44 + 表单估算）：未连接
+    /// 表单三段约 500，已连接按成员数长，超过外壳上限
+    /// 表单内部滚动（LP 2026-12-11：竖屏弹窗太长）。
+    /// 估矮了也只是多滚一点，不截断；抽屉不读。
+    private var panelContentHeight: CGFloat {
+        if syncplay.isConnected {
+            let membersHeight: CGFloat = syncplay.members.isEmpty
+                ? 86
+                : 62 + CGFloat(syncplay.members.count) * 54
+            return 44 + 118 + membersHeight + 84
+        }
+        return 44 + 500 + (syncplay.errorMessage == nil ? 0 : 70)
     }
 
     // MARK: - 未连接表单
@@ -73,9 +109,12 @@ struct SyncPlaySheet: View {
                 }
             } header: {
                 Text("服务器")
+                    .foregroundStyle(sectionCaptionColor)
             } footer: {
                 Text("支持标准 Syncplay 协议服务端。可使用官方免注册公共服务器或自建节点。")
+                    .foregroundStyle(sectionCaptionColor)
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 TextField("我的昵称", text: $settings.syncPlayUsername)
@@ -89,9 +128,12 @@ struct SyncPlaySheet: View {
                 SecureField("房间口令（可选）", text: $settings.syncPlayPassword)
             } header: {
                 Text("房间信息")
+                    .foregroundStyle(sectionCaptionColor)
             } footer: {
                 Text("与好友输入完全相同的房间名与口令即可加入同一房间，播放与拖拽自动同步。")
+                    .foregroundStyle(sectionCaptionColor)
             }
+            .listRowBackground(rowBackground)
 
             if let error = syncplay.errorMessage {
                 Section {
@@ -99,6 +141,7 @@ struct SyncPlaySheet: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                .listRowBackground(rowBackground)
             }
 
             Section {
@@ -126,6 +169,7 @@ struct SyncPlaySheet: View {
                     settings.syncPlayRoom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }
+            .listRowBackground(rowBackground)
         }
     }
 
@@ -159,7 +203,9 @@ struct SyncPlaySheet: View {
                 .padding(.vertical, 4)
             } header: {
                 Text("当前连接状态")
+                    .foregroundStyle(sectionCaptionColor)
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 if syncplay.members.isEmpty {
@@ -197,7 +243,9 @@ struct SyncPlaySheet: View {
                 }
             } header: {
                 Text("房间成员（\(max(1, syncplay.members.count)) 人）")
+                    .foregroundStyle(sectionCaptionColor)
             }
+            .listRowBackground(rowBackground)
 
             Section {
                 Button(role: .destructive) {
@@ -211,6 +259,7 @@ struct SyncPlaySheet: View {
                     }
                 }
             }
+            .listRowBackground(rowBackground)
         }
     }
 

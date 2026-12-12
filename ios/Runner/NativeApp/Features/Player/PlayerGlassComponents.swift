@@ -13,6 +13,7 @@ struct SurfaceTouchGesturesModifier<Drag: Gesture>: ViewModifier {
     let onDoubleTap: (CGFloat) -> Void
     let onSingleTap: () -> Void
     let dragGesture: Drag
+    let isLongPressEnabled: Bool
     let onLongPressTriggered: () -> Void
     let onPressingChanged: (Bool) -> Void
 
@@ -36,13 +37,19 @@ struct SurfaceTouchGesturesModifier<Drag: Gesture>: ViewModifier {
 
             // 拖动优先于点击：拖动起手先识别，单击 / 双击不会再被并行的 DragGesture
             // 抢走（原来 simultaneousGesture 会让轻微移动误触发快进或亮度 / 音量）。
-            content
-                .gesture(ExclusiveGesture(dragGesture, tapGesture))
-                .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
-                    onLongPressTriggered()
-                } onPressingChanged: { pressing in
-                    onPressingChanged(pressing)
-                }
+            // 长按倍速关时整段不挂监听（手势设置，LP 2026-12-12）。
+            if isLongPressEnabled {
+                content
+                    .gesture(ExclusiveGesture(dragGesture, tapGesture))
+                    .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
+                        onLongPressTriggered()
+                    } onPressingChanged: { pressing in
+                        onPressingChanged(pressing)
+                    }
+            } else {
+                content
+                    .gesture(ExclusiveGesture(dragGesture, tapGesture))
+            }
         }
     }
 }
@@ -67,17 +74,6 @@ struct PlayerBoxModifier: ViewModifier {
             .aspectRatio(aspectRatio, contentMode: .fit)
             .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil)
     }
-}
-
-/// 系统分享面板：把媒体地址交给别的 App（VLC、Infuse 之类）打开。
-struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 /// 播放器横竖屏共用的弹幕符号：圆角框里两条错落横线代表飞过的弹幕，

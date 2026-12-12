@@ -74,6 +74,21 @@ final class BangumiSubjectCache {
         return items[bangumiID]
     }
 
+    /// 异步把磁盘里的剧集列表水合进内存（时间表预热用：卡片只读内存，
+    /// 不在滚动时逐张读盘解码）。返回这次是否新水合到了剧集。
+    @discardableResult
+    func hydrateEpisodesAsync(for bangumiID: Int) async -> Bool {
+        if episodes[bangumiID] != nil { return false }
+        guard !diskHydratedIDs.contains(bangumiID) else { return false }
+        let loaded = await diskStore.loadSubject(
+            bangumiID,
+            infoMaxAge: Self.infoMaxAge,
+            episodesMaxAge: Self.episodesMaxAge
+        )
+        applyHydrated(loaded, for: bangumiID)
+        return episodes[bangumiID] != nil
+    }
+
     /// 条目：内存里有就直接用，没有就读盘。不判断新鲜度——调用方拿它先画页面，
     /// 是否要刷新由 [needsInfoRefresh] 决定。
     func item(for bangumiID: Int) -> BangumiItem? {
@@ -132,7 +147,8 @@ final class BangumiSubjectCache {
         items[bangumiID] = item
         infoSavedAt[bangumiID] = savedAt
         let store = diskStore
-        Task.detached(priority: .utility) {
+        // 体内只有挂起调用（diskStore 是 actor），不阻塞主线程：结构化 Task 即可。
+        Task(priority: .utility) {
             await store.saveInfo(json, savedAt: savedAt, for: bangumiID)
         }
     }
@@ -143,7 +159,8 @@ final class BangumiSubjectCache {
         episodes[bangumiID] = list.map { BangumiEpisode.fromJSON($0) }
         episodesSavedAt[bangumiID] = savedAt
         let store = diskStore
-        Task.detached(priority: .utility) {
+        // 体内只有挂起调用（diskStore 是 actor），不阻塞主线程：结构化 Task 即可。
+        Task(priority: .utility) {
             await store.saveEpisodes(list, savedAt: savedAt, for: bangumiID)
         }
     }

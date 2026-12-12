@@ -129,6 +129,8 @@ struct TimelineScreen: View {
         }
         .onAppear {
             controller.loadIfNeeded(collectTypes: collectTypes)
+            // 从详情返回时集数胶囊按缓存集数重算，与详情里显示的一致。
+            controller.refreshEpisodeCounts()
         }
         .onDisappear {
             coverPrefetch?.cancel()
@@ -146,6 +148,8 @@ struct TimelineScreen: View {
             rebuildFilteredCalendar()
             prepareWeekdayMove()
             prefetchCovers()
+            // 列表到位后预热磁盘集数缓存，卡片集数优先用集数列表口径。
+            controller.refreshEpisodeCounts()
         }
         .onChange(of: filterScrollKey) { _, _ in
             rebuildFilteredCalendar()

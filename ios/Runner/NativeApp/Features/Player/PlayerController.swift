@@ -472,9 +472,11 @@ final class PlayerController {
         }
     }
 
-    /// 本地文件（`file://`）不查 AniSkip：时间轴是按在线片源测的。
+    /// 嗅探列表虽然落在临时文件中，分片仍走网络，不能当成离线下载。
     private var isLocalPlayback: Bool {
-        playbackURL?.hasPrefix("file://") ?? false
+        guard let playbackURL, playbackURL.hasPrefix("file://") else { return false }
+        let isSniffedPlaylist = URL(string: playbackURL).map(HLSPlaylist.isSniffedFile) ?? false
+        return !isSniffedPlaylist
     }
 
     func stop() {
@@ -643,10 +645,9 @@ final class PlayerController {
                 source: source.detailURL,
                 cancelToken: cancelToken
             )
-            // 期间换过集、或者已经不在放本地文件了：这份列表就没用了。
+            // 期间换过集、或者已经不在离线播放了：这份列表就没用了。
             guard generation == startGeneration, currentEpisode == episode,
-                  playbackURL?.hasPrefix("file://") ?? false,
-                  !trace.roads.isEmpty else { return }
+                  isLocalPlayback, !trace.roads.isEmpty else { return }
             // 历史里记的那条线路优先，装不下这一集就换一条装得下的：集数一律按
             // 「下标 + 1」对齐，正在放的那一集不会被对到别的集上。
             let preferred = resumeRoad ?? 0
@@ -726,7 +727,12 @@ final class PlayerController {
         parseWatchdog?.cancel()
         parseWatchdog = nil
         isEpisodeIncomplete = false
-        playbackURL = event.url
+        if case .hls = event.format, event.url.hasPrefix("/") {
+            // 嗅探器传的是裸路径；转成 file URL，播放器才会按原样打开本地列表。
+            playbackURL = URL(filePath: event.url).absoluteString
+        } else {
+            playbackURL = event.url
+        }
         phase = .ready
         KazumiLogBuffer.player("解析到媒体地址（\(event.format)）")
         Task { await loadDanmaku() }
@@ -875,14 +881,13 @@ final class PlayerController {
     }
 
     private nonisolated static func loadOfflineDanmaku(from url: URL) async -> [DanmakuComment]? {
-        await Task.detached(priority: .utility) {
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let data = try? Data(contentsOf: url),
-                  let comments = try? JSONDecoder().decode([DanmakuComment].self, from: data) else {
-                return nil
-            }
-            return comments
-        }.value
+        // 本函数已是非隔离 async，在通用执行器上跑：直接同步读盘解码。
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let comments = try? JSONDecoder().decode([DanmakuComment].self, from: data) else {
+            return nil
+        }
+        return comments
     }
 
     private nonisolated static func saveOfflineDanmakuInBackground(
@@ -890,7 +895,8 @@ final class PlayerController {
         to url: URL,
         overwrite: Bool
     ) {
-        Task.detached(priority: .utility) {
+        // 本函数是非隔离的：结构化 Task 同样跑在通用执行器上，还能继承取消。
+        Task(priority: .utility) {
             if !overwrite, FileManager.default.fileExists(atPath: url.path) {
                 return
             }

@@ -113,6 +113,8 @@ struct MPVSnapshot: Sendable {
 
 @MainActor
 final class MPVEngine {
+    private static let baseLavfOptions = "extension_picky=0,allowed_extensions=ALL"
+
     private(set) var handle: OpaquePointer?
     /// 每建/销毁一次内核换一个代号。迟到的异步任务光看 `handle != nil` 不够：
     /// 同一个 MPVEngine 实例 stop() 后又 start() 时 handle 又是非 nil，
@@ -351,7 +353,7 @@ final class MPVEngine {
         // 短超时并允许重连；关闭 FFmpeg 严格分片后缀校验（伪装后缀场景），
         // 同时恢复默认持久连接，避免多小分片 HLS 频繁新建连接引发卡顿。
         setOption("network-timeout", "10")
-        setOption("demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL")
+        setOption("demuxer-lavf-o", Self.baseLavfOptions)
         setOption(
             "stream-lavf-o",
             "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7"
@@ -392,8 +394,7 @@ final class MPVEngine {
             }
         } log: { [weak self] message in
             Task { @MainActor in self?.emitSanitizedLog(message) }
-        }
-        pump.onCommandReply = { [weak self] id, error, rawFrame, eventAt, copiedAt, window in
+        } onCommandReply: { [weak self] id, error, rawFrame, eventAt, copiedAt, window in
             Task { @MainActor in
                 guard let self, self.eventPumpGeneration == generation else { return }
                 self.recordPictureInPictureReply(
@@ -407,8 +408,7 @@ final class MPVEngine {
                     error: error
                 )
             }
-        }
-        pump.onPictureInPictureStatistics = { [weak self] window in
+        } onPictureInPictureStatistics: { [weak self] window in
             Task { @MainActor in
                 guard let self, self.eventPumpGeneration == generation,
                       self.pictureInPictureFrameFeedActive,
@@ -424,6 +424,14 @@ final class MPVEngine {
     }
 
     private func apply(_ snapshot: MPVSnapshot) {
+        var snapshot = snapshot
+        // 本地文件没有网络输入：泵里报的 cache-speed 是读盘速率，
+        // 界面上会冒出一行假网速。泵拿不到 `currentSource`，所以在这里、
+        // 快照交出去之前把速度置 0；快照字段的约定就是「本地文件时是 0」，
+        // 口径和 `recoverFromStall` 那里认 fileURL 一致。
+        if currentSource?.url.isFileURL == true {
+            snapshot.downloadSpeed = 0
+        }
         lastSnapshot = snapshot
         // 只有带本次 loadID 的快照才能消耗「等新文件」闩锁；beginLoad 合成的
         // .opening 仍带旧编号，不能让上一集残留的 hasVideo 提前报首帧。
@@ -455,6 +463,15 @@ final class MPVEngine {
         guard handle != nil else { return }
         currentSource = request
         applySourceHeaders(request)
+        // FFmpeg 从本地文件继承的白名单只有 file、crypto、data，临时清单的网络分片要显式放行。
+        // 直接设置解复用选项，用引号保住白名单里的逗号，不再套进 loadfile 的另一层键值列表。
+        // 换回普通源时恢复默认，别把 file 协议放给普通网络清单。
+        let lavfOptions = if HLSPlaylist.isSniffedFile(request.url) {
+            "\(Self.baseLavfOptions),protocol_whitelist=\"file,http,https,tcp,tls,httpproxy,crypto,data\""
+        } else {
+            Self.baseLavfOptions
+        }
+        setOptionForPlayback("options/demuxer-lavf-o", lavfOptions)
         beginLoad(at: nil, isRecovery: false)
     }
 
@@ -604,7 +621,9 @@ final class MPVEngine {
         }
     }
 
-    /// 回前台时刷新一次 drawable 尺寸，让 MoltenVK 按当前 bounds 重新出图。
+    /// 回前台 / 视图上窗 / 画中画等突变时刷新一次 drawable 尺寸，让
+    /// MoltenVK 按当前 bounds 重新出图。转屏不要走这里立即重建 VO，
+    /// 那条路由容器的 32ms 去抖统一提交，尺寸一停稳就只重建一次。
     func requestRender() {
         guard !renderingLocked else { return }
         metalView?.setNeedsLayout()
@@ -887,20 +906,7 @@ final class MPVEngine {
         }
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("kazumi-shot-\(UUID().uuidString).png")
-        let writeError: String? = await Task.detached(priority: .userInitiated) {
-            guard let image = frame.makeCGImage() else {
-                return "取帧失败：像素格式认不得（\(frame.format)，\(frame.width)×\(frame.height)）"
-            }
-            guard let data = Self.pngData(from: image) else {
-                return "取帧失败：PNG 编不出来"
-            }
-            do {
-                try data.write(to: path)
-                return nil
-            } catch {
-                return "取帧失败：临时文件写不出去"
-            }
-        }.value
+        let writeError: String? = await Self.writeScreenshot(frame: frame, to: path)
         if let writeError {
             return (nil, writeError)
         }
@@ -1142,6 +1148,23 @@ final class MPVEngine {
     /// CGImage → PNG，走 UIKit 的编码器（Catalyst 同样可用）。
     nonisolated static func pngData(from image: CGImage) -> Data? {
         UIImage(cgImage: image).pngData()
+    }
+
+    /// 取帧 → CGImage → PNG → 写临时文件：是 nonisolated async，调用方
+    /// await 时在通用执行器上跑。
+    nonisolated private static func writeScreenshot(frame: MPVRawFrame, to path: URL) async -> String? {
+        guard let image = frame.makeCGImage() else {
+            return "取帧失败：像素格式认不得（\(frame.format)，\(frame.width)×\(frame.height)）"
+        }
+        guard let data = Self.pngData(from: image) else {
+            return "取帧失败：PNG 编不出来"
+        }
+        do {
+            try data.write(to: path)
+            return nil
+        } catch {
+            return "取帧失败：临时文件写不出去"
+        }
     }
 
     // MARK: - 收尾
@@ -1425,8 +1448,10 @@ final class MPVEventPump: @unchecked Sendable {
     private let onLog: @Sendable (String) -> Void
     /// 异步命令的回执：`(reply_userdata, 错误码)`，错误码 >= 0 就是成了。
     /// 走 mpv 自己的线程，进来先跳回主线程再唤醒等待者。
-    var onCommandReply: (@Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void)?
-    var onPictureInPictureStatistics: (@Sendable (UInt64) -> Void)?
+    /// 两个回调都和 onSnapshot 一样在 init 时定死：赋值在主线程、调用在事件队列，
+    /// 做成 `let` 就没有跨线程读写，不靠「start 前赋值、之后不再改」的约定。
+    private let onCommandReply: @Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void
+    private let onPictureInPictureStatistics: @Sendable (UInt64) -> Void
     private var running = false
     private var ticker: DispatchSourceTimer?
     // All timer/mode/statistics state is confined to the existing event queue.
@@ -1474,11 +1499,15 @@ final class MPVEventPump: @unchecked Sendable {
     init(
         mpv: OpaquePointer,
         onSnapshot: @escaping @Sendable (MPVSnapshot) -> Void,
-        log: @escaping @Sendable (String) -> Void
+        log: @escaping @Sendable (String) -> Void,
+        onCommandReply: @escaping @Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void,
+        onPictureInPictureStatistics: @escaping @Sendable (UInt64) -> Void
     ) {
         self.mpv = mpv
         self.onSnapshot = onSnapshot
         onLog = log
+        self.onCommandReply = onCommandReply
+        self.onPictureInPictureStatistics = onPictureInPictureStatistics
         queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(queue))
     }
 
@@ -1741,7 +1770,7 @@ final class MPVEventPump: @unchecked Sendable {
                 pipLastSummaryAt = now
                 reportPictureInPictureDrainStatistics(final: false)
                 reportPictureInPictureReferenceErrors(final: false)
-                onPictureInPictureStatistics?(pipWindowGeneration)
+                onPictureInPictureStatistics(pipWindowGeneration)
             }
         }
         while true {
@@ -1848,7 +1877,7 @@ final class MPVEventPump: @unchecked Sendable {
                     rawFrame = MPVRawFrame(node: reply.pointee.result)
                 }
                 let copiedAt = ProcessInfo.processInfo.systemUptime
-                onCommandReply?(
+                onCommandReply(
                     event.pointee.reply_userdata, event.pointee.error, rawFrame,
                     eventAt, copiedAt, pictureInPictureFrameFeedActive ? pipWindowGeneration : 0
                 )
@@ -1977,6 +2006,9 @@ final class MPVEventPump: @unchecked Sendable {
     /// `raw-input-rate` 个别内核版本没有值，再退回 `cache-speed`。
     /// 两个都拿不到就是 0：界面上不显示网速。
     private func downloadSpeed() -> Double {
+        // 注意：这里只报内核缓存的原始速率——泵拿不到 `currentSource`
+        //（那是 MPVEngine 上的私有状态）。本地文件（file://）的网速归零
+        // 在 MPVEngine.apply(_:) 里做，快照交出去之前置 0。
         var raw = Int64(0)
         if mpv_get_property(mpv, "demuxer-cache-state/raw-input-rate", MPV_FORMAT_INT64, &raw) >= 0,
            raw >= 0 {

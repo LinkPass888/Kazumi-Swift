@@ -34,8 +34,8 @@ enum PopularListSource: Hashable, Sendable {
     }
 }
 
-/// 一行货架。
-struct PopularRow: Identifiable, Sendable {
+/// 一行货架。`Equatable` 供后台拉回同清单时判断「界面不用动」。
+struct PopularRow: Identifiable, Equatable, Sendable {
     /// 稳定 id：用数据源而不是行号，重新加载后行的身份不会错位。
     var id: String
     var title: String

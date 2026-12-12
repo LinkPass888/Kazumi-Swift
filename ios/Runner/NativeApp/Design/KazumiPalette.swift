@@ -198,6 +198,18 @@ enum KazumiPalette {
         scheme == .dark ? .white.opacity(0.45) : .black.opacity(0.38)
     }
 
+    /// 全屏抽屉全部强制深色（LP 2026-12-11 定案：五弹窗与
+    /// 选集抽屉都钉深色，不跟 App 外观走）：玻璃底钉深色
+    /// （GlassBackdrop），内容也钉深色。直接压在玻璃上的文字
+    /// 用白色系。
+    static var glassPrimaryText: Color { .white }
+    static var glassSecondaryText: Color { .white.opacity(0.68) }
+
+    /// 抽屉里行/卡片/格子的表面色：半透白 8%，不要黑色实面
+    /// 填充，玻璃与画面透得出来（LP 2026-12-11 定案：黑色
+    /// 填充改半透明）。抽屉恒深色，只此一档。
+    static var glassSurface: Color { .white.opacity(0.08) }
+
     /// 播放进度条轨道。
     static func progressTrack(for scheme: ColorScheme) -> Color {
         scheme == .dark ? .white.opacity(0.16) : .black.opacity(0.10)

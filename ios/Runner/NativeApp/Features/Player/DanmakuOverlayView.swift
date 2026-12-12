@@ -260,6 +260,13 @@ final class DanmakuOverlayView: UIView {
     private var smoothTime: Double = 0
     private var lastFrameStamp: CFTimeInterval = 0
     private var sampleFilled = false
+    /// 最近一次倍速切换的时刻与宽限期内容忍的时钟漂移（播放秒）。
+    /// 切换瞬间弹幕时钟立刻按新速外推，mpv 实际变速与 250ms 采样
+    /// 都滞后一拍，下一采样到达时 smoothTime 与绝对时间的差会被
+    /// 速度差放大（1→3 倍、滞后 150ms 就是 0.3 秒）；宽限期内
+    /// 这段漂移只平滑收敛、不硬对齐，否则在屏弹幕先跳一下再加速。
+    private var rateChangeStamp: CFTimeInterval = 0
+    private var rateChangeDriftBudget: Double = 0
 
 
     private var displayLink: CADisplayLink?
@@ -340,11 +347,15 @@ final class DanmakuOverlayView: UIView {
         let newRate = max(0.1, rate)
         if abs(newRate - playbackRate) > 0.0001 {
             if sampleFilled {
-                // 速率切换时以当前平滑时间为新锚点，避免退回 250ms 轮询的旧采样造成弹幕回跳抽搐。
+                // 先按旧速把平滑时间推到此刻，再以它为新锚点，避免退回
+                // 250ms 轮询的旧采样造成弹幕回跳抽搐。
+                _ = clockNow()
                 let stamp = CACurrentMediaTime()
                 sampleTime = smoothTime
                 sampleStamp = stamp
                 lastFrameStamp = stamp
+                rateChangeStamp = stamp
+                rateChangeDriftBudget = 0.25 + abs(newRate - playbackRate) * 0.3
             }
             playbackRate = newRate
         }
@@ -471,10 +482,25 @@ final class DanmakuOverlayView: UIView {
         guard let clock else { return lastNow }
         let sample = max(0, clock.currentPlaybackTime)
         let stamp = CACurrentMediaTime()
-        // 首次采样、暂停、缓冲或换内核：直接对齐绝对时间。
-        // 缓冲时内核仍可能报 isPlaying；必须单独看 isStalled，否则弹幕会继续走、
-        // 数据恢复后再被绝对时间拽回去，看起来就是左右晃动。
-        if !sampleFilled || !clock.isPlayingNow || clock.isStalledNow {
+        // 缓冲：冻结外推。内核仍可能报 isPlaying，必须单独看
+        // isStalledNow（原始 coreIdle，第一拍就冻）。冻结时若
+        // smoothTime 已外推到采样前面一小段（缓冲开始前那几帧），
+        // 就停在原地等采样追上来，不要硬对齐回退——真机就是
+        // 加载时弹幕先往前滚动、再被拽回去（LP 2026-12-11）。
+        // 超出外推能解释的范围（seek 回退、换集）才硬对齐。
+        // 恢复后漂移走下面 PLL 平滑收敛，不可见回跳。
+        if sampleFilled, clock.isPlayingNow, clock.isStalledNow {
+            lastSample = sample
+            sampleTime = sample
+            sampleStamp = stamp
+            lastFrameStamp = stamp
+            if smoothTime < sample || smoothTime - sample > 0.6 {
+                smoothTime = sample
+            }
+            return smoothTime
+        }
+        // 首次采样、暂停或换内核：直接对齐绝对时间。
+        if !sampleFilled || !clock.isPlayingNow {
             lastSample = sample
             sampleTime = sample
             sampleStamp = stamp
@@ -495,8 +521,17 @@ final class DanmakuOverlayView: UIView {
         let elapsed = min(max(0, stamp - sampleStamp), 0.5)
         let target = sampleTime + elapsed * playbackRate
         let drift = target - smoothTime
-        if abs(drift) > 0.25 {
+        // 倍速切换宽限期（约 1.2 秒，盖住几个采样拍）：漂移在速度差
+        // 能解释的范围内时不硬对齐，改用加性修正平滑收敛——位置连续、
+        // 速度渐变。漂移超出预算说明是 seek 这类真跳变，照旧硬对齐，
+        // seek 后弹幕重同步行为不变。
+        let inRateChangeGrace = stamp - rateChangeStamp < 1.2
+            && abs(drift) <= rateChangeDriftBudget
+        if abs(drift) > 0.25 && !inRateChangeGrace {
             smoothTime = target
+        } else if inRateChangeGrace {
+            let correction = max(-0.6, min(0.6, drift * 1.5))
+            smoothTime += delta * playbackRate + delta * correction
         } else {
             let correction = max(-0.15, min(0.15, drift * 2.5))
             smoothTime += delta * playbackRate * (1 + correction)

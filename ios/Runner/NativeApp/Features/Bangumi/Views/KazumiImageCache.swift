@@ -20,6 +20,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import Synchronization
 import UIKit
 
 /// 两级图片缓存。NSCache 本身线程安全，因此这个类型可以安全地被并发访问。
@@ -37,7 +38,14 @@ final class KazumiImageLoader: @unchecked Sendable {
 
     /// 屏幕倍率。屏幕倍率只能在主线程读，而尺寸换算要在解码前后随时算，
     /// 所以由场景代理在窗口就绪时写一次进来（iOS 26 起 `UIScreen.main` 已弃用）。
-    nonisolated(unsafe) static var screenScale: CGFloat = 3
+    /// 写一次、读多次：用 `Mutex` 守着，解码线程读到的不会是写到一半的值。
+    /// （NSLock 守不住 Swift 6 的 MutableGlobalVariable 检查，编译器只认
+    /// `Mutex` 这类同步原语保护的可变全局状态。）
+    private static let screenScaleStorage = Mutex<CGFloat>(3)
+    static var screenScale: CGFloat {
+        get { screenScaleStorage.withLock { $0 } }
+        set { screenScaleStorage.withLock { $0 = newValue } }
+    }
 
     /// 内存里存图 + 它当时的解码档位。同一张图只留一份：预取按 600 解的那份
     /// 可以直接给 300 档的小卡片用，不会因为档位不同而互相看不到。
@@ -129,7 +137,8 @@ final class KazumiImageLoader: @unchecked Sendable {
 
         // 启动时检查一轮容量；放后台，不阻塞首屏。
         let target = directory
-        Task.detached(priority: .utility) {
+        // 类本身无隔离：结构化 Task 同样跑在通用执行器上，还能继承取消。
+        Task(priority: .utility) {
             KazumiImageLoader.prune(directory: target)
         }
     }
@@ -359,8 +368,9 @@ final class KazumiImageLoader: @unchecked Sendable {
         let targetDirectory = directory
         let candidates = [directory.appendingPathComponent(name)]
             + legacyDirectories.map { $0.appendingPathComponent(name) }
-        // 读盘、迁移、坏文件清理与 ImageIO 解码一并放进后台任务，不在主线程同步 Data(contentsOf:)。
-        let decoded = await Task.detached(priority: .userInitiated) { () -> DecodeResult in
+        // 本函数已是非隔离 async，在通用执行器上跑：读盘、迁移、坏文件清理与
+        // ImageIO 解码直接同步做，不在主线程同步 Data(contentsOf:)。
+        let decoded: DecodeResult = {
             let canonical = candidates[0]
             let manager = FileManager.default
             for fileURL in candidates {
@@ -380,7 +390,7 @@ final class KazumiImageLoader: @unchecked Sendable {
                 try? manager.removeItem(at: fileURL)
             }
             return DecodeResult(image: nil)
-        }.value
+        }()
         guard let image = decoded.image else { return false }
         store(image, key: key, bucket: bucket)
         return true
@@ -391,7 +401,8 @@ final class KazumiImageLoader: @unchecked Sendable {
         let count = pruneCounter.increment()
         guard count % 40 == 0 else { return }
         let target = directory
-        Task.detached(priority: .utility) {
+        // 类本身无隔离：结构化 Task 同样跑在通用执行器上，还能继承取消。
+        Task(priority: .utility) {
             KazumiImageLoader.prune(directory: target)
         }
     }
@@ -413,9 +424,8 @@ final class KazumiImageLoader: @unchecked Sendable {
     /// 用 ImageIO 直接出缩略图，而不是先 UIImage(data:) 再缩 —— 后者要先把整张
     /// 原图解码出来，正是「一屏几十张就把内存挤爆」的来源。
     private static func decode(_ data: Data, pixelSize: Int) async -> UIImage? {
-        await Task.detached(priority: .userInitiated) { () -> DecodeResult in
-            DecodeResult(image: decodeSynchronously(data, pixelSize: pixelSize))
-        }.value.image
+        // 本函数已是非隔离 async，在通用执行器上跑：直接同步解码。
+        decodeSynchronously(data, pixelSize: pixelSize)
     }
 
     private static func decodeSynchronously(_ data: Data, pixelSize: Int) -> UIImage? {
@@ -463,7 +473,8 @@ final class KazumiImageLoader: @unchecked Sendable {
     func clear() {
         memory.removeAllObjects()
         let targets = [directory] + legacyDirectories
-        Task.detached(priority: .utility) {
+        // 类本身无隔离：结构化 Task 同样跑在通用执行器上，还能继承取消。
+        Task(priority: .utility) {
             let manager = FileManager.default
             for target in targets {
                 guard let files = try? manager.contentsOfDirectory(
@@ -479,21 +490,20 @@ final class KazumiImageLoader: @unchecked Sendable {
 
     /// 磁盘缓存占用（字节）。
     func diskSizeInBytes() async -> Int {
+        // 本函数已是非隔离 async，在通用执行器上跑：直接同步统计。
         let targets = [directory] + legacyDirectories
-        return await Task.detached(priority: .utility) { () -> Int in
-            let manager = FileManager.default
-            var total = 0
-            for target in targets {
-                guard let files = try? manager.contentsOfDirectory(
-                    at: target,
-                    includingPropertiesForKeys: [.fileSizeKey]
-                ) else { continue }
-                for file in files {
-                    total += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                }
+        let manager = FileManager.default
+        var total = 0
+        for target in targets {
+            guard let files = try? manager.contentsOfDirectory(
+                at: target,
+                includingPropertiesForKeys: [.fileSizeKey]
+            ) else { continue }
+            for file in files {
+                total += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             }
-            return total
-        }.value
+        }
+        return total
     }
 
     /// 只按容量做近似 LRU 淘汰（取访问时间与最近刷新时间的较新者），不再按天数整批过期。

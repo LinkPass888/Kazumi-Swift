@@ -39,9 +39,8 @@ enum PopularHeroCarousel {
     static let wideNeighborGap: CGFloat = 2
     private static let narrowCardFraction: CGFloat = 0.60
     private static let wideCardFraction: CGFloat = 0.72
-    /// 封面解码完之前的占位宽高比。取 Bangumi 海报最常见的 3:4，
-    /// 与真实比例的偏差最小，等真实尺寸到位时卡片几乎不动。
-    private static let placeholderAspect: CGFloat = 3.0 / 4.0
+    /// 封面解码完之前的占位宽高比，与货架瓷砖同为 2:3；不做整体缩放。
+    private static let placeholderAspect: CGFloat = 2.0 / 3.0
     private static func heightLimit(_ h: CGFloat) -> CGFloat { max(0, h - min(12, h * 0.2)) }
 
     /// 横屏排版由外层真实布局决定；未指定时才按视口宽度回退，避免拿窄列宽度误判。
@@ -249,6 +248,7 @@ enum PopularHeroCarousel {
             return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
         }
         let w = cardSize.width - min(24, cardSize.width * 0.2)
+        // 骨架/单张占位与轮播占位同为 2:3，不做整体缩放。
         return CGSize(width: min(w, h * placeholderAspect), height: h)
     }
 

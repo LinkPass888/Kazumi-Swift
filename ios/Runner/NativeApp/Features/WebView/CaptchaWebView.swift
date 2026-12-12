@@ -35,6 +35,8 @@ final class CaptchaWebView: NSObject {
         "CaptchaLogBridge"
     ]
 
+    /// deinit（非隔离）要读它传给 `tearDown`，所以不能收成 @MainActor；
+    /// 真正的清理在 `tearDown` 里跳回主线程做，这里只是把引用递过去。
     nonisolated(unsafe) private var webView: WKWebView?
     private var currentCaptchaImageXpath = ""
     private var currentInputXpath = ""

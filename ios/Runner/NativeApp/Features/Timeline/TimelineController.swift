@@ -55,6 +55,10 @@ final class TimelineController {
     private(set) var isLoading = false
     private(set) var isTimeOut = false
     var sort: TimelineSort = .defaultOrder
+    /// 集数胶囊的重算信号：从详情页返回、或磁盘预热完成时递增，
+    /// 卡片在 body 里读它（经 currentEpisode），变了就重画拿到新值。
+    private(set) var episodeCountsRevision = 0
+    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
 
     /// 隐藏看过的番剧（对应 notShowWatchedBangumis）。
     private(set) var notShowWatchedBangumis: Bool {
@@ -129,12 +133,51 @@ final class TimelineController {
 
     /// 卡片底部的集数胶囊：已经播出到第几集（1-based）。
     ///
-    /// 与 Dart 的 `BangumiUpdateTimesService.currentEpisode` 同源：用 bangumi-mal
-    /// 季度表里的首播时刻与播出周期推算（`((now - first) ~/ period) + 1`），
-    /// 往季同样适用 —— 往季的首播时刻就在那一年，算出来的集数是对的。
-    /// 数据还没加载到时返回 nil，卡片少一个胶囊，不影响其余内容。
+    /// 口径与详情页「已更新/总集数」统一：内存缓存里有这部番的集数列表时
+    /// （点进过详情、或磁盘预热过），按共享的 airedCount 数播期已过的条数，
+    /// 和里面显示的必然一致。没有缓存集数时才退回放送时刻推算
+    /// （AniList / bangumi-mal 季度表），推算值按总集数封顶——延期、停播时
+    /// 推算仍可能与详情差一集，那是没进过详情时的已知误差，不为它逐卡发请求。
+    /// 只读内存、不读盘，滚动时逐卡调用也不卡。尚未开播返回 nil，不显示胶囊。
     func currentEpisode(for item: BangumiItem) -> Int? {
-        BangumiAirTimeService.shared.currentEpisode(for: item.id)
+        _ = episodeCountsRevision
+        let cachedAired = BangumiSubjectCache.shared.memoryEpisodes(for: item.id)
+            .flatMap { $0.isEmpty ? nil : $0.airedCount() }
+        return Self.resolveCurrentEpisode(
+            cachedAired: cachedAired,
+            estimate: BangumiAirTimeService.shared.currentEpisode(for: item.id),
+            totalEpisodes: item.eps
+        )
+    }
+
+    /// 集数胶囊的纯口径：缓存集数优先；推算封顶到总集数（eps 为 0 表示未知，不封顶），
+    /// 小于 1 视为尚未开播不显示。
+    nonisolated static func resolveCurrentEpisode(cachedAired: Int?, estimate: Int?, totalEpisodes: Int) -> Int? {
+        if let cachedAired {
+            return cachedAired > 0 ? cachedAired : nil
+        }
+        guard let estimate, estimate >= 1 else { return nil }
+        return totalEpisodes > 0 ? min(estimate, totalEpisodes) : estimate
+    }
+
+    /// 页面重新出现时调用（从详情返回也算）：详情页刚拉过的集数已写回缓存内存，
+    /// 递增信号让卡片重算；同时把当前列表里番剧的磁盘集数缓存异步预热进内存，
+    /// 冷启动后没点进详情的番也能用集数列表口径，而不是推算。
+    func refreshEpisodeCounts() {
+        episodeCountsRevision += 1
+        let ids = bangumiCalendar.flatMap { $0.map(\.id) }
+        guard !ids.isEmpty, prewarmTask == nil else { return }
+        prewarmTask = Task { [weak self] in
+            var hydratedAny = false
+            for id in ids {
+                if await BangumiSubjectCache.shared.hydrateEpisodesAsync(for: id) {
+                    hydratedAny = true
+                }
+            }
+            guard let self else { return }
+            self.prewarmTask = nil
+            if hydratedAny { self.episodeCountsRevision += 1 }
+        }
     }
 
     // MARK: - 显示范围
