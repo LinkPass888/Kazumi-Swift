@@ -80,7 +80,7 @@ struct PopularHero: View {
         let fit: PopularHeroLayout.Fit = current == nil || dynamicTypeSize.isAccessibilitySize ? .fixed : layoutFit
         let images = coverImages
         // 与 resolvedImageSizes 同口径：全部封面解码完才算就绪，几何在这一刻
-        // 从 3:4 占位整组切真实比例。下面的 animation 只认这个布尔翻转，
+        // 从 2:3 占位整组切真实比例。下面的 animation 只认这个布尔翻转，
         // 把卡宽、卡高、槽高、标题位置、倒影的跳变摊成一次渐变；
         // 翻页、滑动、吸附不改变它，不受影响。
         let coversReady = !images.isEmpty && images.allSatisfy {
@@ -126,7 +126,7 @@ struct PopularHero: View {
         // 高度直接交给 Layout，纵向 ScrollView 的内容可以按自然高度收起。
         .frame(width: size.width)
         // 占位→真实比例的整组几何切换走与自动翻页相同的曲线渐变，
-        // 不让封面瞬间变矮一档。刷新换清单后再次未就绪→就绪同样动画；
+        // 让封面几何渐变而不是瞬间跳变。刷新换清单后再次未就绪→就绪同样动画；
         // Reduce Motion 时直接切换，与本页其它动画的口径一致。
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: coversReady)
         .onChange(of: coversReady) { _, _ in

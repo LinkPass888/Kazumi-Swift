@@ -427,6 +427,28 @@ struct PopularHeroCarouselTests {
         }
     }
 
+    @Test("占位与真实 2:3 封面同几何，不做整体缩放",
+          arguments: [(CGFloat(390), CGFloat(378)), (CGFloat(744), CGFloat(300))])
+    func placeholderGeometryMatchesReadyGeometry(viewport: CGFloat, slot: CGFloat) {
+        let ready: [CGSize?] = [CGSize(width: 100, height: 150), CGSize(width: 100, height: 150)]
+        let placeholder: [CGSize?] = [nil, nil]
+        let readyLayout = C.layout(in: viewport, imageSizes: ready, availableHeight: slot)
+        let placeholderLayout = C.layout(in: viewport, imageSizes: placeholder, availableHeight: slot)
+        #expect(abs(placeholderLayout.cardWidth - readyLayout.cardWidth) < 0.001)
+        let readyHeight = C.artworkHeight(imageSize: ready[0], width: readyLayout.cardWidth,
+                                          availableHeight: slot)
+        let placeholderHeight = C.artworkHeight(imageSize: nil, width: placeholderLayout.cardWidth,
+                                                availableHeight: slot)
+        #expect(abs(placeholderHeight - readyHeight) < 0.001)
+        let readyMetrics = C.ArtworkMetrics(viewport: viewport, imageSizes: ready, mode: .automatic)
+        let placeholderMetrics = C.ArtworkMetrics(viewport: viewport, imageSizes: placeholder, mode: .automatic)
+        #expect(abs(placeholderMetrics.tightSlotHeight(slot)
+                    - readyMetrics.tightSlotHeight(slot)) < 0.001)
+        // 骨架/单张占位同口径：2:3，不整体缩放。
+        let fitted = C.fittedSize(imageSize: nil, in: CGSize(width: viewport, height: slot))
+        #expect(abs(fitted.width / fitted.height - 2.0 / 3.0) < 0.001)
+    }
+
     @Test("滚动视口的浮点索引决定卡片层级，中心卡始终最上层")
     func depthFollowsContinuousIndex() {
         let continuous = 2.3
