@@ -41,7 +41,7 @@ final class PlayerSurfaceFeedbackModel {
     var superResolutionHUD: String?
     var superResolutionHUDSerial = 0
 
-    /// 锁着时点一下：只把解锁那一颗浮出来，3 秒后自己收回。
+    /// 锁着时点一下：只把解锁那一颗浮出来，1.2 秒后自己收回（与其它按钮浮现同长）。
     /// 已经浮着时再点也重新计时（序号照样抬，`.task(id:)` 重排），
     /// 不然第二次点完只剩上一轮的零头，看着像刚出来就消失。
     func showUnlockAffordance() {
@@ -58,9 +58,8 @@ final class PlayerSurfaceFeedbackModel {
     }
 
     /// 取景框从外往里收、同时淡入淡出，0 → 1 走 0.55 秒（Colo 3667 的数）。
-    /// 先无动画归零、等这一帧真画出来，下一拍再动画到 1：同拍直接
-    /// `withAnimation { = 1 }` 时闪光层是条件插入的，插入那一刻拿到
-    /// 的就是终值 1（不透明度函数在 1 处为 0），整段动画被吞、看不见。
+    /// 先无动画归零、下一拍再动画到 1，连拍时每拍都从 0 重播；
+    /// 中间帧靠 ScreenshotFlashView 的 Animatable 插值真画出来。
     func flashScreenshot() {
         screenshotFlash = 0
         screenshotFlashSerial &+= 1

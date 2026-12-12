@@ -133,6 +133,9 @@ struct PlayerScreen: View {
 
     /// 宽形态非全屏左栏下方信息区保留的最小高度，确保标题与操作胶囊始终完整可见。
     private static let minWideInfoHeight: CGFloat = 148
+    /// 按钮短暂浮现的统一时长：控制层短暂露一下、锁上后解锁钮
+    /// 浮出都用它，免得各写一个数漂移（LP 2026-12-12 定案 1.2 秒）。
+    private static let briefControlsDuration: TimeInterval = 1.2
 
     /// 非全屏且宽形态（`width > height`）改左右两栏：
     /// 左栏为「顶部 16:9 画面 ＋ 下方番剧信息与换源/追番/下载操作区」，右栏专职「选集 / 评论」。
@@ -455,7 +458,7 @@ struct PlayerScreen: View {
         timedPointerObservers
         .task(id: feedback.unlockAffordanceSerial) {
             guard feedback.unlockAffordanceShown else { return }
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(Self.briefControlsDuration))
             guard !Task.isCancelled, feedback.unlockAffordanceShown else { return }
             withAnimation(.easeOut(duration: 0.2)) { feedback.unlockAffordanceShown = false }
         }
@@ -1415,9 +1418,8 @@ struct PlayerScreen: View {
             interactiveSurface(controller)
 
             // 截图那一下的取景框（Colo 3667 的规格）：压在画面上、控制层之下。
-            // 常驻不条件插入：进度 0 时不透明度为 0 看不见；条件插入会让
-            // 它在动画终值那一刻才进层级，0 → 1 的插值整段被吞（真机
-            // 反馈截屏没有闪光）。
+            // 常驻不条件插入，进度靠视图的 Animatable 插值逐帧画；
+            // 进度 0 时不透明度为 0 看不见。
             ScreenshotFlashView(progress: feedback.screenshotFlash)
                 .allowsHitTesting(false)
 
@@ -1864,7 +1866,7 @@ struct PlayerScreen: View {
         return (max(0, top - 10), bottom)
     }
 
-    /// 锁上 / 解开。锁上顺手把控制层收掉，只留解锁那一颗浮 3 秒。
+    /// 锁上 / 解开。锁上顺手把控制层收掉，只留解锁那一颗浮 1.2 秒。
     private func toggleSurfaceLock() {
         if feedback.isLocked {
             feedback.isLocked = false
@@ -1875,9 +1877,10 @@ struct PlayerScreen: View {
             feedback.isLocked = true
             menu.hideGeneration &+= 1
             withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }
-            // 锁上后只留解锁那一颗浮 3 秒再收回：控制层一收它跟着
-            // 0.2 秒就没了（真机反馈消失太快），人还没看清锁没锁上、
-            // 想反悔也找不到钮。3 秒后收回，之后点画面照常唤出。
+            // 锁上后只留解锁那一颗浮 1.2 秒再收回（与其它按钮浮现
+            // 同长）：控制层一收它跟着 0.2 秒就没了（真机反馈消失
+            // 太快），人还没看清锁没锁上、想反悔也找不到钮。
+            // 收回后点画面照常唤出。
             feedback.showUnlockAffordance()
         }
     }
@@ -2249,7 +2252,7 @@ struct PlayerScreen: View {
         menu.hideGeneration &+= 1
         let generation = menu.hideGeneration
         Task {
-            try? await Task.sleep(for: .seconds(1.2))
+            try? await Task.sleep(for: .seconds(Self.briefControlsDuration))
             guard !Task.isCancelled, surface.isPlaying else { return }
             guard generation == menu.hideGeneration, canHideControls else { return }
             withAnimation(.easeOut(duration: 0.2)) { controls.controlsVisible = false }

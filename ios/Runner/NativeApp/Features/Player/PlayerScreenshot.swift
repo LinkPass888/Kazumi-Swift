@@ -105,9 +105,20 @@ enum PlayerScreenshot {
 /// 快速淡入淡出，LP 2026-12-12 定案，此前只有取景框且一直
 /// 没真正生效过），四角取景框从外往里收、同时淡入淡出
 /// （Colo 3667 的数），底下垫一层黑脉冲。
-struct ScreenshotFlashView: View {
+struct ScreenshotFlashView: View, Animatable {
     /// 从 0 到 1 走一遍的进度。
     var progress: CGFloat
+
+    /// 必须把 progress 交给 SwiftUI 插值：普通存储属性在
+    /// withAnimation 里只会拿到终值 1，body 以 progress = 1
+    /// 重画一次，而各不透明度函数在 1 处全是 0，中间帧根本
+    /// 不存在——闪光代码在、动作也调了，就是永远画不出来
+    /// （LP 2026-12-12 两轮真机反馈的真因，常驻层与归零
+    /// 下一拍都救不了这一层）。
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     var body: some View {
         GeometryReader { proxy in
