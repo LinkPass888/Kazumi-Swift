@@ -33,9 +33,12 @@ struct PopularShelf: View {
             }
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
-            // 只在延伸后的右缘（原始宽度边缘）裁剪，竖栏前不截断。
+            // 滚动视口向右延伸穿过竖栏，只在延伸后的右缘（原始宽度边缘）裁剪；
+            // 外层布局宽仍是安全区宽，溢出绘制不改变货架在纵向堆栈中的占位，
+            // 标题与轮播位置不受影响。无 viewportWidth 时按提议宽排布、不溢出。
             .frame(width: viewportWidth.map { $0 + trailingBleed }, alignment: .leading)
             .clipped()
+            .frame(width: viewportWidth, alignment: .leading)
         }
     }
 

@@ -301,11 +301,25 @@ private struct DanmakuEntryField: UIViewRepresentable {
         /// 必中。整条由系统 inputAccessoryView 持有，
         /// 随键盘同进同退。
         func makeAccessoryBar() -> UIView {
-            let bar = UIVisualEffectView(
-                effect: UIBlurEffect(style: .systemMaterial)
+            let bar = DanmakuAccessoryBar()
+            // 初始宽度必须给满屏宽，不能给 0：系统首次呈现
+            // 附件栏时若 frame 宽为 0，会按内容固有宽（镜像
+            // 输入框占位宽 + 取消钮）定尺寸，第一次拉起整条
+            // 很窄、取消钮跑到中间，后续拉起才被系统校正为
+            // 键盘宽（LP 2026-12-12 真机）。给满屏宽后系统
+            // 再按键盘实际宽 autoresizing 收放，首拉即全宽；
+            // 开始编辑前还会按窗口宽再校准一次（见
+            // textFieldShouldBeginEditing）。
+            let screenBounds = UIScreen.main.bounds
+            bar.frame = CGRect(
+                x: 0, y: 0,
+                width: max(screenBounds.width, screenBounds.height),
+                height: 56
             )
-            bar.frame = CGRect(x: 0, y: 0, width: 0, height: 56)
             bar.autoresizingMask = .flexibleWidth
+            // 背景层向下延伸盖键盘顶部圆角外缝隙，延伸部分
+            // 超出附件栏 bounds，容器绝不能裁剪。
+            bar.clipsToBounds = false
             // 附件栏强制深色（LP 2026-12-12）：材质、输入框、
             // 文字、占位、取消全按深色口径，与五弹窗/选集抽屉
             // 一致，App 浅色时也深色。override 只罩附件栏自身，
@@ -335,12 +349,23 @@ private struct DanmakuEntryField: UIViewRepresentable {
             // 在入口框，第一响应者不转移。
             mirror.isUserInteractionEnabled = false
             mirror.accessibilityElementsHidden = true
+            // 镜像框是链条里唯一可伸缩的一环：hugging 与
+            // 抗压缩都放低，附件栏变宽时它必须吃掉全部
+            // 余宽把取消钮顶到右缘，不能停在占位固有宽。
+            mirror.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            mirror.setContentCompressionResistancePriority(
+                .defaultLow, for: .horizontal
+            )
             mirror.translatesAutoresizingMaskIntoConstraints = false
 
             var cancelConfiguration = UIButton.Configuration.plain()
             cancelConfiguration.title = String(localized: "取消")
             cancelConfiguration.baseForegroundColor = .white
             let cancel = UIButton(configuration: cancelConfiguration)
+            cancel.setContentHuggingPriority(.required, for: .horizontal)
+            cancel.setContentCompressionResistancePriority(
+                .required, for: .horizontal
+            )
             cancel.translatesAutoresizingMaskIntoConstraints = false
             cancel.addAction(
                 UIAction { [weak self] _ in
@@ -351,23 +376,23 @@ private struct DanmakuEntryField: UIViewRepresentable {
                 for: .touchUpInside
             )
 
-            bar.contentView.addSubview(mirror)
-            bar.contentView.addSubview(cancel)
+            bar.addSubview(mirror)
+            bar.addSubview(cancel)
             // 附件栏本身铺满键盘宽度，内容按左右安全区内缩
             // （LP 2026-12-12 真机：横屏时输入框/取消会被
             // 摄像头挡）。左右约束存下来，安全区数值在
             // updateUIView 与开始编辑时按窗口真实值刷新，
             // 横屏左右两向（岛在左/右）都避。
             let leading = mirror.leadingAnchor.constraint(
-                equalTo: bar.contentView.leadingAnchor, constant: 12
+                equalTo: bar.leadingAnchor, constant: 12
             )
             let trailing = cancel.trailingAnchor.constraint(
-                equalTo: bar.contentView.trailingAnchor, constant: -4
+                equalTo: bar.trailingAnchor, constant: -4
             )
             NSLayoutConstraint.activate([
                 leading,
                 mirror.centerYAnchor.constraint(
-                    equalTo: bar.contentView.centerYAnchor
+                    equalTo: bar.centerYAnchor
                 ),
                 mirror.heightAnchor.constraint(equalToConstant: 36),
                 cancel.leadingAnchor.constraint(
@@ -375,7 +400,7 @@ private struct DanmakuEntryField: UIViewRepresentable {
                 ),
                 trailing,
                 cancel.centerYAnchor.constraint(
-                    equalTo: bar.contentView.centerYAnchor
+                    equalTo: bar.centerYAnchor
                 ),
                 cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
                 cancel.heightAnchor.constraint(equalToConstant: 44),
@@ -447,6 +472,19 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
         // MARK: - UITextFieldDelegate
 
+        func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
+            // 键盘呈现前把附件栏宽校准到窗口宽并立即布局：
+            // 首拉时系统若拿旧 frame/固有宽定尺寸，整条会
+            // 窄一截、取消钮不在右缘。校准后系统再按键盘
+            // 实际宽 autoresizing，浮动键盘也不受影响。
+            if let accessoryBar, let window = textField.window {
+                accessoryBar.frame.size.width = window.bounds.width
+                accessoryBar.layoutIfNeeded()
+            }
+            refreshAccessorySafeAreaInsets()
+            return true
+        }
+
         func textFieldDidBeginEditing(_ textField: UITextField) {
             refreshAccessorySafeAreaInsets()
             guard !isComposing else { return }
@@ -468,5 +506,107 @@ private struct DanmakuEntryField: UIViewRepresentable {
             }
             return false
         }
+    }
+}
+
+/// 键盘附件栏容器：高 56 的内容区 + 背景层向下延伸
+/// 28pt 盖住键盘顶部左右圆角外的缝隙（LP 2026-12-12
+/// 真机：键盘左上/右上 R 角外漏风，能看见后面画面）。
+///
+/// 延伸只盖两角圆角外的缺口形状，不整幅下压：整幅
+/// 延伸会盖住键盘顶行按键。背景是同一块
+/// systemMaterial 材质（强制深色由容器的
+/// overrideUserInterfaceStyle 罩住），frame 比容器高
+/// 28pt，容器 layer.mask 裁成「内容区整幅 + 两角
+/// 缺口」（mask 挂容器不挂材质层，免得遮罩破坏毛
+/// 玻璃效果），与附件栏本体同材质无接缝。延伸部分
+/// 超出容器 bounds 且不接受触摸，不挡键盘按键命中；
+/// 内容（镜像框/取消钮）位置不变。
+///
+/// 延伸量 28pt：键盘顶部圆角半径量级约 20–28pt，
+/// 缺口在屏幕极边处最深、约等于半径，28 可盖满；
+/// 若实际半径更小，多出的部分只是缺口形状内一小片
+/// 同材质压在键盘背景上，不碰按键。
+private final class DanmakuAccessoryBar: UIView {
+    /// 内容区高度（镜像框 36 居中、取消热区 44）。
+    private static let contentHeight: CGFloat = 56
+    /// 背景向下延伸量，盖键盘顶部圆角外缺口。
+    private static let cornerExtension: CGFloat = 28
+
+    private let backdrop = UIVisualEffectView(
+        effect: UIBlurEffect(style: .systemMaterial)
+    )
+    private let shapeMask = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = false
+        backdrop.isUserInteractionEnabled = false
+        backdrop.clipsToBounds = false
+        layer.mask = shapeMask
+        addSubview(backdrop)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+    /// 宽度交给系统按键盘宽定（无固有宽），高度钉 56：
+    /// 免得系统首拉按内容固有尺寸把整条定窄。
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: Self.contentHeight)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        let height = Self.contentHeight
+        let ext = Self.cornerExtension
+        backdrop.frame = CGRect(x: 0, y: 0, width: width, height: height + ext)
+        shapeMask.frame = backdrop.frame
+        shapeMask.path = Self.backdropPath(width: width).cgPath
+    }
+
+    /// 背景形状：内容区整幅矩形 + 底部两角圆角外缺口。
+    /// 缺口是边长 ext 的方角减去键盘圆角的四分之一圆，
+    /// 圆心在缺口内侧下角、半径 ext。
+    private static func backdropPath(width: CGFloat) -> UIBezierPath {
+        let height = contentHeight
+        let ext = cornerExtension
+        let path = UIBezierPath(
+            rect: CGRect(x: 0, y: 0, width: width, height: height)
+        )
+        guard width > ext * 2 else { return path }
+        // 左角缺口：(0,height) → (ext,height) 沿圆弧到
+        // (0,height+ext)，圆心 (ext,height+ext)。
+        let left = UIBezierPath()
+        left.move(to: CGPoint(x: 0, y: height))
+        left.addLine(to: CGPoint(x: ext, y: height))
+        left.addArc(
+            withCenter: CGPoint(x: ext, y: height + ext),
+            radius: ext,
+            startAngle: -.pi / 2,
+            endAngle: .pi,
+            clockwise: false
+        )
+        left.close()
+        path.append(left)
+        // 右角缺口：(width-ext,height) → (width,height) →
+        // (width,height+ext) 沿圆弧回起点，圆心
+        // (width-ext,height+ext)。
+        let right = UIBezierPath()
+        right.move(to: CGPoint(x: width - ext, y: height))
+        right.addLine(to: CGPoint(x: width, y: height))
+        right.addLine(to: CGPoint(x: width, y: height + ext))
+        right.addArc(
+            withCenter: CGPoint(x: width - ext, y: height + ext),
+            radius: ext,
+            startAngle: 0,
+            endAngle: -.pi / 2,
+            clockwise: false
+        )
+        right.close()
+        path.append(right)
+        return path
     }
 }
