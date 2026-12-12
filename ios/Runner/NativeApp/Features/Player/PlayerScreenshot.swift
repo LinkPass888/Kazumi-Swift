@@ -115,7 +115,15 @@ struct ScreenshotFlashView: View, Animatable {
     /// 不存在——闪光代码在、动作也调了，就是永远画不出来
     /// （LP 2026-12-12 两轮真机反馈的真因，常驻层与归零
     /// 下一拍都救不了这一层）。
-    var animatableData: CGFloat {
+    ///
+    /// 必须标 nonisolated：`View` 一致性把这个类型染成主
+    /// actor 隔离，而 `Animatable.animatableData` 是
+    /// nonisolated 要求，主 actor 隔离的见证满足不了它，
+    /// Swift 6 直接报 ConformanceIsolation（CI 三 job 全挂
+    /// 在这一行）。progress 只是一颗 CGFloat 值类型，
+    /// nonisolated 读写不碰任何隔离状态，逐帧插值照常；
+    /// body 仍按 View 要求在主 actor 上跑。
+    nonisolated var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
     }
