@@ -97,7 +97,9 @@ enum DownloadEngineError: LocalizedError, Equatable {
     }
 }
 
-final class DownloadEngine: @unchecked Sendable {
+/// 存储属性全是 `let`（重试次数、Cookie 提供方、session 盒子），
+/// 且各自都是 Sendable，所以直接用编译器检查的 Sendable，不需要 @unchecked。
+final class DownloadEngine: Sendable {
     /// 单个文件失败后重试几次（原版也是三次）。
     private let maxRetries = 3
     /// 重试短指数退避阶梯（0.5s → 1.5s → 3.0s）。
@@ -850,6 +852,15 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     static let identifier = "com.linkpass.kazumi.download.background"
     static let shared = BackgroundDownloadSession()
 
+    /// 一个后台下载任务的登记项。
+    ///
+    /// 并发约定（审计确认的现状，改这里时必须守住）：
+    /// - `let` 字段建好后不变，任何线程可读（`cancellation` 自带锁）。
+    /// - 下面那组 `var` 只许在持有外层 `stateLock` 时读写——登记、取消、
+    ///   续传落盘、delegate 回调、进度节流全部如此，没有例外。
+    ///   之所以不给 TaskEntry 自己再加一把锁：这些字段的读写要和
+    ///   `entries` 字典的增删保持原子（比如 didComplete 取走 continuation
+    ///   的同时把登记删掉），外层锁本来就必须拿，再叠一把只多锁序风险。
     private final class TaskEntry: @unchecked Sendable {
         let task: URLSessionDownloadTask
         let targetURL: URL
@@ -857,6 +868,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let expectedBytes: Int64
         let onProgress: (@Sendable (DownloadProgress) -> Void)?
         let cancellation: CancellationFlag
+        // 以下可变状态只在外层 stateLock 内读写，见类注释。
         var cancelToken: UUID?
         var continuation: CheckedContinuation<Int64, Error>?
         var finishOutcome: Result<Int64, Error>?
@@ -884,7 +896,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         }
     }
 
-    private let lock = NSLock()
+    /// 守 `entries`、`backgroundCompletionHandler`，以及每个 TaskEntry 的
+    /// 可变字段（见 TaskEntry 类注释）。delegate 在 URLSession 的队列上回调，
+    /// 取消从任意线程进来，都靠这把锁串行化。
+    private let stateLock = NSLock()
     private var entries: [Int: TaskEntry] = [:]
     private var backgroundCompletionHandler: (() -> Void)?
     private lazy var session: URLSession = {
@@ -908,9 +923,9 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             completionHandler()
             return
         }
-        lock.lock()
+        stateLock.lock()
         backgroundCompletionHandler = completionHandler
-        lock.unlock()
+        stateLock.unlock()
         // 确保后台 session 已初始化并重新绑定代理以接收待投递事件。
         _ = session
     }
@@ -946,17 +961,17 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.lock()
+                stateLock.lock()
                 entry.continuation = continuation
                 entries[task.taskIdentifier] = entry
-                lock.unlock()
+                stateLock.unlock()
 
                 let token = cancellation.addCancelHandler { [weak self] in
                     self?.cancelEntry(taskID: task.taskIdentifier)
                 }
-                lock.lock()
+                stateLock.lock()
                 entry.cancelToken = token
-                lock.unlock()
+                stateLock.unlock()
 
                 if cancellation.isCancelled || Task.isCancelled {
                     cancelEntry(taskID: task.taskIdentifier)
@@ -972,7 +987,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     private func cancelEntry(taskID: Int) {
         let entry: TaskEntry?
         var shouldSaveResume = false
-        lock.lock()
+        stateLock.lock()
         entry = entries[taskID]
         if let entry, !entry.didRequestCancel {
             entry.didRequestCancel = true
@@ -981,10 +996,10 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 entry.waitingForResumeDataFlush = true
             }
         } else {
-            lock.unlock()
+            stateLock.unlock()
             return
         }
-        lock.unlock()
+        stateLock.unlock()
 
         guard let entry else { return }
         if let saveURL = entry.resumeSaveURL, shouldSaveResume {
@@ -1007,7 +1022,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var cancelToken: UUID?
         var cancellation: CancellationFlag?
 
-        lock.lock()
+        stateLock.lock()
         if let entry = entries[taskID] {
             entry.waitingForResumeDataFlush = false
             if entry.didComplete {
@@ -1021,7 +1036,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 entries.removeValue(forKey: taskID)
             }
         }
-        lock.unlock()
+        stateLock.unlock()
 
         if let cancelToken, let cancellation {
             cancellation.removeCancelHandler(cancelToken)
@@ -1052,7 +1067,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     ) {
         guard let onProgress = entry.onProgress else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        lock.lock()
+        stateLock.lock()
         let shouldReport = force
             || entry.lastReportedUptime == 0
             || written - entry.lastReportedBytes >= 256 * 1024
@@ -1061,7 +1076,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             entry.lastReportedBytes = written
             entry.lastReportedUptime = now
         }
-        lock.unlock()
+        stateLock.unlock()
         guard shouldReport else { return }
 
         let total = resolveTotalBytes(
@@ -1108,7 +1123,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         didResumeAtOffset fileOffset: Int64,
         expectedTotalBytes: Int64
     ) {
-        let entry = lock.withLock { entries[downloadTask.taskIdentifier] }
+        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
         guard let entry else { return }
         if entry.cancellation.isCancelled {
             cancelEntry(taskID: downloadTask.taskIdentifier)
@@ -1129,7 +1144,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let entry = lock.withLock { entries[downloadTask.taskIdentifier] }
+        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
         guard let entry else { return }
         if entry.cancellation.isCancelled {
             cancelEntry(taskID: downloadTask.taskIdentifier)
@@ -1147,7 +1162,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        let entry = lock.withLock { entries[downloadTask.taskIdentifier] }
+        let entry = stateLock.withLock { entries[downloadTask.taskIdentifier] }
         guard let entry else {
             try? FileManager.default.removeItem(at: location)
             return
@@ -1155,21 +1170,21 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         if let http = downloadTask.response as? HTTPURLResponse,
            !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: location)
-            lock.withLock { entry.finishOutcome = .failure(DownloadEngineError.badStatus(http.statusCode)) }
+            stateLock.withLock { entry.finishOutcome = .failure(DownloadEngineError.badStatus(http.statusCode)) }
             return
         }
         if entry.cancellation.isCancelled {
             try? FileManager.default.removeItem(at: location)
-            lock.withLock { entry.finishOutcome = .failure(DownloadEngineError.cancelled) }
+            stateLock.withLock { entry.finishOutcome = .failure(DownloadEngineError.cancelled) }
             return
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
         do {
             try? FileManager.default.removeItem(at: entry.targetURL)
             try FileManager.default.moveItem(at: location, to: entry.targetURL)
-            lock.withLock { entry.finishOutcome = .success(size) }
+            stateLock.withLock { entry.finishOutcome = .success(size) }
         } catch {
-            lock.withLock { entry.finishOutcome = .failure(error) }
+            stateLock.withLock { entry.finishOutcome = .failure(error) }
         }
     }
 
@@ -1185,7 +1200,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         var cancellation: CancellationFlag?
         var resumeDataToWrite: (data: Data, url: URL)?
 
-        lock.lock()
+        stateLock.lock()
         if let entry = entries[task.taskIdentifier] {
             // 若因系统中断或网络错误附带了续传数据，取出后在锁外落盘避免持锁执行磁盘 I/O。
             if let saveURL = entry.resumeSaveURL,
@@ -1206,7 +1221,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
                 entries.removeValue(forKey: task.taskIdentifier)
             }
         }
-        lock.unlock()
+        stateLock.unlock()
 
         if let resumeDataToWrite {
             try? resumeDataToWrite.data.write(to: resumeDataToWrite.url, options: .atomic)
@@ -1220,7 +1235,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        let handler: (() -> Void)? = lock.withLock {
+        let handler: (() -> Void)? = stateLock.withLock {
             let current = backgroundCompletionHandler
             backgroundCompletionHandler = nil
             return current

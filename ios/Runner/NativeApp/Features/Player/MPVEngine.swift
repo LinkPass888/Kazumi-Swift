@@ -394,8 +394,7 @@ final class MPVEngine {
             }
         } log: { [weak self] message in
             Task { @MainActor in self?.emitSanitizedLog(message) }
-        }
-        pump.onCommandReply = { [weak self] id, error, rawFrame, eventAt, copiedAt, window in
+        } onCommandReply: { [weak self] id, error, rawFrame, eventAt, copiedAt, window in
             Task { @MainActor in
                 guard let self, self.eventPumpGeneration == generation else { return }
                 self.recordPictureInPictureReply(
@@ -409,8 +408,7 @@ final class MPVEngine {
                     error: error
                 )
             }
-        }
-        pump.onPictureInPictureStatistics = { [weak self] window in
+        } onPictureInPictureStatistics: { [weak self] window in
             Task { @MainActor in
                 guard let self, self.eventPumpGeneration == generation,
                       self.pictureInPictureFrameFeedActive,
@@ -1450,8 +1448,10 @@ final class MPVEventPump: @unchecked Sendable {
     private let onLog: @Sendable (String) -> Void
     /// 异步命令的回执：`(reply_userdata, 错误码)`，错误码 >= 0 就是成了。
     /// 走 mpv 自己的线程，进来先跳回主线程再唤醒等待者。
-    var onCommandReply: (@Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void)?
-    var onPictureInPictureStatistics: (@Sendable (UInt64) -> Void)?
+    /// 两个回调都和 onSnapshot 一样在 init 时定死：赋值在主线程、调用在事件队列，
+    /// 做成 `let` 就没有跨线程读写，不靠「start 前赋值、之后不再改」的约定。
+    private let onCommandReply: @Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void
+    private let onPictureInPictureStatistics: @Sendable (UInt64) -> Void
     private var running = false
     private var ticker: DispatchSourceTimer?
     // All timer/mode/statistics state is confined to the existing event queue.
@@ -1499,11 +1499,15 @@ final class MPVEventPump: @unchecked Sendable {
     init(
         mpv: OpaquePointer,
         onSnapshot: @escaping @Sendable (MPVSnapshot) -> Void,
-        log: @escaping @Sendable (String) -> Void
+        log: @escaping @Sendable (String) -> Void,
+        onCommandReply: @escaping @Sendable (UInt64, Int32, MPVRawFrame?, Double, Double, UInt64) -> Void,
+        onPictureInPictureStatistics: @escaping @Sendable (UInt64) -> Void
     ) {
         self.mpv = mpv
         self.onSnapshot = onSnapshot
         onLog = log
+        self.onCommandReply = onCommandReply
+        self.onPictureInPictureStatistics = onPictureInPictureStatistics
         queue.setSpecific(key: Self.queueKey, value: ObjectIdentifier(queue))
     }
 
@@ -1766,7 +1770,7 @@ final class MPVEventPump: @unchecked Sendable {
                 pipLastSummaryAt = now
                 reportPictureInPictureDrainStatistics(final: false)
                 reportPictureInPictureReferenceErrors(final: false)
-                onPictureInPictureStatistics?(pipWindowGeneration)
+                onPictureInPictureStatistics(pipWindowGeneration)
             }
         }
         while true {
@@ -1873,7 +1877,7 @@ final class MPVEventPump: @unchecked Sendable {
                     rawFrame = MPVRawFrame(node: reply.pointee.result)
                 }
                 let copiedAt = ProcessInfo.processInfo.systemUptime
-                onCommandReply?(
+                onCommandReply(
                     event.pointee.reply_userdata, event.pointee.error, rawFrame,
                     eventAt, copiedAt, pictureInPictureFrameFeedActive ? pipWindowGeneration : 0
                 )

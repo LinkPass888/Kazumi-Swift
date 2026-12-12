@@ -95,14 +95,13 @@ final class SyncplayManager {
             port: port,
             username: user,
             room: trimmedRoom,
-            password: password?.isEmpty == false ? password : nil
-        )
-
-        newClient.onEvent = { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handleClientEvent(event)
+            password: password?.isEmpty == false ? password : nil,
+            onEvent: { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.handleClientEvent(event)
+                }
             }
-        }
+        )
 
         client = newClient
         newClient.connect()
