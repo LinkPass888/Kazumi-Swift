@@ -21,6 +21,7 @@ final class PluginCookieStore: @unchecked Sendable {
         var domain: String
         var path: String
         var isSecure: Bool? = nil
+        var expires: Date? = nil
     }
 
     /// 落盘用：Cookie 与 UA 一起存，重启后登录态还在。
@@ -116,6 +117,33 @@ final class PluginCookieStore: @unchecked Sendable {
         )
     }
 
+    /// 规则请求响应里的 Set-Cookie 回存：站点轮换 session 时跟上，
+    /// 过期/删除（Max-Age=0、Expires 已过）则从 jar 移除。
+    func saveFromResponse(pluginName: String, cookies: [Cookie]) {
+        guard !cookies.isEmpty else { return }
+        lock.lock()
+        var jar = jars[pluginName] ?? []
+        let now = Date()
+        for raw in cookies {
+            var cookie = raw
+            cookie.domain = Self.normalizedDomain(cookie.domain)
+            let index = jar.firstIndex(where: {
+                $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path
+            })
+            if let expires = cookie.expires, expires <= now {
+                if let index { jar.remove(at: index) }
+            } else if let index {
+                jar[index] = cookie
+            } else {
+                jar.append(cookie)
+            }
+        }
+        jars[pluginName] = jar.isEmpty ? nil : jar
+        let snapshot = Snapshot(jars: jars, userAgents: userAgents)
+        lock.unlock()
+        persist(snapshot)
+    }
+
     // MARK: - 落盘
 
     /// 登录态要跨重启（LP 5427「解决部分规则需要登录才能播放」）：
@@ -171,7 +199,10 @@ final class PluginCookieStore: @unchecked Sendable {
     func hasCookies(pluginName: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return !(jars[pluginName]?.isEmpty ?? true)
+        let now = Date()
+        return jars[pluginName]?.contains { cookie in
+            cookie.expires.map { $0 > now } ?? true
+        } ?? false
     }
 
     func cookies(pluginName: String, url: String) -> [Cookie] {
@@ -183,7 +214,9 @@ final class PluginCookieStore: @unchecked Sendable {
         let jar = jars[pluginName]
         lock.unlock()
         guard let jar else { return [] }
+        let now = Date()
         return jar.filter { cookie in
+            if let expires = cookie.expires, expires <= now { return false }
             if cookie.isSecure == true, !isHTTPS { return false }
             // 写入与恢复阶段已统一归一化 domain（去前导点、转小写），此处直接比对。
             let domain = cookie.domain

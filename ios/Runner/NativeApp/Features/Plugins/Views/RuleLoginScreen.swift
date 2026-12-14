@@ -206,7 +206,8 @@ private struct RuleLoginWebView: UIViewRepresentable {
                         value: $0.value,
                         domain: $0.domain,
                         path: $0.path,
-                        isSecure: $0.isSecure
+                        isSecure: $0.isSecure,
+                        expires: $0.expiresDate
                     )
                 }
                 // 用 WebView 真正发出去的 UA，站点绑定指纹时才对得上。

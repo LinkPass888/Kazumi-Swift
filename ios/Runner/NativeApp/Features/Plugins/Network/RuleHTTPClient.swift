@@ -138,6 +138,31 @@ final class RuleHTTPClient: RuleRequestExecutor, @unchecked Sendable {
         guard let httpResponse = response as? HTTPURLResponse else {
             return body
         }
+        if request.includeCookies {
+            var headerFields: [String: String] = [:]
+            for (key, value) in httpResponse.allHeaderFields {
+                headerFields[String(describing: key)] = String(describing: value)
+            }
+            let responseCookies = HTTPCookie.cookies(
+                withResponseHeaderFields: headerFields,
+                for: httpResponse.url ?? url
+            )
+            if !responseCookies.isEmpty {
+                cookies.saveFromResponse(
+                    pluginName: config.pluginName,
+                    cookies: responseCookies.map {
+                        PluginCookieStore.Cookie(
+                            name: $0.name,
+                            value: $0.value,
+                            domain: $0.domain,
+                            path: $0.path,
+                            isSecure: $0.isSecure,
+                            expires: $0.expiresDate
+                        )
+                    }
+                )
+            }
+        }
         guard (200..<300).contains(httpResponse.statusCode) else {
             var headerFields: [String: String] = [:]
             for (key, value) in httpResponse.allHeaderFields {
