@@ -500,6 +500,7 @@ final class MPVEngine {
 
     private func startLoad(_ request: MPVPlaybackRequest) {
         currentSource = request
+        isLocalFile = request.url.isFileURL && !HLSPlaylist.isSniffedFile(request.url)
         applySourceHeaders(request)
         // FFmpeg 从本地文件继承的白名单只有 file、crypto、data，临时清单的网络分片要显式放行。
         // 直接设置解复用选项，用引号保住白名单里的逗号，不再套进 loadfile 的另一层键值列表。
@@ -755,6 +756,9 @@ final class MPVEngine {
     }
 
     /// 已缓冲到的位置（进度条的缓冲段）。读不到就返回 0。
+    /// 当前播放是不是本地文件（嗅探清单落盘的临时文件不算，分片仍走网络）。
+    private(set) var isLocalFile = false
+
     var playableTime: Double {
         guard let handle else { return 0 }
         var value = Double(0)

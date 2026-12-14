@@ -330,6 +330,11 @@ final class PlayerSurfaceModel {
     /// 从内核读一次已缓冲位置（进度条的缓冲段用）；读不到就保持原值。
     func refreshBufferedTime() {
         guard let engine else { return }
+        // 本地文件整段可 seek，缓冲段直接画满，别让灰条误导成没加载完。
+        if engine.isLocalFile {
+            if duration > 0 { bufferedTime = duration }
+            return
+        }
         let value = engine.playableTime
         guard value.isFinite, value > 0 else { return }
         bufferedTime = value
