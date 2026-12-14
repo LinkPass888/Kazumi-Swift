@@ -249,6 +249,10 @@ final class MPVEngine {
     private var firstFrameLoadID: UInt64 = 0
     /// 当前媒体地址与请求头。断流自愈要复用同一组参数，不能只记裸 URL。
     private var currentSource: MPVPlaybackRequest?
+    /// 清单预取的代号：快速换集时旧预取回来不能盖掉新一集。
+    private var loadGeneration: UInt64 = 0
+    /// 当前代理。预取走 URLSession、不认这个代理，设了代理就跳过预取直连内核。
+    private var proxyURL: String?
 
     /// 已下发、还没回执的异步命令。
     private var pendingCommands: [UInt64: CommandRequest] = [:]
@@ -461,6 +465,40 @@ final class MPVEngine {
     /// 换集 / 首次起播。UA 与 Referer 规则站点校验，缺一不可。
     func load(_ request: MPVPlaybackRequest) {
         guard handle != nil else { return }
+        loadGeneration &+= 1
+        // 远程 m3u8 先用系统网络栈拉清单落盘：服务器用 brotli/zstd 压清单时
+        // 内核 FFmpeg 解不开。预取失败回退原始地址，别挡能播的源。
+        if proxyURL == nil,
+           let scheme = request.url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           request.url.pathExtension.lowercased() == "m3u8" {
+            let generation = loadGeneration
+            Task { [weak self] in
+                let resolved: MPVPlaybackRequest
+                do {
+                    let file = try await HLSPlaylist.prefetch(
+                        url: request.url,
+                        referer: request.referer,
+                        userAgent: request.userAgent,
+                        cookie: request.cookie
+                    )
+                    resolved = MPVPlaybackRequest(
+                        url: file, referer: request.referer,
+                        userAgent: request.userAgent, cookie: request.cookie
+                    )
+                    KazumiLogBuffer.player("清单已预取落盘（防 brotli/zstd 压缩清单）")
+                } catch {
+                    resolved = request
+                    KazumiLogBuffer.player("清单预取失败，回退直连：\(error.localizedDescription)")
+                }
+                guard let self, self.loadGeneration == generation, self.handle != nil else { return }
+                self.startLoad(resolved)
+            }
+            return
+        }
+        startLoad(request)
+    }
+
+    private func startLoad(_ request: MPVPlaybackRequest) {
         currentSource = request
         applySourceHeaders(request)
         // FFmpeg 从本地文件继承的白名单只有 file、crypto、data，临时清单的网络分片要显式放行。
@@ -515,7 +553,16 @@ final class MPVEngine {
     /// 不重开文件、不改播放意图，避免用户暂停时被从头拉起。
     func updatePlaybackRequest(_ request: MPVPlaybackRequest) {
         guard handle != nil else { return }
-        currentSource = request
+        // 当前放的是预取落盘的清单时，请求头刷新不能把地址换回远程压缩清单，
+        // 不然断流恢复会重新撞上解不开的压缩。只换头、留本地清单地址。
+        if let current = currentSource, HLSPlaylist.isSniffedFile(current.url) {
+            currentSource = MPVPlaybackRequest(
+                url: current.url, referer: request.referer,
+                userAgent: request.userAgent, cookie: request.cookie
+            )
+        } else {
+            currentSource = request
+        }
         applySourceHeaders(request, logStart: false)
     }
 
@@ -573,7 +620,8 @@ final class MPVEngine {
     /// 返回 false 表示本次根本没有提交命令；模型不能提前消耗恢复额度或清就绪态。
     @discardableResult
     func recoverFromStall(at time: Double) -> Bool {
-        guard let source = currentSource, handle != nil, !source.url.isFileURL else { return false }
+        guard let source = currentSource, handle != nil,
+              !source.url.isFileURL || HLSPlaylist.isSniffedFile(source.url) else { return false }
         applySourceHeaders(source)
         return beginLoad(at: time, isRecovery: true)
     }
@@ -1185,6 +1233,7 @@ final class MPVEngine {
         // 挂起的取帧任务恢复时立即看到 handle == nil，且主线程无需同步等待 mpv 线程退出。
         kernelGeneration &+= 1
         eventPumpGeneration &+= 1
+        loadGeneration &+= 1
         let detachedPump = pump
         pump = nil
         let detachedHandle = handle.map(SendableMPVHandle.init)
@@ -1230,6 +1279,7 @@ final class MPVEngine {
     /// 所以只能由调用方交进来。
     /// 这个选项是运行期可改的，正在放的那一集改了设置也会对后续请求生效。
     func setProxy(_ url: String?) {
+        proxyURL = url
         guard let handle else { return }
         let value = url ?? ""
         let status = mpv_set_property_string(handle, "http-proxy", value)
