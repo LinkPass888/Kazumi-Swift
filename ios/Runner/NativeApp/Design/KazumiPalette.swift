@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 enum KazumiPalette {
     /// 强调色。
@@ -27,6 +28,22 @@ enum KazumiPalette {
         accent(for: scheme, theme: KazumiThemeColor.current)
     }
 
+    /// 给 `.tint` 用的动态强调色。
+    ///
+    /// 菜单式 Picker 这类 UIKit 背书的控件，tint 是静态色时切深浅色不会
+    /// 实时刷新，要退出页面重进才变（LP 2026-12-16 报）。动态色由 trait
+    /// collection 解析，窗口风格已由 `kazumiWindowStyle` 与主题模式同步，
+    /// 明暗档位与 `accent(for:)` 一致；换配色时仍靠 AppRoot 重算 tint。
+    @MainActor
+    static var accentTint: Color {
+        let theme = KazumiThemeColor.current
+        return Color(uiColor: UIColor { traits in
+            KazumiThemeColor.color(
+                traits.userInterfaceStyle == .dark ? theme.darkPrimary : theme.lightPrimary
+            )
+        })
+    }
+
     /// 指定一套配色（不跟随当前设置）的强调色：设置页那排色块用。
     @MainActor
     static func accent(for scheme: ColorScheme, theme: KazumiThemeColor) -> Color {
@@ -43,20 +60,6 @@ enum KazumiPalette {
     static func onAccent(for scheme: ColorScheme) -> Color {
         let theme = KazumiThemeColor.current
         return KazumiThemeColor.swiftUIColor(theme.onPrimary(dark: scheme == .dark))
-    }
-
-    /// secondaryContainer：时间表胶囊、星期选择器、追番分类标签的底色。
-    @MainActor
-    static func secondaryContainer(for scheme: ColorScheme) -> Color {
-        let tone = KazumiThemeColor.current.secondaryTone(dark: scheme == .dark)
-        return KazumiThemeColor.swiftUIColor(tone.container)
-    }
-
-    /// onSecondaryContainer：上面那些胶囊里的文字与图标颜色。
-    @MainActor
-    static func onSecondaryContainer(for scheme: ColorScheme) -> Color {
-        let tone = KazumiThemeColor.current.secondaryTone(dark: scheme == .dark)
-        return KazumiThemeColor.swiftUIColor(tone.onContainer)
     }
 
     /// 页面背景：LP 3482 要纯白（原来浅色是 #FAFAFC 近白）。

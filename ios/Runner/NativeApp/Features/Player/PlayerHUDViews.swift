@@ -304,6 +304,8 @@ struct PlayerSkipSecondsDialog: View {
                         Spacer(minLength: 0)
                         Button("确定") { commit() }
                             .buttonStyle(.borderedProminent)
+                            .tint(KazumiPalette.accent(for: .dark))
+                            .foregroundStyle(KazumiPalette.onAccent(for: .dark))
                     }
                 }
                 .padding(20)

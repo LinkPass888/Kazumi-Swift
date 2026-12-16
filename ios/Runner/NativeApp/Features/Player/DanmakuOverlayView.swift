@@ -527,7 +527,11 @@ final class DanmakuOverlayView: UIView {
         // seek 后弹幕重同步行为不变。
         let inRateChangeGrace = stamp - rateChangeStamp < 1.2
             && abs(drift) <= rateChangeDriftBudget
-        if abs(drift) > 0.25 && !inRateChangeGrace {
+        // 硬对齐阈值随倍速缩放：高倍速下采样量化误差的播放秒数更大，
+        // 固定 0.25 秒容易把正常抖动误判成 seek 硬对齐（借 Jellume
+        // 的 0.5×倍速口径，这里保持原有 0.25 基数只乘倍速）。
+        let hardAlignThreshold = 0.25 * max(1, playbackRate)
+        if abs(drift) > hardAlignThreshold && !inRateChangeGrace {
             smoothTime = target
         } else if inRateChangeGrace {
             let correction = max(-0.6, min(0.6, drift * 1.5))

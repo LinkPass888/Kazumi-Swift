@@ -78,6 +78,7 @@ struct SyncProgressDialog: View {
                         Spacer(minLength: 0)
                         Button("关闭") { onClose() }
                             .buttonStyle(.borderedProminent)
+                            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                     }
                 }
             }

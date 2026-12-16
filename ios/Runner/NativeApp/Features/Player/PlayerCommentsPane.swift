@@ -11,6 +11,8 @@ import SwiftUI
 
 /// 评论页：默认当集（无整部番），选集与排序菜单锁住自然宽度不截字，条数紧凑单行显示。
 struct PlayerCommentsPane: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var model: PlayerCommentsModel
     var episodeCount: Int
     var onSelectEpisode: (Int) -> Void
@@ -100,6 +102,7 @@ struct PlayerCommentsPane: View {
                             .padding(.horizontal, 24)
                         Button("重新加载") { onReload() }
                             .buttonStyle(.borderedProminent)
+                            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                             .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

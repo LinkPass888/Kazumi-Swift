@@ -11090,12 +11090,142 @@
         }
       }
     },
+    "系统蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統藍"
+          }
+        }
+      }
+    },
+    "系统绿": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統綠"
+          }
+        }
+      }
+    },
+    "系统靛蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統靛藍"
+          }
+        }
+      }
+    },
+    "系统橙": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統橙"
+          }
+        }
+      }
+    },
+    "系统粉": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統粉"
+          }
+        }
+      }
+    },
+    "系统紫": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統紫"
+          }
+        }
+      }
+    },
+    "系统红": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統紅"
+          }
+        }
+      }
+    },
+    "系统青": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統青"
+          }
+        }
+      }
+    },
+    "系统天蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統天藍"
+          }
+        }
+      }
+    },
+    "系统薄荷": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統薄荷"
+          }
+        }
+      }
+    },
+    "系统黄": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統黃"
+          }
+        }
+      }
+    },
     "网络好像不太顺，点一下重新加载。": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
             "value": "網路好像不太順，點一下重新載入。"
+          }
+        }
+      }
+    },
+    "当前镜像可能不可用，请更换镜像或检查网络。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前鏡像可能無法使用，請更換鏡像或檢查網路。"
+          }
+        }
+      }
+    },
+    "%@加载失败。当前镜像可能不可用，请更换镜像或检查网络。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@載入失敗。目前鏡像可能無法使用，請更換鏡像或檢查網路。"
           }
         }
       }
@@ -15255,6 +15385,96 @@
           "stringUnit": {
             "state": "translated",
             "value": "閱讀簡介"
+          }
+        }
+      }
+    },
+    "时间表与榜单加速": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時間表與榜單加速"
+          }
+        }
+      }
+    },
+    "搜索加速": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋加速"
+          }
+        }
+      }
+    },
+    "公益镜像": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公益鏡像"
+          }
+        }
+      }
+    },
+    "推荐公益镜像": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推薦公益鏡像"
+          }
+        }
+      }
+    },
+    "官方 api.bgm.tv": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方 api.bgm.tv"
+          }
+        }
+      }
+    },
+    "官方 next.bgm.tv": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方 next.bgm.tv"
+          }
+        }
+      }
+    },
+    "Bangumi 拒绝访问：%@": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bangumi 拒絕存取：%@"
+          }
+        }
+      }
+    },
+    "Bangumi 标记看过失败：%@": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bangumi 標記看過失敗：%@"
+          }
+        }
+      }
+    },
+    "评论、开启 NSFW 后的搜索、受限条目与收藏同步始终直连官方，不经过镜像。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "評論、開啟 NSFW 後的搜尋、受限條目與收藏同步始終直連官方，不經過鏡像。"
           }
         }
       }

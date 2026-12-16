@@ -65,6 +65,52 @@ enum HLSPlaylist {
         return result
     }
 
+    /// 远程清单先用系统网络栈拉下来落盘再喂内核：服务器把清单用 brotli/zstd
+    /// 压缩时 FFmpeg 解不开（只认 gzip），URLSession 能解。主列表先挑最高码率
+    /// 子列表再拉子列表，不然子列表还是压缩的。点播清单是静态的，落盘快照
+    /// 不影响播放；分片仍由内核直连。拉不到或内容不是清单就抛错，调用方
+    /// 回退到原始地址直连，别把能播的源挡在外面。
+    static func prefetch(
+        url: URL,
+        referer: String?,
+        userAgent: String?,
+        cookie: String?
+    ) async throws -> URL {
+        var current = url
+        // 主列表 -> 子列表最多跳两层，防清单互相引用死循环。
+        for _ in 0..<3 {
+            let text = try await fetchText(current, referer: referer, userAgent: userAgent, cookie: cookie)
+            guard text.contains("#EXTM3U") else { throw URLError(.cannotParseResponse) }
+            if let variant = bestVariant(from: text, baseURL: current) {
+                current = variant
+                continue
+            }
+            return try writeSniffedFile(text, baseURL: current)
+        }
+        throw URLError(.cannotParseResponse)
+    }
+
+    private static func fetchText(
+        _ url: URL,
+        referer: String?,
+        userAgent: String?,
+        cookie: String?
+    ) async throws -> String {
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        if let referer, !referer.isEmpty { request.setValue(referer, forHTTPHeaderField: "Referer") }
+        if let userAgent, !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        if let cookie, !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        // 不手动设 Accept-Encoding：设了系统就不再自动解压，br/zstd 会原样回来。
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return text
+    }
+
     /// 主列表里码率最高的那条子列表地址。
     static func bestVariant(from text: String, baseURL: URL) -> URL? {
         var best: (bandwidth: Int, url: URL)?

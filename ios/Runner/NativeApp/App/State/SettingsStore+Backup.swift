@@ -75,6 +75,9 @@ extension SettingsStore {
         "onboardingAgreementVersion",
         "shortcutDialogShown",
         SettingsKey.skippedAppUpdateVersion,
+        // 旧版加速开关只作迁移读取：导出不再带它，免得和新三项对不上；
+        // 导入旧备份时 applyBackup 仍直接读它做迁移，不受这里影响。
+        SettingsKey.enableBangumiProxy,
     ]
 
     /// 动态键名（按番剧 id 存的搜索历史等）同样不参与备份。
@@ -145,6 +148,9 @@ extension SettingsStore {
             SettingsKey.downloadDanmaku,
             SettingsKey.defaultStartupPage,
             SettingsKey.enableBangumiProxy,
+            SettingsKey.bangumiSubjectRoute,
+            SettingsKey.bangumiTimelineRoute,
+            SettingsKey.bangumiSearchRoute,
             SettingsKey.rulesMirror,
             SettingsKey.useSystemProxy,
             SettingsKey.imageAcceleration,
@@ -217,7 +223,9 @@ extension SettingsStore {
             (SettingsKey.downloadParallelEpisodes, .int(downloadParallelEpisodes)),
             (SettingsKey.downloadDanmaku, .bool(downloadDanmaku)),
             (SettingsKey.defaultStartupPage, .string(defaultStartupPage)),
-            (SettingsKey.enableBangumiProxy, .bool(enableBangumiProxy)),
+            (SettingsKey.bangumiSubjectRoute, .string(bangumiSubjectRoute.rawValue)),
+            (SettingsKey.bangumiTimelineRoute, .string(bangumiTimelineRoute.rawValue)),
+            (SettingsKey.bangumiSearchRoute, .string(bangumiSearchRoute.rawValue)),
             (SettingsKey.meteredNetworkLimit, .bool(meteredNetworkLimit)),
             (SettingsKey.updateNotificationEnabled, .bool(updateNotificationEnabled)),
             (SettingsKey.selectedPluginIndex, .int(selectedPluginIndex)),
@@ -288,6 +296,18 @@ extension SettingsStore {
             result[key] = value
         }
         return result
+    }
+
+    /// 备份里一项加速线路的原始值校验：认不出或不在该类能选范围里就当没带，
+    /// 不让一份写坏的备份把线路设成提供不了这类服务的域名。
+    private func restoredRoute(
+        _ raw: String?,
+        service: BangumiServiceClass
+    ) -> BangumiRoute? {
+        guard let raw, let route = BangumiRoute(rawValue: raw),
+              service.routes.contains(route)
+        else { return nil }
+        return route
     }
 
     /// 从备份里恢复设置，返回真正恢复的项数。
@@ -520,8 +540,27 @@ extension SettingsStore {
             defaultStartupPage = text
             restored += 1
         }
-        if let flag = value(SettingsKey.enableBangumiProxy)?.boolValue {
-            enableBangumiProxy = flag
+        // 访问加速三项：新备份带新键就按新键（逐项校验能选范围）；
+        // 旧备份只有旧开关时按迁移口径落三项。两边都没有就不动当前选择。
+        let restoredSubject = restoredRoute(
+            value(SettingsKey.bangumiSubjectRoute)?.stringValue, service: .subject
+        )
+        let restoredTimeline = restoredRoute(
+            value(SettingsKey.bangumiTimelineRoute)?.stringValue, service: .timeline
+        )
+        let restoredSearch = restoredRoute(
+            value(SettingsKey.bangumiSearchRoute)?.stringValue, service: .search
+        )
+        if restoredSubject != nil || restoredTimeline != nil || restoredSearch != nil {
+            if let restoredSubject { bangumiSubjectRoute = restoredSubject }
+            if let restoredTimeline { bangumiTimelineRoute = restoredTimeline }
+            if let restoredSearch { bangumiSearchRoute = restoredSearch }
+            restored += 1
+        } else if let flag = value(SettingsKey.enableBangumiProxy)?.boolValue {
+            let migrated = BangumiAccelerationRoutes.migrated(legacyMirrorEnabled: flag)
+            bangumiSubjectRoute = migrated.subject
+            bangumiTimelineRoute = migrated.timeline
+            bangumiSearchRoute = migrated.search
             restored += 1
         }
         if let text = value(SettingsKey.rulesMirror)?.stringValue,

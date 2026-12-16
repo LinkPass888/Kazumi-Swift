@@ -744,6 +744,7 @@ struct DanmakuSettingsScreen: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                     .disabled(isDanmakuAPITesting)
                 }
                 .listRowBackground(rowBackground)
@@ -1427,6 +1428,17 @@ struct ThemeSettingsScreen: View {
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
+            // Camo 2599：段已经叫「启动」，行里不再说一遍启动。
+            Section("启动") {
+                Group {
+                    Picker("打开时进入", selection: startupBinding) {
+                        ForEach(Self.startupPages, id: \.value) { page in
+                            Text(page.title).tag(page.value)
+                        }
+                    }
+                }
+                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+            }
             // Colo 2595：显示效果一段装「屏幕上多显示点什么」的那几项。
             Section("显示效果") {
                 Group {
@@ -1461,17 +1473,6 @@ struct ThemeSettingsScreen: View {
                             Text("关闭后时间表的星期换成普通标签栏")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
-            }
-            // Camo 2599：段已经叫「启动」，行里不再说一遍启动。
-            Section("启动") {
-                Group {
-                    Picker("打开时进入", selection: startupBinding) {
-                        ForEach(Self.startupPages, id: \.value) { page in
-                            Text(page.title).tag(page.value)
                         }
                     }
                 }
@@ -1562,27 +1563,23 @@ struct NetworkSettingsScreen: View {
 
     var body: some View {
         Form {
-            // 一段三行照原版 NetworkMirrorSettings：番剧条目、图片、规则仓库镜像
-            // （镜像放最后，Colo 规格 2026-11-02；LP 6225）。
+            // 访问加速五项同款展开菜单：Bangumi 按服务能力分三类
+            // （条目 / 时间表与榜单 / 搜索），图片与规则仓库照旧排在后面。
             Section {
                 Group {
-                    Picker("番剧条目加速", selection: bangumiAccelerationBinding) {
-                        Text("直连").tag(false)
-                        Text("镜像").tag(true)
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("图片加速", selection: imageAccelerationBinding) {
-                        Text("直连").tag(ImageAcceleration.direct.rawValue)
-                        Text("镜像").tag(ImageAcceleration.mirror.rawValue)
-                    }
-                    .pickerStyle(.menu)
-
+                    BangumiSubjectAccelerationMenu(asListRows: true)
+                    BangumiTimelineAccelerationMenu(asListRows: true)
+                    BangumiSearchAccelerationMenu(asListRows: true)
+                    ImageAccelerationMenu(asListRows: true)
                     RulesMirrorMenu(asListRows: true)
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             } header: {
                 Text("访问加速")
+            } footer: {
+                // 评论与带令牌请求不在上面任何一项里，写明免得用户以为选了镜像就全走镜像。
+                Text("评论、开启 NSFW 后的搜索、受限条目与收藏同步始终直连官方，不经过镜像。")
+                    .foregroundStyle(.secondary)
             }
 
             // 代理这一段照 main（LP 5342）：开关一行，地址一整串。
@@ -1650,6 +1647,7 @@ struct NetworkSettingsScreen: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                         .disabled(isProxyTesting)
                     }
                 }
@@ -1690,20 +1688,6 @@ struct NetworkSettingsScreen: View {
             }
         }
         .animation(.snappy, value: banner != nil)
-    }
-
-    private var bangumiAccelerationBinding: Binding<Bool> {
-        Binding(
-            get: { settings.enableBangumiProxy },
-            set: { settings.enableBangumiProxy = $0 }
-        )
-    }
-
-    private var imageAccelerationBinding: Binding<String> {
-        Binding(
-            get: { settings.imageAcceleration },
-            set: { settings.imageAcceleration = $0 }
-        )
     }
 
     /// 开关：还没测通过的代理不让打开（照 main 的 `_setProxyEnabled`）。

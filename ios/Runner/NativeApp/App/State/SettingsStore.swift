@@ -286,8 +286,14 @@ enum SettingsKey {
     /// 追番页「在看」列表记住的排序，存 `CollectSort.rawValue`，默认 `updateTime`。
     /// 切分类不写这个键：它只记「在看」里选的排序。
     static let librarySort = "librarySort"
-    /// Bangumi 加速（镜像）开关，沿用原版 `SettingsKeys.enableBangumiProxy` 的键名。
+    /// 旧版 Bangumi 加速开关（原版 `SettingsKeys.enableBangumiProxy`）。
+    /// 现在只作迁移读取：新三项键缺失时按它落位，不再写入。
     static let enableBangumiProxy = "enableBangumiProxy"
+    /// 访问加速三项，存 `BangumiRoute.rawValue`。
+    /// 番剧条目（v0 公开接口）/ 时间表与榜单（p1 与热门季度缓存）/ 搜索（搜索 POST）。
+    static let bangumiSubjectRoute = "bangumiSubjectRoute"
+    static let bangumiTimelineRoute = "bangumiTimelineRoute"
+    static let bangumiSearchRoute = "bangumiSearchRoute"
     /// 启动时检查应用更新，沿用原版 `SettingsKeys.autoUpdate` 的键名。
     static let autoUpdate = "autoUpdate"
     static let skippedAppUpdateVersion = "skippedAppUpdateVersion"
@@ -841,12 +847,37 @@ final class SettingsStore {
         didSet { persist(librarySort, SettingsKey.librarySort) }
     }
 
-    /// 是否走 Bangumi 镜像加速（对应原版 `enableBangumiProxy`）。
-    var enableBangumiProxy: Bool {
+    /// 番剧条目加速线路（v0 公开接口：详情 / 关联 / 角色 / 制作人员 / 剧集）。
+    var bangumiSubjectRoute: BangumiRoute {
         didSet {
-            persist(enableBangumiProxy, SettingsKey.enableBangumiProxy)
-            BangumiAcceleration.mode = enableBangumiProxy ? .mirror : .direct
+            persist(bangumiSubjectRoute.rawValue, SettingsKey.bangumiSubjectRoute)
+            syncBangumiRoutes()
         }
+    }
+
+    /// 时间表与榜单加速线路（p1 日历 / 趋势 / 条目详情与热门季度缓存）。
+    var bangumiTimelineRoute: BangumiRoute {
+        didSet {
+            persist(bangumiTimelineRoute.rawValue, SettingsKey.bangumiTimelineRoute)
+            syncBangumiRoutes()
+        }
+    }
+
+    /// 搜索加速线路（搜索 / 收藏榜 / 综合排名的无令牌 POST；带令牌永远直连）。
+    var bangumiSearchRoute: BangumiRoute {
+        didSet {
+            persist(bangumiSearchRoute.rawValue, SettingsKey.bangumiSearchRoute)
+            syncBangumiRoutes()
+        }
+    }
+
+    /// 三项选择同步进请求层读的那份进程内状态，改完当场生效、不等重启。
+    private func syncBangumiRoutes() {
+        BangumiAcceleration.routes = BangumiAccelerationRoutes(
+            subject: bangumiSubjectRoute,
+            timeline: bangumiTimelineRoute,
+            search: bangumiSearchRoute
+        )
     }
 
     /// 启动时检查应用更新（对应原版 `autoUpdate`，默认开启）。
@@ -1058,9 +1089,24 @@ final class SettingsStore {
         downloadDanmaku = Self.read(defaults, SettingsKey.downloadDanmaku, true)
         defaultStartupPage = Self.read(defaults, SettingsKey.defaultStartupPage, "/tab/popular/")
         librarySort = Self.read(defaults, SettingsKey.librarySort, "updateTime")
-        // LP 5063：番剧条目和图片两处默认都改走镜像。只有全新安装会用到这个默认值，
-        // 已经存在机器上的设置不会被改（用户自己选过就尊重他的选择）。
-        enableBangumiProxy = Self.read(defaults, SettingsKey.enableBangumiProxy, true)
+        // 访问加速三项：新键优先且必须在该类能选的范围里；缺键或值不对时
+        // 按旧开关迁移（开着或新装默认走镜像那套，关着全直连）。
+        // 旧键只在这里读一次，之后只写新键。
+        let legacyRoutes = BangumiAccelerationRoutes.migrated(
+            legacyMirrorEnabled: Self.read(defaults, SettingsKey.enableBangumiProxy, true)
+        )
+        bangumiSubjectRoute = Self.readRoute(
+            defaults, SettingsKey.bangumiSubjectRoute,
+            service: .subject, fallback: legacyRoutes.subject
+        )
+        bangumiTimelineRoute = Self.readRoute(
+            defaults, SettingsKey.bangumiTimelineRoute,
+            service: .timeline, fallback: legacyRoutes.timeline
+        )
+        bangumiSearchRoute = Self.readRoute(
+            defaults, SettingsKey.bangumiSearchRoute,
+            service: .search, fallback: legacyRoutes.search
+        )
         autoUpdateCheck = Self.read(defaults, SettingsKey.autoUpdate, true)
         skippedAppUpdateVersion = Self.read(defaults, SettingsKey.skippedAppUpdateVersion, "")
         checkPluginUpdateOnStartup = Self.read(defaults, SettingsKey.checkPluginUpdateOnStartup, true)
@@ -1069,10 +1115,10 @@ final class SettingsStore {
         syncPlayPassword = Self.read(defaults, SettingsKey.syncPlayPassword, "")
         syncPlayUsername = Self.read(defaults, SettingsKey.syncPlayUsername, "")
         lastDLNAAddress = Self.read(defaults, SettingsKey.lastDLNAAddress, "")
-        // 加速方式在全部存储属性初始化完成后再同步到全局开关。
-        BangumiAcceleration.mode = enableBangumiProxy ? .mirror : .direct
+        // 加速线路在全部存储属性初始化完成后再同步到请求层。
+        syncBangumiRoutes()
         // 网络那几项同样要补一次：init 里赋初值不触发 didSet，
-        // 不补的话冷启动后镜像开关、代理、图片加速都还是默认值。
+        // 不补的话冷启动后规则镜像、代理、图片加速都还是默认值。
         let selectedMirror = RulesMirror(rawValue: rulesMirror) ?? .ghProxy
         RulesRepoClient.mirror.withLock { $0 = selectedMirror }
         KazumiNetworkPolicy.imageAcceleration =
@@ -1296,6 +1342,21 @@ final class SettingsStore {
 
     private static func read<Value>(_ defaults: UserDefaults, _ key: String, _ fallback: Value) -> Value {
         defaults.object(forKey: SettingsKey.keyPrefix + key) as? Value ?? fallback
+    }
+
+    /// 读一项加速线路：存的值必须在这一类能选的范围里，
+    /// 缺键、认不出或越界（比如搜索存了 kazumi）都落迁移给的回退值。
+    private static func readRoute(
+        _ defaults: UserDefaults,
+        _ key: String,
+        service: BangumiServiceClass,
+        fallback: BangumiRoute
+    ) -> BangumiRoute {
+        guard let raw: String = read(defaults, key, ""),
+              let route = BangumiRoute(rawValue: raw),
+              service.routes.contains(route)
+        else { return fallback }
+        return route
     }
 
     /// 目标键从未写入、且旧键有值时，把旧值按原类型复制到新键。

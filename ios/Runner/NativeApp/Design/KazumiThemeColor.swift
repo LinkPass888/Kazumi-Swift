@@ -13,10 +13,8 @@
 //     「动态取色不要恢复，还是固定色」），明暗由调用点显式传进来。
 //     （2026-10-23 曾经把两张表的 light/dark 对调过一版，LP 1112 说「是我搞错了，
 //     这个颜色改回吧」，已全部退回，`tool/palette_probe` 的期望值也是原值。）
-//  2. 配色卡片的三色 —— 原版 `lib/bean/card/palette_card.dart` 直接用
-//     `Hct.from(hue, ...)` 从种子色的色相算出来的 primary / tertiary /
-//     primaryContainer，外加一枚勾选圆的底色。这三色与 ColorScheme 无关，
-//     原版就是这个算法，这里照搬。
+//  配色卡片只画上面实际在用的浅/深强调色（2026-12-16 起，原版三块
+//  色调界面里没用，已删）。
 //
 //  表里的每个数值都由 `tool/palette_probe` 用 Flutter 自己的
 //  `ColorScheme.fromSeed` 与 `material_color_utilities` 现算现比；升级
@@ -28,7 +26,7 @@ import SwiftUI
 import Synchronization
 import UIKit
 
-/// 一套配色：种子色 + 强调色（浅 / 深）+ 配色卡片的三色。
+/// 一套配色：种子色 + 强调色（浅 / 深）。
 struct KazumiThemeColor: Identifiable, Hashable, Sendable {
     /// 持久化用的标识（不落 UIColor，保证 Codable / 备份可读）。
     let id: String
@@ -40,14 +38,6 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
     let lightPrimary: UInt32
     /// 深色外观下的强调色（原版 `fromSeed` 的 T80，浅的那颗）。
     let darkPrimary: UInt32
-    /// 配色卡片上半块的色调（HCT：种子色相、彩度 20、明度 90）。
-    let cardPrimary: UInt32
-    /// 配色卡片左下块的色调（HCT：色相 +50、彩度 20、明度 85）。
-    let cardTertiary: UInt32
-    /// 配色卡片右下块的色调（HCT：种子色相、彩度 30、明度 50）。
-    let cardPrimaryContainer: UInt32
-    /// 选中时中间那枚勾选圆的底色（HCT：种子色相、彩度 30、明度 40）。
-    let cardCheckbox: UInt32
 
     /// 默认项：原版 `Colors.green`，label 为「默认」。
     static let standard = KazumiThemeColor(
@@ -55,11 +45,7 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
         title: String(localized: "默认"),
         seed: 0xFF4CAF50,
         lightPrimary: 0xFF3B6939,
-        darkPrimary: 0xFFA1D39A,
-        cardPrimary: 0xFFD1E9C9,
-        cardTertiary: 0xFFB6DCDA,
-        cardPrimaryContainer: 0xFF5B8057,
-        cardCheckbox: 0xFF436740
+        darkPrimary: 0xFFA1D39A
     )
 
     /// 与 lib/bean/settings/color_type.dart 的 `colorThemeTypes` 顺序、标签、色值一致。
@@ -70,115 +56,140 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
             title: String(localized: "青色"),
             seed: 0xFF009688,
             lightPrimary: 0xFF006A60,
-            darkPrimary: 0xFF82D5C8,
-            cardPrimary: 0xFFC5EAE3,
-            cardTertiary: 0xFFBDD8EB,
-            cardPrimaryContainer: 0xFF428278,
-            cardCheckbox: 0xFF276860
+            darkPrimary: 0xFF82D5C8
         ),
         KazumiThemeColor(
             id: "blue",
             title: String(localized: "蓝色"),
             seed: 0xFF2196F3,
             lightPrimary: 0xFF36618E,
-            darkPrimary: 0xFFA0CAFD,
-            cardPrimary: 0xFFD2E4FE,
-            cardTertiary: 0xFFDDCFEF,
-            cardPrimaryContainer: 0xFF5A799F,
-            cardCheckbox: 0xFF416084
+            darkPrimary: 0xFFA0CAFD
         ),
         KazumiThemeColor(
             id: "indigo",
             title: String(localized: "靛蓝色"),
             seed: 0xFF3F51B5,
             lightPrimary: 0xFF515B92,
-            darkPrimary: 0xFFBAC3FF,
-            cardPrimary: 0xFFDEE0FF,
-            cardTertiary: 0xFFEACBE7,
-            cardPrimaryContainer: 0xFF6D74A2,
-            cardCheckbox: 0xFF555C88
+            darkPrimary: 0xFFBAC3FF
         ),
         KazumiThemeColor(
             id: "violet",
             title: String(localized: "紫罗兰色"),
             seed: 0xFF6750A4,
             lightPrimary: 0xFF65558F,
-            darkPrimary: 0xFFCFBDFE,
-            cardPrimary: 0xFFE9DDFF,
-            cardTertiary: 0xFFF4C9DC,
-            cardPrimaryContainer: 0xFF7D709F,
-            cardCheckbox: 0xFF645785
+            darkPrimary: 0xFFCFBDFE
         ),
         KazumiThemeColor(
             id: "pink",
             title: String(localized: "粉红色"),
             seed: 0xFFE91E63,
             lightPrimary: 0xFF8E4957,
-            darkPrimary: 0xFFFFB2BE,
-            cardPrimary: 0xFFFFD9DE,
-            cardTertiary: 0xFFF8CCAA,
-            cardPrimaryContainer: 0xFFA36670,
-            cardCheckbox: 0xFF874E58
+            darkPrimary: 0xFFFFB2BE
         ),
         KazumiThemeColor(
             id: "yellow",
             title: String(localized: "黄色"),
             seed: 0xFFFFEB3B,
             lightPrimary: 0xFF685F12,
-            darkPrimary: 0xFFD4C871,
-            cardPrimary: 0xFFECE4B3,
-            cardTertiary: 0xFFBFDCC1,
-            cardPrimaryContainer: 0xFF80783A,
-            cardCheckbox: 0xFF675F23
+            darkPrimary: 0xFFD4C871
         ),
         KazumiThemeColor(
             id: "orange",
             title: String(localized: "橙色"),
             seed: 0xFFFF9800,
             lightPrimary: 0xFF855318,
-            darkPrimary: 0xFFFDB975,
-            cardPrimary: 0xFFFFDCBE,
-            cardTertiary: 0xFFD6D7AA,
-            cardPrimaryContainer: 0xFF9C6D3C,
-            cardCheckbox: 0xFF805527
+            darkPrimary: 0xFFFDB975
         ),
         KazumiThemeColor(
             id: "deepOrange",
             title: String(localized: "深橙色"),
             seed: 0xFFFF5722,
             lightPrimary: 0xFF8F4C38,
-            darkPrimary: 0xFFFFB5A0,
-            cardPrimary: 0xFFFFDBD1,
-            cardTertiary: 0xFFEBD1A3,
-            cardPrimaryContainer: 0xFFA56755,
-            cardCheckbox: 0xFF894F3E
+            darkPrimary: 0xFFFFB5A0
+        ),
+        // iOS 原生配色：强调色直接用 UIColor system 颜色的浅/深变体
+        // （lightPrimary = 浅色外观值，darkPrimary = 深色外观值）；
+        // 卡片三色按种子色相推算，算法与上面各套一致。
+        KazumiThemeColor(
+            id: "iosBlue",
+            title: String(localized: "系统蓝"),
+            seed: 0xFF007AFF,
+            lightPrimary: 0xFF007AFF,
+            darkPrimary: 0xFF0A84FF
+        ),
+        KazumiThemeColor(
+            id: "iosGreen",
+            title: String(localized: "系统绿"),
+            seed: 0xFF34C759,
+            lightPrimary: 0xFF34C759,
+            darkPrimary: 0xFF30D158
+        ),
+        KazumiThemeColor(
+            id: "iosIndigo",
+            title: String(localized: "系统靛蓝"),
+            seed: 0xFF5856D6,
+            lightPrimary: 0xFF5856D6,
+            darkPrimary: 0xFF5E5CE6
+        ),
+        KazumiThemeColor(
+            id: "iosOrange",
+            title: String(localized: "系统橙"),
+            seed: 0xFFFF9500,
+            lightPrimary: 0xFFFF9500,
+            darkPrimary: 0xFFFF9F0A
+        ),
+        KazumiThemeColor(
+            id: "iosPink",
+            title: String(localized: "系统粉"),
+            seed: 0xFFFF2D55,
+            lightPrimary: 0xFFFF2D55,
+            darkPrimary: 0xFFFF375F
+        ),
+        KazumiThemeColor(
+            id: "iosPurple",
+            title: String(localized: "系统紫"),
+            seed: 0xFFAF52DE,
+            lightPrimary: 0xFFAF52DE,
+            darkPrimary: 0xFFBF5AF2
+        ),
+        KazumiThemeColor(
+            id: "iosRed",
+            title: String(localized: "系统红"),
+            seed: 0xFFFF3B30,
+            lightPrimary: 0xFFFF3B30,
+            darkPrimary: 0xFFFF453A
+        ),
+        KazumiThemeColor(
+            id: "iosTeal",
+            title: String(localized: "系统青"),
+            seed: 0xFF30B0C7,
+            lightPrimary: 0xFF30B0C7,
+            darkPrimary: 0xFF40C8E0
+        ),
+        KazumiThemeColor(
+            id: "iosCyan",
+            title: String(localized: "系统天蓝"),
+            seed: 0xFF32ADE6,
+            lightPrimary: 0xFF32ADE6,
+            darkPrimary: 0xFF64D2FF
+        ),
+        KazumiThemeColor(
+            id: "iosMint",
+            title: String(localized: "系统薄荷"),
+            seed: 0xFF00C7BE,
+            lightPrimary: 0xFF00C7BE,
+            darkPrimary: 0xFF63E6BE
+        ),
+        KazumiThemeColor(
+            id: "iosYellow",
+            title: String(localized: "系统黄"),
+            seed: 0xFFFFCC00,
+            lightPrimary: 0xFFFFCC00,
+            darkPrimary: 0xFFFFD60A
         ),
     ]
 
-    // MARK: - Material 3 容器色
-
-    /// 一组容器色（容器底色 + 其上的前景色）。
-    struct ContainerTone: Hashable, Sendable {
-        var container: UInt32
-        var onContainer: UInt32
-    }
-
-    /// secondaryContainer / onSecondaryContainer。
-    ///
-    /// 原版时间表的「xx 更新」「第 N 话」胶囊、星期选择器、追番分类标签、
-    /// 详情页标签条都用这一组色（见 bangumi_timeline_card.dart 的 `_buildPill`、
-    /// timeline_page.dart 的选中态）。色值同样是 `ColorScheme.fromSeed` 的产出，
-    /// 由 tool/palette_probe 现算校验，不手填。
-    static func secondaryTone(for id: String, dark: Bool) -> ContainerTone {
-        secondaryTones[id].map { dark ? $0.dark : $0.light }
-            ?? (dark ? ContainerTone(container: 0xFF3B4B38, onContainer: 0xFFD5E8CF)
-                     : ContainerTone(container: 0xFFD5E8CF, onContainer: 0xFF3B4B38))
-    }
-
-    /// 按实例查 secondaryContainer（供 Palette 之外的调用点使用）。
-    func secondaryTone(dark: Bool) -> ContainerTone {
-        Self.secondaryTone(for: id, dark: dark)
-    }
+    // MARK: - 强调色前景色
 
     /// 按实例查 onPrimary。
     func onPrimary(dark: Bool) -> UInt32 {
@@ -197,45 +208,17 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
         "yellow": (light: 0xFFFFFFFF, dark: 0xFF363100),
         "orange": (light: 0xFFFFFFFF, dark: 0xFF4A2800),
         "deepOrange": (light: 0xFFFFFFFF, dark: 0xFF561F0F),
-    ]
-
-    private static let secondaryTones: [String: (light: ContainerTone, dark: ContainerTone)] = [
-        "default": (
-            light: ContainerTone(container: 0xFFD5E8CF, onContainer: 0xFF3B4B38),
-            dark: ContainerTone(container: 0xFF3B4B38, onContainer: 0xFFD5E8CF)
-        ),
-        "teal": (
-            light: ContainerTone(container: 0xFFCCE8E2, onContainer: 0xFF334B47),
-            dark: ContainerTone(container: 0xFF334B47, onContainer: 0xFFCCE8E2)
-        ),
-        "blue": (
-            light: ContainerTone(container: 0xFFD7E3F7, onContainer: 0xFF3B4858),
-            dark: ContainerTone(container: 0xFF3B4858, onContainer: 0xFFD7E3F7)
-        ),
-        "indigo": (
-            light: ContainerTone(container: 0xFFE0E1F9, onContainer: 0xFF434659),
-            dark: ContainerTone(container: 0xFF434659, onContainer: 0xFFE0E1F9)
-        ),
-        "violet": (
-            light: ContainerTone(container: 0xFFE8DEF8, onContainer: 0xFF4A4458),
-            dark: ContainerTone(container: 0xFF4A4458, onContainer: 0xFFE8DEF8)
-        ),
-        "pink": (
-            light: ContainerTone(container: 0xFFFFD9DE, onContainer: 0xFF5C3F43),
-            dark: ContainerTone(container: 0xFF5C3F43, onContainer: 0xFFFFD9DE)
-        ),
-        "yellow": (
-            light: ContainerTone(container: 0xFFEBE3BD, onContainer: 0xFF4B472B),
-            dark: ContainerTone(container: 0xFF4B472B, onContainer: 0xFFEBE3BD)
-        ),
-        "orange": (
-            light: ContainerTone(container: 0xFFFFDCBE, onContainer: 0xFF59422C),
-            dark: ContainerTone(container: 0xFF59422C, onContainer: 0xFFFFDCBE)
-        ),
-        "deepOrange": (
-            light: ContainerTone(container: 0xFFFFDBD1, onContainer: 0xFF5D4037),
-            dark: ContainerTone(container: 0xFF5D4037, onContainer: 0xFFFFDBD1)
-        ),
+        "iosBlue": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
+        "iosGreen": (light: 0xFF000000, dark: 0xFF000000),
+        "iosIndigo": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
+        "iosOrange": (light: 0xFF000000, dark: 0xFF000000),
+        "iosPink": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
+        "iosPurple": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
+        "iosRed": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
+        "iosTeal": (light: 0xFF000000, dark: 0xFF000000),
+        "iosCyan": (light: 0xFF000000, dark: 0xFF000000),
+        "iosMint": (light: 0xFF000000, dark: 0xFF000000),
+        "iosYellow": (light: 0xFF000000, dark: 0xFF000000),
     ]
 
     // MARK: - ARGB 工具

@@ -318,6 +318,40 @@ struct PopularHeroCacheTests {
         #expect(stub.counts["season"] == nil)
     }
 
+    @Test("换线路或升级换键后，旧来源缓存仍先画首屏")
+    func legacySourceCachePaintsFirstScreen() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PopularLegacySourceTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // 旧版来源标记 mirror 下的热门与本季新番，当前来源键下没有缓存。
+        let cache = PopularRowCache(directory: directory)
+        cache.store(
+            (1...10).map { PopularPoster(id: 700 + $0, name: "旧热门 \($0)") },
+            for: PopularRowCache.key("trending", source: "mirror")
+        )
+        cache.store(
+            (1...10).map { PopularPoster(id: 800 + $0, name: "旧本季 \($0)") },
+            for: PopularRowCache.key("season", source: "mirror"),
+            seasonIdentity: PopularRowCache.currentSeasonTag()
+        )
+
+        let controller = PopularController(
+            cache: cache,
+            fetchRow: { _ in [] },
+            fetchHeroDetail: { _, _ in nil },
+            timelineSeasonTag: { PopularRowCache.currentSeasonTag() }
+        )
+        #expect(controller.paintFromCache())
+        #expect(controller.heroItems.first?.id == 701)
+        #expect(controller.rows.first { $0.id == "season" }?.items.first?.id == 801)
+        // 网络拉不到时旧行保留，不整行消失；失败行照报错误。
+        await controller.load()
+        #expect(controller.failedRowNames.contains("trending"))
+        #expect(controller.heroItems.first?.id == 701)
+        #expect(controller.rows.first { $0.id == "season" }?.items.first?.id == 801)
+    }
+
     @Test("时间表季身份换算成季度标签口径")
     func timelineSeasonStartTagConversion() {
         // seasonRange 起点是季度首月的前一个月，12 月起点对应下一年 Q1。

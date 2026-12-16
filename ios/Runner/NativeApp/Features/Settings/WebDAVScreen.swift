@@ -166,6 +166,7 @@ struct WebDAVScreen: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .disabled(isBusy || !hasCredentials)
             }
         } header: {

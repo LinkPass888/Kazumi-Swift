@@ -100,6 +100,7 @@ struct CaptchaSheet: View {
                 Task { await flow.reload() }
             }
             .buttonStyle(.borderedProminent)
+            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
         case .completed, .cancelled:
             EmptyView()
         default:
@@ -136,6 +137,7 @@ struct CaptchaSheet: View {
                     Text(flow.phase == .verifying ? "验证中…" : "提交")
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || flow.phase == .verifying)
                 Button("换一张") {
                     Task { await flow.reload() }

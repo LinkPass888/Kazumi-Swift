@@ -137,7 +137,9 @@ struct RuleSourceStep: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                // 跳过入口用默认黑白，不跟主题色。
                 Button("稍后再说", action: onSkip)
+                    .tint(.primary)
             }
         }
         .task {
@@ -195,21 +197,16 @@ struct RuleSourceStep: View {
                     Button {
                         Task { await install(item) }
                     } label: {
+                        // 与规则商店同款：主题色淡底、正文字色。
                         Text("安装")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.primary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
                             .background(
-                                Capsule(style: .continuous).fill(KazumiPalette.groupedRow(for: colorScheme))
+                                KazumiPalette.accent(for: colorScheme).opacity(0.16),
+                                in: Capsule()
                             )
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(
-                                        KazumiPalette.cardStroke(for: colorScheme),
-                                        lineWidth: 0.5
-                                    )
-                            }
                             .frame(minHeight: 44)
                             .contentShape(Capsule(style: .continuous))
                     }

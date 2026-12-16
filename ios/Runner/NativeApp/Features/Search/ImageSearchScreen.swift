@@ -260,7 +260,7 @@ struct ImageSearchScreen: View {
                             Capsule(style: .continuous)
                                 .fill(selected ? KazumiPalette.accent(for: colorScheme) : Color.clear)
                         }
-                        .foregroundStyle(selected ? Color.white : Color.secondary)
+                        .foregroundStyle(selected ? KazumiPalette.onAccent(for: colorScheme) : Color.secondary)
                         .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -404,6 +404,7 @@ struct ImageSearchScreen: View {
                 .font(.subheadline.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
+            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
             .buttonBorderShape(.capsule)
             .controlSize(.regular)
             .tint(KazumiPalette.accent(for: colorScheme))

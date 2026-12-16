@@ -43,6 +43,14 @@ final class PopularController {
     private(set) var isLoading = true
     /// 四行全空且网络也失败。
     private(set) var isFailed = false
+    /// 本轮拉取失败的行（键名）。有缓存先画着也照报：当前镜像不通
+    /// 要让用户知道，去换镜像或检查网络，而不是悄悄回退另一条路。
+    private(set) var failedRowNames: Set<String> = []
+
+    /// 失败行的标题，按行序拼好给错误横幅用。
+    var failedRowTitles: [String] {
+        specs.filter { failedRowNames.contains($0.name) }.map(\.title)
+    }
 
     /// 焦点区那几张：热门番组的前 10 条。
     ///
@@ -114,11 +122,11 @@ final class PopularController {
     /// 本季新番键固定不变，季身份记在 payload 里（跟随时间表，见
     /// `currentSeasonIdentity`），旧季清单还能先画、离线还能看。
     /// 热门番组不带——它冷启动必拉，不靠换季失效。
-    private func cacheKey(for spec: RowSpec) -> String {
+    private func cacheKey(for spec: RowSpec, source: String = PopularRowCache.currentSource) -> String {
         let seasonScoped = spec.name == "ranked" || spec.name == "collected"
         return PopularRowCache.key(
             spec.name,
-            source: PopularRowCache.currentSource,
+            source: source,
             extra: seasonScoped ? PopularRowCache.currentSeasonTag() : nil
         )
     }
@@ -127,32 +135,55 @@ final class PopularController {
     ///
     /// 新口径键固定、季身份记 payload；升级后第一次读不到新键时退回旧键
     /// 先画首屏，旧键的季度标签就是那份清单的季身份。
-    private func legacySeasonCacheKey(tag: String) -> String {
+    private func legacySeasonCacheKey(tag: String, source: String) -> String {
         PopularRowCache.key(
             "season",
-            source: PopularRowCache.currentSource,
+            source: source,
             extra: tag
         )
     }
 
-    /// 某一行能先画出来的缓存清单：本季新番退回旧键，综合排名/收藏榜
-    /// 跨季后退回上一季的键（新季拉回来之前、或离线拉失败时旧行还在）。
+    /// 某一行能先画出来的缓存清单：当前来源没有就依次退回其他线路组合
+    /// 与旧版来源标记（换镜像、升级换键格式都不能让整行消失，新清单
+    /// 拉回来之前旧的那份照画）；本季新番再退回旧键，综合排名/收藏榜
+    /// 跨季后退回上一季的键。
     private func cachedItems(for spec: RowSpec) -> [PopularPoster]? {
-        if let items = cache.items(for: cacheKey(for: spec)) { return items }
+        for source in PopularRowCache.fallbackSources {
+            if let items = cache.items(for: cacheKey(for: spec, source: source)) { return items }
+        }
         switch spec.name {
         case "season":
-            return cache.items(for: legacySeasonCacheKey(tag: PopularRowCache.currentSeasonTag()))
-                ?? cache.items(for: legacySeasonCacheKey(tag: PopularRowCache.previousSeasonTag()))
+            for source in PopularRowCache.fallbackSources {
+                if let items = cache.items(for: legacySeasonCacheKey(
+                    tag: PopularRowCache.currentSeasonTag(), source: source
+                )) { return items }
+                if let items = cache.items(for: legacySeasonCacheKey(
+                    tag: PopularRowCache.previousSeasonTag(), source: source
+                )) { return items }
+            }
+            return nil
         case "ranked", "collected":
-            let previousKey = PopularRowCache.key(
-                spec.name,
-                source: PopularRowCache.currentSource,
-                extra: PopularRowCache.previousSeasonTag()
-            )
-            return cache.items(for: previousKey)
+            for source in PopularRowCache.fallbackSources {
+                let previousKey = PopularRowCache.key(
+                    spec.name,
+                    source: source,
+                    extra: PopularRowCache.previousSeasonTag()
+                )
+                if let items = cache.items(for: previousKey) { return items }
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    /// 热门行已补全的轮播条目 ID，同样跨来源兜底读。
+    private func cachedEnrichedIDs(for spec: RowSpec) -> Set<Int> {
+        for source in PopularRowCache.fallbackSources {
+            let ids = cache.enrichedIDs(for: cacheKey(for: spec, source: source))
+            if !ids.isEmpty { return ids }
+        }
+        return []
     }
 
     /// 本季新番应该跟随的季身份：时间表存的当季身份优先，
@@ -164,16 +195,24 @@ final class PopularController {
     /// 本季新番缓存里记的季身份；旧键那份的身份就是键里的日历季度标签。
     private func cachedSeasonIdentity() -> String? {
         guard let seasonSpec = specs.first(where: { $0.name == "season" }) else { return nil }
-        let key = cacheKey(for: seasonSpec)
-        if cache.items(for: key) != nil {
-            // 新键下有清单就以它记的身份为准，没记身份按对不上处理、重拉一次。
-            return cache.seasonIdentity(for: key)
+        for source in PopularRowCache.fallbackSources {
+            let key = cacheKey(for: seasonSpec, source: source)
+            if cache.items(for: key) != nil {
+                // 新键下有清单就以它记的身份为准，没记身份按对不上处理、重拉一次。
+                return cache.seasonIdentity(for: key)
+            }
         }
-        if cache.items(for: legacySeasonCacheKey(tag: PopularRowCache.currentSeasonTag())) != nil {
-            return PopularRowCache.currentSeasonTag()
-        }
-        if cache.items(for: legacySeasonCacheKey(tag: PopularRowCache.previousSeasonTag())) != nil {
-            return PopularRowCache.previousSeasonTag()
+        for source in PopularRowCache.fallbackSources {
+            if cache.items(for: legacySeasonCacheKey(
+                tag: PopularRowCache.currentSeasonTag(), source: source
+            )) != nil {
+                return PopularRowCache.currentSeasonTag()
+            }
+            if cache.items(for: legacySeasonCacheKey(
+                tag: PopularRowCache.previousSeasonTag(), source: source
+            )) != nil {
+                return PopularRowCache.previousSeasonTag()
+            }
         }
         return nil
     }
@@ -187,7 +226,7 @@ final class PopularController {
         for spec in specs {
             guard let items = cachedItems(for: spec), !items.isEmpty else { continue }
             if spec.name == "trending" {
-                enrichedHeroIDs.formUnion(cache.enrichedIDs(for: cacheKey(for: spec)))
+                enrichedHeroIDs.formUnion(cachedEnrichedIDs(for: spec))
             }
             painted.append(makeRow(spec, items: items))
         }
@@ -253,7 +292,8 @@ final class PopularController {
 
     private func performLoad(force: Bool) async {
         let specs = self.specs
-        let source = PopularRowCache.currentSource
+        // 热门行只跟时间表与榜单线路有关：换搜索线路不该让它重拉。
+        let source = BangumiAcceleration.routes.timeline.rawValue
         let seasonIdentity = currentSeasonIdentity()
         let stale = force ? specs : specs.filter {
             needsFetch($0, source: source, seasonIdentity: seasonIdentity)
@@ -263,7 +303,7 @@ final class PopularController {
             isFailed = rows.isEmpty
             // 没有要拉的行时先还原已缓存在本地的补全状态，再补一次缺失项。
             if let trendingSpec = specs.first(where: { $0.name == "trending" }) {
-                enrichedHeroIDs.formUnion(cache.enrichedIDs(for: cacheKey(for: trendingSpec)))
+                enrichedHeroIDs.formUnion(cachedEnrichedIDs(for: trendingSpec))
             }
             await enrichAllHeroes(force: false)
             return
@@ -293,6 +333,14 @@ final class PopularController {
             let key = cacheKey(for: spec)
             let existing = rows.first { $0.id == spec.name }
             let cached = cachedItems(for: spec)
+            if staleNames.contains(spec.name) {
+                // 拉了但没拉回来：记失败行报错误（缓存照画，不自动回退）。
+                if results[spec.name]?.isEmpty ?? true {
+                    failedRowNames.insert(spec.name)
+                } else {
+                    failedRowNames.remove(spec.name)
+                }
+            }
             if staleNames.contains(spec.name), let fresh = results[spec.name], !fresh.isEmpty {
                 let baseline = existing?.items ?? cached
                 let identity = spec.name == "season" ? seasonIdentity : nil
@@ -303,12 +351,12 @@ final class PopularController {
                     cache.store(
                         cache.items(for: key) ?? baseline,
                         for: key,
-                        enrichedIDs: cache.enrichedIDs(for: key),
+                        enrichedIDs: cachedEnrichedIDs(for: spec),
                         seasonIdentity: identity
                     )
                     if spec.name == "trending" {
                         trendingFetchedSource = source
-                        enrichedHeroIDs.formUnion(cache.enrichedIDs(for: key))
+                        enrichedHeroIDs.formUnion(cachedEnrichedIDs(for: spec))
                     }
                     updated.append(existing ?? makeRow(spec, items: baseline))
                 } else {
@@ -322,12 +370,12 @@ final class PopularController {
             } else if let existing {
                 // 本轮不用拉或拉失败：已画出的行原样保留，别重排、别弄没。
                 if spec.name == "trending" {
-                    enrichedHeroIDs.formUnion(cache.enrichedIDs(for: key))
+                    enrichedHeroIDs.formUnion(cachedEnrichedIDs(for: spec))
                 }
                 updated.append(existing)
             } else if let cached, !cached.isEmpty {
                 if spec.name == "trending" {
-                    enrichedHeroIDs.formUnion(cache.enrichedIDs(for: key))
+                    enrichedHeroIDs.formUnion(cachedEnrichedIDs(for: spec))
                 }
                 updated.append(makeRow(spec, items: cached))
             }
@@ -503,8 +551,9 @@ final class PopularController {
 
     private static func fetchTrending() async -> [PopularPoster] {
         // 焦点区和货架都想展示同样的 10 条，只按两者中较大的条数拉一次。
+        // 只走选的那条路，拉不到就报错误让用户换镜像/查网络，不自动回退。
         let limit = max(rowSize, heroLimit)
-        let items = BangumiAcceleration.isMirrorEnabled
+        let items = BangumiAcceleration.usesKazumiCache
             ? await BangumiAPI.mirrorPopular(limit: limit, offset: 0)
             : await BangumiAPI.trends(limit: limit, offset: 0)
         return (items ?? []).map(PopularPoster.init)
@@ -512,7 +561,11 @@ final class PopularController {
 
     private static func fetchSeason() async -> [PopularPoster] {
         let range = AnimeSeason.seasonRange(for: Date())
-        let groups = await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+        // 季度缓存只有 api.kazumi.fyi 有；时间表与榜单选直连时用搜索拼整季。
+        // 同样不自动回退，拉不到报错误。
+        let groups = BangumiAcceleration.usesKazumiCache
+            ? await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+            : await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
         // 接口按周一到周日分 7 组，铺一行就按星期顺序平铺。
         let flat = groups.flatMap { $0 }
         return flat.prefix(rowSize).map(PopularPoster.init)

@@ -2,7 +2,8 @@
 //  CompletionStep.swift
 //  Kazumi
 //
-//  引导最后一屏。装了规则说「可以开始追番了」，没装说「进去后随时可以添加」。
+//  引导最后一屏，与欢迎屏同排版：左对齐大标题、白底、底部主按钮。
+//  装了规则说「可以开始追番了」，没装说「进去后随时可以添加」。
 //
 
 import SwiftUI
@@ -20,39 +21,37 @@ struct CompletionStep: View {
     private var installedCount: Int { plugins.pluginList.count }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                .frame(width: 76, height: 76)
-                .background(
-                    KazumiPalette.accent(for: colorScheme).opacity(0.16),
-                    in: Circle()
-                )
-                .scaleEffect(iconScale)
-                .accessibilityHidden(true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 56, weight: .regular))
+                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                    .scaleEffect(iconScale)
+                    .accessibilityHidden(true)
 
-            Text("设置完成")
-                .font(.largeTitle.bold())
-                .padding(.top, 20)
+                Text("设置完成")
+                    .font(.largeTitle.bold())
+                    .padding(.top, 20)
 
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
-                .padding(.horizontal, 16)
+                Text(detail)
+                    .font(.body)
+                    .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.top, 48)
+            .padding(.bottom, 24)
         }
-        .frame(maxWidth: 620)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, 60)
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+        .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
         .navigationBarBackButtonHidden()
         .safeAreaInset(edge: .bottom) {
-            OnboardingBottomBar {
-                OnboardingPrimaryButton(title: "开始使用", action: onStart)
-            }
+            OnboardingPrimaryButton(title: "开始使用", action: onStart)
+                .padding(.horizontal, 32)
+                .padding(.bottom, 8)
+                .background(KazumiPalette.background(for: colorScheme))
         }
         .onAppear {
             // 完成页一出现就算引导走完：这一屏被杀掉，下次也直接进主界面。

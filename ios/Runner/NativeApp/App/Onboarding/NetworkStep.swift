@@ -11,7 +11,6 @@ import SwiftUI
 struct NetworkStep: View {
     let onContinue: () -> Void
 
-    @Environment(SettingsStore.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -33,43 +32,20 @@ struct NetworkStep: View {
                     .padding(.leading, 16)
 
                 VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        Text("番剧条目加速")
-                            .font(.body)
-                        Spacer(minLength: 8)
-                        Picker("番剧条目加速", selection: Binding(
-                            get: { settings.enableBangumiProxy },
-                            set: { settings.enableBangumiProxy = $0 }
-                        )) {
-                            Text("直连").tag(false)
-                            Text("镜像").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 148)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
+                    // 与网络设置「访问加速」同五项、同顺序，改一行写一行。
+                    BangumiSubjectAccelerationMenu()
 
                     Divider().padding(.leading, 16)
 
-                    HStack(spacing: 12) {
-                        Text("图片加速")
-                            .font(.body)
-                        Spacer(minLength: 8)
-                        Picker("图片加速", selection: Binding(
-                            get: { settings.imageAcceleration },
-                            set: { settings.imageAcceleration = $0 }
-                        )) {
-                            Text("直连").tag(ImageAcceleration.direct.rawValue)
-                            Text("镜像").tag(ImageAcceleration.mirror.rawValue)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 148)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
+                    BangumiTimelineAccelerationMenu()
+
+                    Divider().padding(.leading, 16)
+
+                    BangumiSearchAccelerationMenu()
+
+                    Divider().padding(.leading, 16)
+
+                    ImageAccelerationMenu()
 
                     Divider().padding(.leading, 16)
 

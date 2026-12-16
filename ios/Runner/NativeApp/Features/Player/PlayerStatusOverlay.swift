@@ -49,6 +49,8 @@ struct PlayerErrorContent: View {
                     Task { await controller.retry() }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(KazumiPalette.accent(for: .dark))
+                .foregroundStyle(KazumiPalette.onAccent(for: .dark))
 
                 Button("返回选源") {
                     onReturnToSources()

@@ -440,7 +440,7 @@ final class TimelineController {
     private static func networkCalendar(for date: Date) async -> [[BangumiItem]] {
         if AnimeSeason.isSameSeason(date, Date()) { return await BangumiAPI.calendar() }
         let range = AnimeSeason.seasonRange(for: date)
-        if BangumiAcceleration.isMirrorEnabled {
+        if BangumiAcceleration.usesKazumiCache {
             let mirror = await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
             if Task.isCancelled || !mirror.allSatisfy(\.isEmpty) { return mirror }
         }
