@@ -14,7 +14,6 @@ struct AppRoot: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(SettingsStore.self) private var settings
     @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var isShowingAppUpdate = false
     /// 首次引导还开着没有。完成页已经写过 `onboardingCompleted`，
@@ -25,7 +24,7 @@ struct AppRoot: View {
     /// 换配色时 AppRoot 才会重算（视图树不再整体重建，见 `KazumiApp` 那段注释）。
     private var accentColor: Color {
         _ = environment.settings.themeColor
-        return KazumiPalette.accent(for: colorScheme)
+        return KazumiPalette.accentTint
     }
 
     var body: some View {
@@ -38,8 +37,8 @@ struct AppRoot: View {
                 KazumiTabShell()
             }
         }
-        // 强调色按 SwiftUI 的当前明暗显式取：这里能读到 `colorScheme`（= 设置里的
-        // 主题模式），不再走 UIKit 动态色那条路。
+        // tint 用动态色：菜单式 Picker 等 UIKit 控件切深浅色时靠 trait 实时
+        // 刷新，静态色要重进页面才变（见 KazumiPalette.accentTint）。
         .tint(accentColor)
         .onAppear {
             environment.router.isRootMounted = failure == nil

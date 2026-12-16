@@ -11200,36 +11200,6 @@
         }
       }
     },
-    "应用图标": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "應用圖示"
-          }
-        }
-      }
-    },
-    "经典": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "經典"
-          }
-        }
-      }
-    },
-    "软胶": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "軟膠"
-          }
-        }
-      }
-    },
     "网络好像不太顺，点一下重新加载。": {
       "localizations": {
         "zh-Hant": {
@@ -15495,16 +15465,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bangumi 標記看過失敗：%@"
-          }
-        }
-      }
-    },
-    "软胶特写": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "軟膠特寫"
           }
         }
       }

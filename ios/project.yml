@@ -97,6 +97,11 @@ targets:
       # 图标 / 启动图资源目录，原样编译进 Assets.car（AppIcon.appiconset 不做任何改动）。
       - path: Runner/Assets.xcassets
         buildPhase: resources
+      # 分层液态玻璃图标（Icon Composer 格式）：背景填充 + 人物层，
+      # 系统按层渲染玻璃与深色/染色外观；Assets.xcassets 里的
+      # AppIcon.appiconset 保留作旧系统回退。
+      - path: Runner/AppIcon.icon
+        buildPhase: resources
       # 启动屏 storyboard，只引用 Assets.xcassets 中的图片。
       - path: Runner/Base.lproj
         buildPhase: resources
@@ -228,8 +233,6 @@ targets:
         MARKETING_VERSION: "3.1.10"
         CURRENT_PROJECT_VERSION: "30110"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # 备用图标（设置页可替换）：软胶版，含深色外观变体。
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconSoft AppIconSoftClose
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
         INFOPLIST_FILE: Runner/Info.plist
         GENERATE_INFOPLIST_FILE: NO

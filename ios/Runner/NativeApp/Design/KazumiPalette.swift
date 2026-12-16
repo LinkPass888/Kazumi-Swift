@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 enum KazumiPalette {
     /// 强调色。
@@ -25,6 +26,22 @@ enum KazumiPalette {
     @MainActor
     static func accent(for scheme: ColorScheme) -> Color {
         accent(for: scheme, theme: KazumiThemeColor.current)
+    }
+
+    /// 给 `.tint` 用的动态强调色。
+    ///
+    /// 菜单式 Picker 这类 UIKit 背书的控件，tint 是静态色时切深浅色不会
+    /// 实时刷新，要退出页面重进才变（LP 2026-12-16 报）。动态色由 trait
+    /// collection 解析，窗口风格已由 `kazumiWindowStyle` 与主题模式同步，
+    /// 明暗档位与 `accent(for:)` 一致；换配色时仍靠 AppRoot 重算 tint。
+    @MainActor
+    static var accentTint: Color {
+        let theme = KazumiThemeColor.current
+        return Color(uiColor: UIColor { traits in
+            KazumiThemeColor.color(
+                traits.userInterfaceStyle == .dark ? theme.darkPrimary : theme.lightPrimary
+            )
+        })
     }
 
     /// 指定一套配色（不跟随当前设置）的强调色：设置页那排色块用。
