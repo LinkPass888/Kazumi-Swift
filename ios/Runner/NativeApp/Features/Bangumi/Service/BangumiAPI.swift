@@ -8,9 +8,8 @@
 //  * UA 固定为 Bangumi 文档要求的 `Predidit/Kazumi/<版本> (Android) (...)`；
 //  * 超时沿用 NetworkConfig 默认值：连接 12s / 接收 12s；
 //  * 首页与搜索失败时不抛错，返回空结果（原实现 catch 后记日志）；
-//  * 开启 Bangumi 镜像加速时，公开接口（详情 / 关联 / 角色 / 制作人员 / 剧集 /
-//    日历等）以及热门、季度榜单都改走 api.kazumi.fyi；带令牌的请求，和镜像端
-//    要求 Kazumi AppId 签名的搜索与评论接口保持直连（本应用没有内置凭据）。
+//  * 访问加速按服务能力分三类（条目 / 时间表与榜单 / 搜索），各自选直连或镜像，
+//    路由分类见 `routedURL`；带令牌的请求与评论永远直连官方，令牌不进第三方。
 //
 
 import Foundation
@@ -21,6 +20,10 @@ enum BangumiEndpoints {
     static let apiDomain = "https://api.bgm.tv"
     static let apiNextDomain = "https://next.bgm.tv"
     static let mirrorDomain = "https://api.kazumi.fyi"
+    /// 社区镜像导航登记的两个 Bangumi API 公益节点（2026-12-16 实测）：
+    /// 只代理 v0（条目与无令牌搜索可用），p1 日历 / 趋势 / 详情 / 评论都没有。
+    static let agmDomain = "https://api.agm.lat"
+    static let chiiDomain = "https://api.chii.sarl"
 
     /// 镜像可以接管的官方公开接口域（对应上游 `bangumiPublicApiHosts`）。
     static let publicHosts: Set<String> = ["api.bgm.tv", "next.bgm.tv"]
@@ -68,22 +71,101 @@ enum BangumiEndpoints {
     }
 }
 
-/// Bangumi 加速方式（对应 services/network/bangumi_acceleration.dart）。
-enum BangumiAcceleration: String, Sendable {
+/// Bangumi 访问加速的一条线路：直连官方，或三个镜像之一。
+///
+/// 三个镜像的能力不一样，所以设置按服务分三类各选一条（见
+/// `BangumiAccelerationRoutes`）：api.kazumi.fyi 同时代理 api / next 公开接口并有
+/// 自有热门与季度缓存，但搜索与评论要上游 Kazumi AppId 签名、本应用没有内置凭据；
+/// api.agm.lat 与 api.chii.sarl 只代理 v0，搜索能用、p1 全没有。
+enum BangumiRoute: String, Sendable, CaseIterable, Hashable {
     case direct
-    case mirror
+    case kazumi
+    case agm
+    case chii
 
-    /// 与 Dart 的 `BangumiAcceleration.current` 对应，由设置页写入。
-    static let current = OSAllocatedUnfairLock(initialState: BangumiAcceleration.direct)
+    /// 镜像域名；直连没有固定域名，用请求原本的官方域，返回 nil。
+    var mirrorHost: String? {
+        switch self {
+        case .direct: nil
+        case .kazumi: "api.kazumi.fyi"
+        case .agm: "api.agm.lat"
+        case .chii: "api.chii.sarl"
+        }
+    }
 
-    /// 当前加速方式（读写都要走锁）。
-    static var mode: BangumiAcceleration {
+    /// 设置菜单里显示的短名：直连是词，镜像直接摆域名，用户对着导航能对上号。
+    var shortTitle: String {
+        switch self {
+        case .direct: String(localized: "直连")
+        case .kazumi: "api.kazumi.fyi"
+        case .agm: "api.agm.lat"
+        case .chii: "api.chii.sarl"
+        }
+    }
+}
+
+/// 访问加速的三类服务。分类按「哪几个镜像能提供」切，不按页面切：
+/// 同一个详情页里 v0 分标签与 p1 补充信息就分属两类。
+enum BangumiServiceClass: Sendable, CaseIterable {
+    /// 三家都有的 v0 公开接口：条目详情、关联、角色、制作人员、剧集等。
+    case subject
+    /// api.kazumi.fyi 独有：p1 日历、p1 趋势、p1 条目详情、热门与季度缓存。
+    case timeline
+    /// api.agm.lat / api.chii.sarl 独有：搜索、收藏榜、综合排名的搜索 POST。
+    case search
+
+    /// 这一类能选的线路。选了能力外的线路（旧备份写坏等）路由时按直连处理。
+    var routes: [BangumiRoute] {
+        switch self {
+        case .subject: [.direct, .kazumi, .agm, .chii]
+        case .timeline: [.direct, .kazumi]
+        case .search: [.direct, .agm, .chii]
+        }
+    }
+}
+
+/// 三类服务各自选的线路，进程内一份，设置页写入、请求层读取。
+struct BangumiAccelerationRoutes: Sendable, Equatable {
+    var subject: BangumiRoute
+    var timeline: BangumiRoute
+    var search: BangumiRoute
+
+    /// 旧版只有一个「番剧条目加速」开关：开着（或新装默认）时条目与时间表走
+    /// api.kazumi.fyi、搜索走 api.agm.lat——直连官方很多人用不了，公益节点慢
+    /// 也比搜不出来强；关着就三项全直连，尊重用户原来的选择。
+    static func migrated(legacyMirrorEnabled: Bool) -> BangumiAccelerationRoutes {
+        legacyMirrorEnabled
+            ? BangumiAccelerationRoutes(subject: .kazumi, timeline: .kazumi, search: .agm)
+            : BangumiAccelerationRoutes(subject: .direct, timeline: .direct, search: .direct)
+    }
+
+    func route(for service: BangumiServiceClass) -> BangumiRoute {
+        switch service {
+        case .subject: subject
+        case .timeline: timeline
+        case .search: search
+        }
+    }
+
+    /// 热门与季度缓存接口只有 api.kazumi.fyi 有；时间表与榜单没选它时，
+    /// 调用方走官方回退（趋势 / 标签一页 / 搜索拼季度），不许偷偷用缓存接口。
+    var usesKazumiCache: Bool { timeline == .kazumi }
+}
+
+/// 当前三类线路。设置还没读进来之前先按新装默认（镜像那套），
+/// SettingsStore 初始化完会把用户存的选择同步进来。
+enum BangumiAcceleration {
+    private static let current = OSAllocatedUnfairLock(
+        initialState: BangumiAccelerationRoutes.migrated(legacyMirrorEnabled: true)
+    )
+
+    static var routes: BangumiAccelerationRoutes {
         get { current.withLock { $0 } }
         set { current.withLock { $0 = newValue } }
     }
 
-    static var isMirrorEnabled: Bool {
-        current.withLock { $0 == .mirror }
+    static var usesKazumiCache: Bool {
+        current.withLock { $0.usesKazumiCache }
     }
 }
 
@@ -899,46 +981,128 @@ enum BangumiAPI {
         }
     }
 
-    // MARK: - 镜像路由
+    // MARK: - 加速路由
 
-    /// 对应上游 `BangumiClient._route` 与 `_request` 里的地址改写：
-    /// 网络设置为「镜像」时，公开的 `api.bgm.tv` / `next.bgm.tv` 接口改走
-    /// `api.kazumi.fyi`（详情、关联、角色、制作人员、剧集、日历等都在其中）。
+    /// 请求层统一改写地址：详情页各分标签与首页 / 时间表走同一套规则，
+    /// 设置里三类线路各管一段，分类在这里一处定死：
     ///
-    /// 两类请求保持直连：
-    /// * `requiresAuth`：带用户令牌的请求（收藏、单集进度、`/v0/me` 等），
-    ///   上游同样走官方域，不交给镜像；
-    /// * 镜像端要求 Kazumi AppId / 签名的接口（见 `requiresKazumiAppID`）——
-    ///   本应用没有内置 `KAZUMI_APPID` / `KAZUMI_KEY`，改写过去只会拿到 401/403。
-    static func mirrorRoutedURL(
+    /// * `requiresAuth`：带用户令牌的请求（收藏、单集进度、`/v0/me` 等）
+    ///   永远直连官方，令牌不交给任何第三方镜像；
+    /// * 评论三类 p1 接口：三个镜像都用不了（kazumi 要签名，agm / chii 没代理 p1），
+    ///   永远直连官方 next 域；
+    /// * 搜索 POST（无令牌）：走「搜索加速」选的线路；
+    /// * 其余 p1 公开接口（日历 / 趋势 / 条目详情）：走「时间表与榜单加速」；
+    /// * v0 公开接口：走「番剧条目加速」；
+    /// * 认不出的路径保持官方地址，不猜它属于哪一类。
+    static func routedURL(
         _ url: URL,
         method: String,
         requiresAuth: Bool,
-        acceleration: BangumiAcceleration = BangumiAcceleration.mode
+        routes: BangumiAccelerationRoutes = BangumiAcceleration.routes
     ) -> URL {
-        guard acceleration == .mirror,
-              !requiresAuth,
+        guard !requiresAuth,
               let host = url.host,
               BangumiEndpoints.publicHosts.contains(host),
-              !requiresKazumiAppID(method: method, path: url.path),
-              let source = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              var mirror = URLComponents(string: BangumiEndpoints.mirrorDomain)
+              !isCommentPath(url.path),
+              let service = serviceClass(method: method, path: url.path)
         else { return url }
+        let route = routes.route(for: service)
+        // 存进来的值若不在这一类能选的范围里（旧备份写坏等），按直连处理，
+        // 不把请求发去一个根本提供不了这类服务的域名。
+        guard service.routes.contains(route),
+              let mirrorHost = route.mirrorHost,
+              let source = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        var target = URLComponents()
+        target.scheme = "https"
+        target.host = mirrorHost
         // `URL` 本身没有 `percentEncodedPath` / `percentEncodedQuery`；
         // 从 `URLComponents` 取，才能把已编码的路径与查询原样搬过去。
-        mirror.percentEncodedPath = source.percentEncodedPath
-        mirror.percentEncodedQuery = source.percentEncodedQuery
-        return mirror.url ?? url
+        target.percentEncodedPath = source.percentEncodedPath
+        target.percentEncodedQuery = source.percentEncodedQuery
+        return target.url ?? url
     }
 
-    /// 镜像端需要 Kazumi AppId / 签名才能访问的接口。
-    /// 逐条对应上游 `_isProtectedMirrorPath`：搜索 POST 与三类评论 GET。
-    static func requiresKazumiAppID(method: String, path: String) -> Bool {
-        if method == "POST", path == "/v0/search/subjects" { return true }
-        guard method == "GET" else { return false }
-        return (path.hasPrefix("/p1/subjects/") && path.hasSuffix("/comments"))
+    /// 一条请求属于哪一类服务；认不出返回 nil，调用方保持官方地址。
+    static func serviceClass(method: String, path: String) -> BangumiServiceClass? {
+        if method == "POST", path == "/v0/search/subjects" { return .search }
+        if path.hasPrefix("/p1/") { return .timeline }
+        if path.hasPrefix("/v0/") { return .subject }
+        return nil
+    }
+
+    /// 评论三类（条目 / 单集 / 角色吐槽）：永远直连官方，不进任何一类菜单。
+    static func isCommentPath(_ path: String) -> Bool {
+        (path.hasPrefix("/p1/subjects/") && path.hasSuffix("/comments"))
             || (path.hasPrefix("/p1/episodes/") && path.hasSuffix("/comments"))
             || (path.hasPrefix("/p1/characters/") && path.hasSuffix("/comments"))
+    }
+
+    // MARK: - 延迟探针
+
+    /// 设置菜单展开时测一条线路通不通、往返多少毫秒。
+    ///
+    /// 每一类拿一个代表接口真测（搜索类发 limit=1 的真搜索 POST），
+    /// 不拿根路径的 404 糊弄——测的得是用户选了之后真正会走的那条路。
+    /// 成功也不能只看 HTTP 状态码：api.chii.sarl 的不存在路径是 HTTP 200
+    /// 但响应体 `code: 404`，所以还要看响应体里有没有预期的数据字段。
+    /// 探针带与真实请求相同的 UA、走同一份带代理的 session，
+    /// 不然测出来的延迟和实际用的不是一条路。3 秒不上就算不通。
+    static func measureLatency(
+        service: BangumiServiceClass,
+        route: BangumiRoute
+    ) async -> Int? {
+        guard service.routes.contains(route),
+              let request = probeRequest(service: service, route: route)
+        else { return nil }
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let json = try? JSONValue.decode(data),
+                  json["data"].arrayValue != nil
+            else { return nil }
+            return Int(Date().timeIntervalSince(start) * 1000)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func probeRequest(
+        service: BangumiServiceClass,
+        route: BangumiRoute
+    ) -> URLRequest? {
+        let host: String
+        let path: String
+        var body: JSONValue?
+        switch service {
+        case .subject:
+            host = route.mirrorHost ?? "api.bgm.tv"
+            path = "/v0/episodes?subject_id=554779&offset=0&limit=1"
+        case .timeline:
+            host = route.mirrorHost ?? "next.bgm.tv"
+            path = "/p1/trending/subjects?type=2&limit=1&offset=0"
+        case .search:
+            host = route.mirrorHost ?? "api.bgm.tv"
+            path = "/v0/search/subjects?limit=1&offset=0"
+            // 与真实搜索同形状，只是只要一条：探针不该给公益节点添负担。
+            body = searchParams(keyword: "", sort: "heat")
+        }
+        guard let url = URL(string: "https://\(host)\(path)") else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.timeoutInterval = 3
+        request.setValue(
+            "Predidit/Kazumi/\(KazumiAppInfo.version) (Android) (https://github.com/Predidit/Kazumi)",
+            forHTTPHeaderField: "user-agent"
+        )
+        request.setValue("", forHTTPHeaderField: "referer")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let body {
+            request.httpBody = Data(body.serialized(pretty: false).utf8)
+        }
+        return request
     }
 
     // MARK: - HTTP
@@ -987,8 +1151,8 @@ enum BangumiAPI {
         guard let finalURL = components.url else {
             throw NetworkError.transport(String(localized: "Bangumi 接口地址无效: \(String(describing: url))"))
         }
-        // 镜像开关在请求层统一生效：详情页各分标签与首页 / 时间表走同一套规则。
-        let routedURL = mirrorRoutedURL(finalURL, method: method, requiresAuth: requiresAuth)
+        // 加速线路在请求层统一生效：详情页各分标签与首页 / 时间表走同一套分类。
+        let routedURL = routedURL(finalURL, method: method, requiresAuth: requiresAuth)
 
         var request = URLRequest(url: routedURL)
         request.httpMethod = method

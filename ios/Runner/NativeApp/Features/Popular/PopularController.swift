@@ -504,7 +504,7 @@ final class PopularController {
     private static func fetchTrending() async -> [PopularPoster] {
         // 焦点区和货架都想展示同样的 10 条，只按两者中较大的条数拉一次。
         let limit = max(rowSize, heroLimit)
-        let items = BangumiAcceleration.isMirrorEnabled
+        let items = BangumiAcceleration.usesKazumiCache
             ? await BangumiAPI.mirrorPopular(limit: limit, offset: 0)
             : await BangumiAPI.trends(limit: limit, offset: 0)
         return (items ?? []).map(PopularPoster.init)
@@ -512,7 +512,10 @@ final class PopularController {
 
     private static func fetchSeason() async -> [PopularPoster] {
         let range = AnimeSeason.seasonRange(for: Date())
-        let groups = await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+        // 季度缓存只有 api.kazumi.fyi 有；时间表与榜单选直连时用搜索拼整季。
+        let groups = BangumiAcceleration.usesKazumiCache
+            ? await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+            : await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
         // 接口按周一到周日分 7 组，铺一行就按星期顺序平铺。
         let flat = groups.flatMap { $0 }
         return flat.prefix(rowSize).map(PopularPoster.init)

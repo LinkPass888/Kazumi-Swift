@@ -182,7 +182,7 @@ extension PopularListScreen {
             let page: [BangumiItem]?
             switch source {
             case .trending:
-                page = BangumiAcceleration.isMirrorEnabled
+                page = BangumiAcceleration.usesKazumiCache
                     ? await BangumiAPI.mirrorPopular(limit: Self.pageSize, offset: offset)
                     : await BangumiAPI.trends(limit: Self.pageSize, offset: offset)
             case .ranked:
@@ -190,15 +190,18 @@ extension PopularListScreen {
             case .collected:
                 page = await BangumiAPI.collected(limit: Self.pageSize, offset: offset)
             case .season:
-                // 季度接口一次给全季，没有 offset。
+                // 季度接口一次给全季，没有 offset。缓存只有 api.kazumi.fyi 有，
+                // 时间表与榜单选直连时用搜索拼整季。
                 let range = AnimeSeason.seasonRange(for: Date())
-                let groups = await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+                let groups = BangumiAcceleration.usesKazumiCache
+                    ? await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
+                    : await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
                 page = groups.flatMap { $0 }
                 reachedEnd = true
             case .tag(let tag):
-                page = BangumiAcceleration.isMirrorEnabled
+                page = BangumiAcceleration.usesKazumiCache
                     ? await BangumiAPI.mirrorPopular(tag: tag, limit: Self.pageSize, offset: offset)
-                    // 镜像关掉时官方接口只能取一页（名次随机），取完就到底。
+                    // 没走缓存时官方接口只能取一页（名次随机），取完就到底。
                     : await BangumiAPI.listByTag(rank: Int.random(in: 1...8000), tag: tag)
             }
 
@@ -217,7 +220,7 @@ extension PopularListScreen {
                 }
                 offset += page.count
             }
-            if case .tag = source, !BangumiAcceleration.isMirrorEnabled { reachedEnd = true }
+            if case .tag = source, !BangumiAcceleration.usesKazumiCache { reachedEnd = true }
             isLoadingMore = false
             isFailed = items.isEmpty
         }

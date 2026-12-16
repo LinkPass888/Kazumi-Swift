@@ -15258,6 +15258,76 @@
           }
         }
       }
+    },
+    "时间表与榜单加速": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時間表與榜單加速"
+          }
+        }
+      }
+    },
+    "搜索加速": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋加速"
+          }
+        }
+      }
+    },
+    "公益镜像": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公益鏡像"
+          }
+        }
+      }
+    },
+    "推荐公益镜像": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推薦公益鏡像"
+          }
+        }
+      }
+    },
+    "官方 api.bgm.tv": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方 api.bgm.tv"
+          }
+        }
+      }
+    },
+    "官方 next.bgm.tv": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方 next.bgm.tv"
+          }
+        }
+      }
+    },
+    "评论与带令牌的请求始终直连官方，不经过镜像。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留言與帶權杖的請求始終直連官方，不經過鏡像。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

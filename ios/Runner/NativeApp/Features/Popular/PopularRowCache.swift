@@ -153,9 +153,11 @@ extension PopularRowCache {
         return key
     }
 
-    /// 当前的镜像来源标记。
+    /// 当前的来源标记：时间表与榜单线路决定热门 / 季度走缓存还是官方回退，
+    /// 搜索线路决定排名 / 收藏走哪个域名，两边都算进键里，换线路不串缓存。
     static var currentSource: String {
-        BangumiAcceleration.isMirrorEnabled ? "mirror" : "direct"
+        let routes = BangumiAcceleration.routes
+        return "\(routes.timeline.rawValue)-\(routes.search.rawValue)"
     }
 
     /// 本季度的键后缀，形如 `2025-Q4`。换季那一刻键就变了。
