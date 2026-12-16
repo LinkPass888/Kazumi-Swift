@@ -200,12 +200,17 @@ final class BangumiProgressService {
             dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
             noteMarked(episodeNumber: episodeNumber)
             return false
-        case .unauthorized:
+        case let .unauthorized(reason):
             // 令牌没了或过期：这次就算了，不要拿一个失效凭据反复重试。
+            // 403 附带服务端原因（邮箱未验证等），提示里带上，别误导用户换令牌。
             KazumiLog.network.error("Bangumi: 自动标记看过失败，令牌无效")
             dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
             if notifyOnFailure {
-                noteFailure(String(localized: "Bangumi 标记看过失败：访问令牌已失效"), key: key)
+                if let reason {
+                    noteFailure(String(localized: "Bangumi 标记看过失败：\(reason)"), key: key)
+                } else {
+                    noteFailure(String(localized: "Bangumi 标记看过失败：访问令牌已失效"), key: key)
+                }
             }
             return false
         case .rejected:

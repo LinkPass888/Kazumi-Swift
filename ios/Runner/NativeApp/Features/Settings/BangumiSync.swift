@@ -241,8 +241,8 @@ final class BangumiSyncEngine {
             return username
         case .missing:
             throw BangumiSyncError.emptyToken
-        case .rejected:
-            throw BangumiSyncError.rejected
+        case let .rejected(reason):
+            throw BangumiSyncError.rejected(reason)
         case let .unreachable(message):
             throw BangumiSyncError.unreachable(message)
         }
@@ -545,7 +545,10 @@ final class BangumiSyncEngine {
             return String(localized: "请先在 Bangumi 配置中填写并保存 Access Token")
         case BangumiSyncError.incompleteUser:
             return String(localized: "Bangumi 用户信息不完整")
-        case BangumiSyncError.rejected:
+        case let BangumiSyncError.rejected(reason):
+            if let reason {
+                return String(localized: "Bangumi 拒绝访问：\(reason)")
+            }
             return String(localized: "Access Token 无效或已过期，请在 Bangumi 配置中更换 Token")
         case let BangumiSyncError.unreachable(message):
             return message
@@ -556,11 +559,14 @@ final class BangumiSyncEngine {
         case let BangumiSyncError.failed(message):
             return message
         case let error as NetworkError:
-            if case let .badResponse(status, _, _) = error {
+            if case let .badResponse(status, body, _) = error {
                 switch status {
                 case 401:
                     return String(localized: "Access Token 无效或已过期，请在 Bangumi 配置中更换 Token")
                 case 403:
+                    if let reason = BangumiAPI.serverDescription(from: body) {
+                        return String(localized: "Bangumi 拒绝访问：\(reason)")
+                    }
                     return String(localized: "Bangumi 拒绝访问，请检查 Token 权限或稍后重试")
                 case 429:
                     return String(localized: "Bangumi 请求过于频繁，请稍后重试")
@@ -582,7 +588,7 @@ final class BangumiSyncEngine {
 enum BangumiSyncError: LocalizedError {
     case emptyToken
     case incompleteUser
-    case rejected
+    case rejected(String?)
     case unreachable(String)
     case syncDisabled
     case uploadFailed(Int)

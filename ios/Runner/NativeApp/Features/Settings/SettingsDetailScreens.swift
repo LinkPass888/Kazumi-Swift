@@ -1435,6 +1435,7 @@ struct ThemeSettingsScreen: View {
                 Group {
                     iconRow(name: nil, title: "经典", preview: "IconPreviewClassic")
                     iconRow(name: "AppIconSoft", title: "软胶", preview: "IconPreviewSoft")
+                    iconRow(name: "AppIconSoftClose", title: "软胶特写", preview: "IconPreviewSoftClose")
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
@@ -1622,7 +1623,7 @@ struct NetworkSettingsScreen: View {
                 Text("访问加速")
             } footer: {
                 // 评论与带令牌请求不在上面任何一项里，写明免得用户以为选了镜像就全走镜像。
-                Text("评论与带令牌的请求始终直连官方，不经过镜像。")
+                Text("评论、开启 NSFW 后的搜索、受限条目与收藏同步始终直连官方，不经过镜像。")
                     .foregroundStyle(.secondary)
             }
 

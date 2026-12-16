@@ -1222,6 +1222,18 @@ enum BangumiAPI {
 
     /// 「检查令牌」的结果。
     ///
+    /// 从 Bangumi 错误响应体里取服务端给的原因（`description`，退回 `title`）。
+    /// 403 时原因在账号不在令牌（邮箱未验证、封禁），透传给用户才知道该干什么。
+    static func serverDescription(from body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        for key in ["description", "title"] {
+            if let text = json[key] as? String, !text.isEmpty { return text }
+        }
+        return nil
+    }
+
     /// 这个类型的意义在于把「令牌到底有没有穿到请求层」变成用户看得见的一件事：
     /// 用户自己粘的令牌，粘错了只会看到一片空白，分不清是令牌错、网络错还是 App 坏。
     enum TokenCheckResult: Sendable {
@@ -1232,8 +1244,9 @@ enum BangumiAPI {
         case ok(name: String, id: String, username: String)
         /// 没填令牌，本地就直接停了，没有发出请求。
         case missing
-        /// 服务器拒绝了这串令牌（401/403）。
-        case rejected
+        /// 服务器拒绝了这串令牌（401/403）。403 时附带服务端给的原因
+        /// （如邮箱未验证、账号封禁），没有就为 nil。
+        case rejected(String?)
         /// 请求根本没走通（断网、超时、DNS 等）。
         case unreachable(String)
     }
@@ -1264,8 +1277,8 @@ enum BangumiAPI {
                 username: username ?? ""
             )
         } catch let error as NetworkError {
-            if case let .badResponse(status, _, _) = error, status == 401 || status == 403 {
-                return .rejected
+            if case let .badResponse(status, body, _) = error, status == 401 || status == 403 {
+                return .rejected(status == 403 ? serverDescription(from: body) : nil)
             }
             return .unreachable(error.localizedDescription)
         } catch {
@@ -1374,7 +1387,8 @@ enum BangumiAPI {
         case ok
         /// 番剧还没收藏（接口回 400）：要先收成「在看」再重试。
         case notCollected
-        case unauthorized
+        /// 令牌无效（401），或账号被服务端拒绝（403，附带原因如邮箱未验证）。
+        case unauthorized(String?)
         /// 这一集在 Bangumi 上不存在（404），重试也没用。
         case rejected
         case failed(String)
@@ -1384,7 +1398,7 @@ enum BangumiAPI {
     ///
     /// 供「自动标记看过」与手动单集标记使用：番剧本身还没收藏时接口会回 400。
     static func markEpisodeWatched(episodeID: Int) async -> MarkOutcome {
-        guard accessToken != nil else { return .unauthorized }
+        guard accessToken != nil else { return .unauthorized(nil) }
         let url = BangumiEndpoints.format(
             BangumiEndpoints.apiDomain + BangumiEndpoints.setEpisode,
             [episodeID]
@@ -1394,11 +1408,12 @@ enum BangumiAPI {
             _ = try await put(url, body: .object(["type": .int(2)]), requiresAuth: true)
             return .ok
         } catch let error as NetworkError {
-            if case let .badResponse(status, _, _) = error {
+            if case let .badResponse(status, body, _) = error {
                 switch status {
                 case 200, 204: return .ok
                 case 400: return .notCollected
-                case 401, 403: return .unauthorized
+                case 401: return .unauthorized(nil)
+                case 403: return .unauthorized(serverDescription(from: body))
                 case 404: return .rejected
                 default: return .failed("HTTP \(status)")
                 }
