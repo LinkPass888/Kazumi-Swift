@@ -453,6 +453,7 @@ struct SearchFilterSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
+            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
             .buttonBorderShape(.capsule)
             .tint(KazumiPalette.accent(for: colorScheme))
         }

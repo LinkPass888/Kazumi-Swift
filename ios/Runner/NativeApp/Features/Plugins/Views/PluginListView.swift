@@ -489,7 +489,7 @@ struct PluginListView: View {
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .foregroundStyle(isOn ? Color.white : KazumiPalette.secondaryText(for: colorScheme))
+                .foregroundStyle(isOn ? KazumiPalette.onAccent(for: colorScheme) : KazumiPalette.secondaryText(for: colorScheme))
                 .background(
                     isOn ? KazumiPalette.accent(for: colorScheme) : Color.primary.opacity(0.06),
                     in: Capsule()

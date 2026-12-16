@@ -245,6 +245,10 @@ struct PopularScreen: View {
             loadingShelf(width: layout.shelfWidth, trailingBleed: layout.shelfBleedWidth, tileWidth: tileWidth)
                 .padding(.top, firstSpacing)
         } else {
+            if !controller.failedRowTitles.isEmpty {
+                failureBanner
+                    .padding(.top, firstSpacing)
+            }
             let rows = controller.rows.filter { !$0.items.isEmpty }
             ForEach(rows) { row in
                 PopularShelf(
@@ -256,7 +260,7 @@ struct PopularScreen: View {
                     suppressedZoomIDs: controller.shelfSuppressedZoomIDs[row.id] ?? [],
                     onMore: { router.push(.popularList($0)) }
                 )
-                .padding(.top, row.id == rows.first?.id ? firstSpacing : 18)
+                .padding(.top, row.id == rows.first?.id && controller.failedRowTitles.isEmpty ? firstSpacing : 18)
                 .id(FeedTarget.shelf(row.id))
             }
         }
@@ -322,11 +326,31 @@ struct PopularScreen: View {
         .padding(.horizontal, Self.sidePadding)
     }
 
+    /// 有行拉失败时的错误横幅：缓存照画，但当前镜像不通要报出来，
+    /// 让用户换镜像或检查网络，不自动回退另一条路。
+    private var failureBanner: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+                .accessibilityHidden(true)
+            Text(String(localized: "\(controller.failedRowTitles.joined(separator: "、"))加载失败。当前镜像可能不可用，请更换镜像或检查网络。"))
+                .font(.footnote)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            Button("重新加载") {
+                Task { await controller.refresh() }
+            }
+            .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, Self.sidePadding)
+        .accessibilityElement(children: .combine)
+    }
+
     private var failureView: some View {
         ContentUnavailableView {
             Label("推荐没能加载", systemImage: "wifi.exclamationmark")
         } description: {
-            Text("网络好像不太顺，点一下重新加载。")
+            Text("当前镜像可能不可用，请更换镜像或检查网络。")
         } actions: {
             Button {
                 Task { await controller.load() }

@@ -44,6 +44,10 @@ struct AccelerationMenu<Value: Hashable & Sendable>: View {
     @State private var rowsVisible = false
     /// 最近一次展开测到的延迟；没测过就空着。
     @State private var latency: [Value: Measurement] = [:]
+    /// 上次开测的时间。60 秒内重复展开直接复用上次结果，不再发探针：
+    /// 五项菜单挨个开合就是几十个真请求，公益镜像扛不住、还会被限流
+    /// 到测什么都红三角。
+    @State private var lastMeasuredAt: Date?
 
     private enum Measurement: Equatable {
         case testing
@@ -234,8 +238,13 @@ struct AccelerationMenu<Value: Hashable & Sendable>: View {
         measureAll()
     }
 
-    /// 全部一起发出（不排队），回来一个填一个。
+    /// 全部一起发出（不排队），回来一个填一个。60 秒内测过就复用。
     private func measureAll() {
+        if let lastMeasuredAt, Date().timeIntervalSince(lastMeasuredAt) < 60,
+           !latency.isEmpty {
+            return
+        }
+        lastMeasuredAt = Date()
         latency = Dictionary(uniqueKeysWithValues: options.map { ($0.value, .testing) })
         let measure = measure
         Task {

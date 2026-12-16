@@ -51,6 +51,7 @@ struct WatchHistoryScreen: View {
                         router.selectedDestination = .popular
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if visibleRecords.isEmpty {
@@ -111,6 +112,7 @@ struct WatchHistoryScreen: View {
                                         : String(localized: "删除所选（\(selectedIDs.count)）"))
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                                 .disabled(selectedIDs.isEmpty)
                             }
                             .padding(.horizontal, 16)

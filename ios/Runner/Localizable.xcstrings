@@ -11090,12 +11090,172 @@
         }
       }
     },
+    "系统蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統藍"
+          }
+        }
+      }
+    },
+    "系统绿": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統綠"
+          }
+        }
+      }
+    },
+    "系统靛蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統靛藍"
+          }
+        }
+      }
+    },
+    "系统橙": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統橙"
+          }
+        }
+      }
+    },
+    "系统粉": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統粉"
+          }
+        }
+      }
+    },
+    "系统紫": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統紫"
+          }
+        }
+      }
+    },
+    "系统红": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統紅"
+          }
+        }
+      }
+    },
+    "系统青": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統青"
+          }
+        }
+      }
+    },
+    "系统天蓝": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統天藍"
+          }
+        }
+      }
+    },
+    "系统薄荷": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統薄荷"
+          }
+        }
+      }
+    },
+    "系统黄": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統黃"
+          }
+        }
+      }
+    },
+    "应用图标": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "應用圖示"
+          }
+        }
+      }
+    },
+    "经典": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "經典"
+          }
+        }
+      }
+    },
+    "软胶": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "軟膠"
+          }
+        }
+      }
+    },
     "网络好像不太顺，点一下重新加载。": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
             "value": "網路好像不太順，點一下重新載入。"
+          }
+        }
+      }
+    },
+    "当前镜像可能不可用，请更换镜像或检查网络。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前鏡像可能無法使用，請更換鏡像或檢查網路。"
+          }
+        }
+      }
+    },
+    "%@加载失败。当前镜像可能不可用，请更换镜像或检查网络。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@載入失敗。目前鏡像可能無法使用，請更換鏡像或檢查網路。"
           }
         }
       }

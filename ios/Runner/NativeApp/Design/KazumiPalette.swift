@@ -45,20 +45,6 @@ enum KazumiPalette {
         return KazumiThemeColor.swiftUIColor(theme.onPrimary(dark: scheme == .dark))
     }
 
-    /// secondaryContainer：时间表胶囊、星期选择器、追番分类标签的底色。
-    @MainActor
-    static func secondaryContainer(for scheme: ColorScheme) -> Color {
-        let tone = KazumiThemeColor.current.secondaryTone(dark: scheme == .dark)
-        return KazumiThemeColor.swiftUIColor(tone.container)
-    }
-
-    /// onSecondaryContainer：上面那些胶囊里的文字与图标颜色。
-    @MainActor
-    static func onSecondaryContainer(for scheme: ColorScheme) -> Color {
-        let tone = KazumiThemeColor.current.secondaryTone(dark: scheme == .dark)
-        return KazumiThemeColor.swiftUIColor(tone.onContainer)
-    }
-
     /// 页面背景：LP 3482 要纯白（原来浅色是 #FAFAFC 近白）。
     ///
     /// 我的页与设置页另算，它们用上面的 `groupedBackground`（#F2F2F7）。

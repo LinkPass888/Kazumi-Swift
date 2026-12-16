@@ -2,7 +2,8 @@
 //  WelcomeStep.swift
 //  Kazumi
 //
-//  引导第一屏：图标、标题、三行说明、同意文案，底部「继续」。
+//  引导第一屏：照苹果自家欢迎屏排版——左对齐大标题、图标功能行、
+//  底部同意文案加继续按钮，白底不用分组灰底和卡片。
 //
 
 import SwiftUI
@@ -17,67 +18,65 @@ struct WelcomeStep: View {
     @State private var isShowingAgreement = false
 
     var body: some View {
-        OnboardingPage(centered: true) {
-            VStack(spacing: 0) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
                 Image("OnboardingIcon")
                     .resizable()
-                    .frame(width: 88, height: 88)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .shadow(color: .black.opacity(0.16), radius: 24, y: 8)
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .shadow(color: .black.opacity(0.16), radius: 16, y: 6)
                     .accessibilityHidden(true)
 
                 Text("欢迎使用 Kazumi")
                     .font(.largeTitle.bold())
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 24)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 20)
 
                 Text("一款开源、可自定义番剧来源的追番客户端。")
-                    .font(.subheadline)
+                    .font(.body)
                     .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
 
-                VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 28) {
                     featureRow(
                         symbol: "doc.text",
                         title: "规则决定来源",
                         detail: "添加规则后，才能搜索和播放番剧"
                     )
-                    Divider().padding(.leading, 61)
                     featureRow(
                         symbol: "calendar",
                         title: "时间表",
                         detail: "按周几查看当天更新的番剧"
                     )
-                    Divider().padding(.leading, 61)
                     featureRow(
                         symbol: "arrow.triangle.2.circlepath",
                         title: "进度与备份",
                         detail: "Bangumi 同步、WebDAV 备份"
                     )
                 }
-                .background {
-                    KazumiPalette.cardShape(
-                        cornerRadius: KazumiPalette.cardCornerRadius,
-                        scheme: colorScheme,
-                        bordered: false
-                    )
-                }
-                .padding(.top, 30)
-
-                agreementLine
-                    .padding(.top, 18)
+                .padding(.top, 40)
             }
-            .padding(.vertical, 24)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.top, 48)
+            .padding(.bottom, 24)
         }
+        .background(KazumiPalette.background(for: colorScheme).ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
-            OnboardingBottomBar {
+            VStack(spacing: 0) {
+                agreementLine
+                    .padding(.horizontal, 32)
                 OnboardingPrimaryButton(title: "继续", isEnabled: agreement.isLoaded) {
                     settings.onboardingAgreementVersion = UsageAgreement.version
                     onContinue()
                 }
                 .accessibilityLabel("继续设置 Kazumi")
+                .padding(.horizontal, 32)
+                .padding(.bottom, 8)
             }
+            .background(KazumiPalette.background(for: colorScheme))
         }
         .toolbar(.hidden, for: .navigationBar)
         .task {
@@ -107,27 +106,22 @@ struct WelcomeStep: View {
     }
 
     private func featureRow(symbol: String, title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 16) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: 30, weight: .regular))
                 .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                .frame(width: 29, height: 29)
-                .background(
-                    KazumiPalette.accent(for: colorScheme).opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
+                .frame(width: 44)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.body)
+                    .font(.headline)
                 Text(detail)
-                    .font(.footnote)
+                    .font(.subheadline)
                     .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
 }

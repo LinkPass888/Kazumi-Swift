@@ -744,6 +744,7 @@ struct DanmakuSettingsScreen: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                     .disabled(isDanmakuAPITesting)
                 }
                 .listRowBackground(rowBackground)
@@ -1389,6 +1390,9 @@ struct ThemeSettingsScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
 
+    /// 当前备用图标名，nil 是主图标。系统状态为准，进页时读一次。
+    @State private var currentIconName: String? = UIApplication.shared.alternateIconName
+
     /// 与原版 interface_settings.dart 的 defaultPageMap 一致。
     private static let startupPages: [(value: String, title: String)] = [
         ("/tab/popular/", "推荐"),
@@ -1424,6 +1428,13 @@ struct ThemeSettingsScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+            }
+            Section("应用图标") {
+                Group {
+                    iconRow(name: nil, title: "经典", preview: "IconPreviewClassic")
+                    iconRow(name: "AppIconSoft", title: "软胶", preview: "IconPreviewSoft")
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             }
@@ -1479,6 +1490,40 @@ struct ThemeSettingsScreen: View {
             }
         }
         .kazumiSettingsDetail("外观与界面")
+    }
+
+    /// 图标选项行：预览图 + 名字，选中打勾。两套图标都带深色外观变体，
+    /// 跟随系统深浅色自动切换，不用在这里分开选。
+    private func iconRow(name: String?, title: LocalizedStringKey, preview: String) -> some View {
+        Button {
+            guard currentIconName != name, UIApplication.shared.supportsAlternateIcons else { return }
+            UIApplication.shared.setAlternateIconName(name) { error in
+                if error == nil {
+                    currentIconName = name
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(preview)
+                    .resizable()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    }
+                Text(title)
+                Spacer()
+                if currentIconName == name {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(currentIconName == name ? [.isSelected] : [])
     }
 
     private var themeBinding: Binding<KazumiThemeMode> {
@@ -1646,6 +1691,7 @@ struct NetworkSettingsScreen: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                         .disabled(isProxyTesting)
                     }
                 }

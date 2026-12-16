@@ -133,6 +133,7 @@ struct PluginTestScreen: View {
                           systemImage: isTesting ? "stop.fill" : "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .tint(KazumiPalette.accent(for: colorScheme))
             }
             if isTesting {

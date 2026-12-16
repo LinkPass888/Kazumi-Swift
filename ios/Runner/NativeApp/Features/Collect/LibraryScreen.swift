@@ -699,6 +699,7 @@ struct LibraryScreen: View {
                     router.selectedDestination = .popular
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .padding(.top, 4)
             }
         }

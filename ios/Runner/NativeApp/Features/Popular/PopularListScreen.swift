@@ -94,7 +94,7 @@ struct PopularListScreen: View {
                 .foregroundStyle(.secondary)
             Text("列表没能加载")
                 .font(.headline)
-            Text("网络好像不太顺，点一下重新加载。")
+            Text("当前镜像可能不可用，请更换镜像或检查网络。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -102,6 +102,7 @@ struct PopularListScreen: View {
                 Task { await controller.loadFirstPage() }
             }
             .buttonStyle(.borderedProminent)
+            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
         }
     }
 

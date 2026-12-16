@@ -160,6 +160,22 @@ extension PopularRowCache {
         return "\(routes.timeline.rawValue)-\(routes.search.rawValue)"
     }
 
+    /// 读缓存时的兜底来源：当前来源排第一，其余线路组合与旧版
+    /// `mirror` / `direct` 标记依次排后。换线路（或升级换了键格式）后
+    /// 新键下还没拉回来之前，先拿别的来源那份画首屏、离线兜底，
+    /// 不能因为换了镜像就整行消失；新清单拉回来仍写当前来源的键。
+    static var fallbackSources: [String] {
+        var sources = [currentSource]
+        for timeline in BangumiServiceClass.timeline.routes {
+            for search in BangumiServiceClass.search.routes {
+                let source = "\(timeline.rawValue)-\(search.rawValue)"
+                if !sources.contains(source) { sources.append(source) }
+            }
+        }
+        sources.append(contentsOf: ["mirror", "direct"])
+        return sources
+    }
+
     /// 本季度的键后缀，形如 `2025-Q4`。换季那一刻键就变了。
     static func currentSeasonTag(now: Date = Date()) -> String {
         let calendar = Calendar(identifier: .gregorian)

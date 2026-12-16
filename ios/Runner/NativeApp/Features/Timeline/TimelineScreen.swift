@@ -541,6 +541,7 @@ struct TimelineScreen: View {
                     selectSeason(controller.selectedDate)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {

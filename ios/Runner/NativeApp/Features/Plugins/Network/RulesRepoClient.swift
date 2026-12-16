@@ -54,11 +54,12 @@ enum KazumiEndpoints {
 }
 
 /// 规则仓库加速方式（对应上游 `enableGitProxy` 之后的四选一）。
+/// 顺序即菜单顺序：与其他加速菜单一致，直连放最上面。
 enum RulesMirror: String, Sendable, CaseIterable {
+    case direct
     case ghProxy
     case ghfast
     case gitcode
-    case direct
 
     var shortTitle: String {
         switch self {

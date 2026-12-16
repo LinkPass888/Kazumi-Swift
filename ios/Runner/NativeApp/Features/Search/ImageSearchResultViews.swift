@@ -202,6 +202,7 @@ struct BestMatchCard: View {
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                 .tint(KazumiPalette.accent(for: colorScheme))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 

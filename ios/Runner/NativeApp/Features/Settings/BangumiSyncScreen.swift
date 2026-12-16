@@ -219,6 +219,7 @@ struct BangumiSyncScreen: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
                     }
                     .disabled(busy)
                 }
