@@ -18,28 +18,33 @@ struct WatchHistoryScreen: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var searchText = ""
+    /// 过滤＋排序后的全量与搜索可见结果缓存：只在数据或搜索词变化时重算，
+    /// 不再每次 body 求值都全量过滤排序。
+    @State private var allRecords: [WatchRecord] = []
+    @State private var visibleRecords: [WatchRecord] = []
 
-    private var records: [WatchRecord] {
-        library.history
-            // 位置和时长都是 0 的那类不进列表：加载失败留下的空记录（LP 2026-10-25）。
-            // 已经写进本机存储的老记录在这里也被挡掉，不必等它自然过期。
+    private func refreshRecords() {
+        // 位置和时长都是 0 的那类不进列表：加载失败留下的空记录（LP 2026-10-25）。
+        // 已经写进本机存储的老记录在这里也被挡掉，不必等它自然过期。
+        let base = library.history
             .filter { $0.progressSeconds > 0 || $0.durationSeconds > 0 }
             .sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    private func filteredRecords(from base: [WatchRecord]) -> [WatchRecord] {
+        if allRecords != base { allRecords = base }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            $0.bangumiName.localizedStandardContains(q)
-                || $0.sourceRuleName.localizedStandardContains(q)
+        let visible: [WatchRecord]
+        if q.isEmpty {
+            visible = base
+        } else {
+            visible = base.filter {
+                $0.bangumiName.localizedStandardContains(q)
+                    || $0.sourceRuleName.localizedStandardContains(q)
+            }
         }
+        if visibleRecords != visible { visibleRecords = visible }
     }
 
     var body: some View {
-        let allRecords = records
-        let visibleRecords = filteredRecords(from: allRecords)
-        return Group {
+        Group {
             if allRecords.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath")
@@ -129,8 +134,36 @@ struct WatchHistoryScreen: View {
         .navigationTitle("观看历史")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "搜索番名或规则")
+        .onAppear {
+            refreshRecords()
+        }
+        .onChange(of: searchText) { _, _ in
+            refreshRecords()
+        }
+        .onChange(of: library.history) { _, _ in
+            refreshRecords()
+        }
         .toolbar {
             if !allRecords.isEmpty {
+                if !isSelecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        // 删全部有二次确认兜着，这一颗不用删除红：跟返回按钮一样用系统的
+                        // 黑/白（Color.primary），也不跟主题色走。
+                        Button {
+                            isConfirmingClear = true
+                        } label: {
+                            Text("清空")
+                                .foregroundStyle(Color.primary)
+                        }
+                        // 确认弹窗挂在按钮上，锚点跟按钮走，不从页面底部冒出来。
+                        .confirmationDialog("确定清空全部观看历史？", isPresented: $isConfirmingClear, titleVisibility: .visible) {
+                            Button("清空全部", role: .destructive) {
+                                library.removeHistory(recordIDs: Set(allRecords.map(\.id)))
+                            }
+                            Button("取消", role: .cancel) {}
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {
@@ -142,25 +175,7 @@ struct WatchHistoryScreen: View {
                             .foregroundStyle(Color.primary)
                     }
                 }
-                if !isSelecting {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        // 删全部有二次确认兜着，这一颗不用删除红：跟返回按钮一样用系统的
-                        // 黑/白（Color.primary），也不跟主题色走。
-                        Button {
-                            isConfirmingClear = true
-                        } label: {
-                            Text("清空")
-                                .foregroundStyle(Color.primary)
-                        }
-                    }
-                }
             }
-        }
-        .confirmationDialog("确定清空全部观看历史？", isPresented: $isConfirmingClear, titleVisibility: .visible) {
-            Button("清空全部", role: .destructive) {
-                library.removeHistory(recordIDs: Set(allRecords.map(\.id)))
-            }
-            Button("取消", role: .cancel) {}
         }
         .confirmationDialog(
             String(localized: "确定删除选中的 \(selectedIDs.count) 条观看历史？"),

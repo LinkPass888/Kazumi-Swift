@@ -142,27 +142,6 @@ final class DanmakuOverlayView: UIView {
             return true
         }
 
-        /// 是否匹配关键词屏蔽（包含普通字面量与 /pattern/ 正则屏蔽）。
-        func allowsContent(_ text: String) -> Bool {
-            guard !filterRules.isEmpty else { return true }
-            for rule in filterRules {
-                if rule.hasPrefix("/") && rule.hasSuffix("/") && rule.count >= 2 {
-                    let pattern = String(rule.dropFirst().dropLast())
-                    if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-                        if regex.firstMatch(in: text, options: [], range: range) != nil {
-                            return false
-                        }
-                    }
-                } else {
-                    if text.localizedCaseInsensitiveContains(rule) {
-                        return false
-                    }
-                }
-            }
-            return true
-        }
-
         /// 只挑「同一批弹幕该怎么画」相关的项：这几项一变，已经画出来的要清掉重来。
         var filterSignature: Int {
             var hasher = Hasher()

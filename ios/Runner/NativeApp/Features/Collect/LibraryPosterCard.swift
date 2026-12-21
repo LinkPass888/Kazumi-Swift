@@ -18,6 +18,8 @@ struct LibraryPosterCard: View {
     let isPending: Bool
     /// 卡片 → 详情页缩放转场所属的命名空间（由所在导航栈提供）。
     var zoomNamespace: Namespace.ID?
+    /// 网格给出的海报宽度（pt）：已知时直接用于首帧解码尺寸。
+    var cardWidth: CGFloat? = nil
     var onOpen: () -> Void
     var onChangeType: (CollectType) -> Void
 
@@ -73,13 +75,14 @@ struct LibraryPosterCard: View {
     // MARK: - 封面
 
     private var posterArtwork: some View {
+        let targetSize = cardWidth.map { CGSize(width: $0, height: $0 / Self.coverAspectRatio) }
         // 先立一个比例确定的框（宽由网格给，高 = 宽 / 0.65），再把图铺满它。
         // 直接把图 .aspectRatio(.fit) 是不行的：`BangumiRemoteImage` 会
         // 铺满可用空间（maxHeight 无限），网格里每张封面各长各的，行就叠在一起。
-        Color.clear
+        return Color.clear
             .aspectRatio(Self.coverAspectRatio, contentMode: .fit)
             .overlay {
-                BangumiRemoteImage(url: entry.imageURL)
+                BangumiRemoteImage(url: entry.imageURL, targetSize: targetSize)
             }
             .clipShape(RoundedRectangle(cornerRadius: Self.coverCornerRadius, style: .continuous))
     }

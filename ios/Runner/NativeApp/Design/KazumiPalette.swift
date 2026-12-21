@@ -37,11 +37,18 @@ enum KazumiPalette {
     @MainActor
     static var accentTint: Color {
         let theme = KazumiThemeColor.current
-        return Color(uiColor: UIColor { traits in
-            KazumiThemeColor.color(
-                traits.userInterfaceStyle == .dark ? theme.darkPrimary : theme.lightPrimary
-            )
-        })
+        return Color(uiColor: dynamicColor(light: theme.lightPrimary, dark: theme.darkPrimary))
+    }
+
+    /// 动态色的解析闭包必须在非隔离上下文里创建：SwiftUI 的异步渲染线程
+    /// （`com.apple.SwiftUI.AsyncRenderer`）会解析动态色，闭包若在 `@MainActor`
+    /// 上下文里写就会继承主线程隔离，后台一解析就撞
+    /// `_swift_task_checkIsolatedSwift` 断言闪退（LP 2026-12-17 崩溃报告）。
+    /// 这里只捕获两个色值，解析时不碰任何主线程状态。
+    private nonisolated static func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
+        UIColor { traits in
+            KazumiThemeColor.color(traits.userInterfaceStyle == .dark ? dark : light)
+        }
     }
 
     /// 指定一套配色（不跟随当前设置）的强调色：设置页那排色块用。

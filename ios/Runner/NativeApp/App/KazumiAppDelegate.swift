@@ -105,7 +105,10 @@ enum OrientationLock {
         for window in scene.windows {
             markDirty(window.rootViewController)
         }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: appDefault)) { _ in }
+        // errorHandler 由 UIKit 在后台队列回调，闭包必须 @Sendable 去掉
+        // 本枚举的主线程隔离，否则系统拒绝转屏时一回调就断言闪退
+        // （与 PlayerScreen+Fullscreen 里那处同因，LP 2026-12-11 崩溃报告）。
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: appDefault)) { @Sendable _ in }
     }
 
     private static func markDirty(_ controller: UIViewController?) {
