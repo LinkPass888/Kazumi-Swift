@@ -188,7 +188,6 @@ final class BangumiSubjectCache {
     /// 单次水合：兼容同步调用方，把条目和剧集一次读出并记入内存，避免重复读盘。
     private func hydrateFromDiskIfNeeded(_ bangumiID: Int) {
         guard !diskHydratedIDs.contains(bangumiID) else { return }
-        let startedAt = ProcessInfo.processInfo.systemUptime
         let loaded = Self.parsePayloadData(
             try? Data(contentsOf: fileURL(bangumiID)),
             decoder: decoder,
@@ -196,16 +195,6 @@ final class BangumiSubjectCache {
             episodesMaxAge: Self.episodesMaxAge
         )
         applyHydrated(loaded, for: bangumiID)
-        let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
-        let elapsedText = String(format: "%.1f", elapsedMs)
-        let message = "冷启动打点：BangumiSubjectCache 水合 #\(bangumiID) \(elapsedText)ms（条目=\(loaded?.item != nil ? "有" : "无")，剧集=\(loaded?.episodes != nil ? "有" : "无")）"
-        // 每次水合只跑一次（diskHydratedIDs 去重），但仍只在慢于 2ms 时进运行日志，
-        // 不让首屏预热时的正常读盘刷屏；其余只写调试级 os.Logger。
-        if elapsedMs >= 2 {
-            KazumiLogBuffer.storage(message)
-        } else {
-            KazumiLog.storage.debug("\(message, privacy: .public)")
-        }
     }
 
     private func applyHydrated(_ loaded: LoadedSubject?, for bangumiID: Int) {
