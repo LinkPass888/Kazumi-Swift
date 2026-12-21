@@ -15478,6 +15478,46 @@
           }
         }
       }
+    },
+    "播放器初始化失败": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放器初始化失敗"
+          }
+        }
+      }
+    },
+    "AetherEngine（播放内核）": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AetherEngine（播放核心）"
+          }
+        }
+      }
+    },
+    "Anime4K（超分辨率）": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anime4K（超解析度）"
+          }
+        }
+      }
+    },
+    "超分辨率只对 SDR 片源生效，帧预算不够时会自动降档。": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超解析度只對 SDR 片源生效，幀預算不夠時會自動降檔。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

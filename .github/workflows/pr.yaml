@@ -150,8 +150,8 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec ios/project.yml --project ios
 
-      # 包解析这一步就能验证 maccatalyst 切片：MPVKit 的 xcframework 里没有
-      # ios-arm64_x86_64-maccatalyst 的话，后面的链接必挂。
+      # 包解析这一步就能验证 maccatalyst 切片：依赖包的 xcframework 里没有
+      # maccatalyst 切片的话，后面的链接必挂。
       - name: Cache Swift Packages
         uses: actions/cache@v5
         with:
@@ -169,7 +169,7 @@ jobs:
       - name: Restructure Catalyst frameworks to deep bundles
         run: |
           set -euo pipefail
-          echo "Restructuring MPVKit Mac Catalyst frameworks to standard deep bundles..."
+          echo "Restructuring Catalyst frameworks to standard deep bundles..."
           find "$RUNNER_TEMP/spm-catalyst" -type d -path '*maccatalyst*/*.framework' | while read -r fw; do
             if [ ! -d "$fw/Versions" ] && [ -f "$fw/Info.plist" ]; then
               fw_name="$(basename "$fw" .framework)"
@@ -210,7 +210,7 @@ jobs:
           DANDAN_APP_ID: ${{ secrets.DANDANAPI_APPID }}
           DANDAN_APP_SECRET: ${{ secrets.DANDANAPI_KEY }}
         run: |
-          # Catalyst 的坑：MPVKit 那几个 .framework 是**静态库的壳**（链接期 Xcode 会给
+          # Catalyst 的坑：依赖包那几个 .framework 可能是**静态库的壳**（链接期 Xcode 会给
           # codeless framework 注一个 stub），而 macOS 侧不接受浅包布局，收尾校验会报
           # "contains Info.plist, expected Versions/Current/Resources/Info.plist since
           # the platform does not use shallow bundles" 并把整次 build 判失败。
@@ -255,7 +255,7 @@ jobs:
             echo "未找到 Catalyst 的 Runner.app" >&2
             exit 1
           fi
-          # MPVKit 的 framework 原样留着（浅包布局只影响 Xcode 的 Validate，
+          # 依赖 framework 原样留着（浅包布局只影响 Xcode 的 Validate，
           # 不影响 dyld 加载）；只查主程序引用的第三方依赖是否都还在包里。
           # 校验主二进制的第三方依赖都在包里（@rpath / @executable_path 引用）。
           # 注意别用 `grep 'Lib.*\.framework'`：那会连 /System/Library/... 一起命中。

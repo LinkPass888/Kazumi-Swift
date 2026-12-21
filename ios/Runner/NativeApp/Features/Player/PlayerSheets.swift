@@ -45,7 +45,7 @@ struct PlayerVideoInfoSheet: View {
     @Environment(\.colorScheme) private var colorScheme
 
     /// 播放信息：这一集文件的实际编码规格 + 媒体地址，只读。
-    /// 值从 mpv 现读，拿不到的项写「—」；深浅色跟着主题走。
+    /// 值从引擎现读，拿不到的项写「—」；深浅色跟着主题走。
     var body: some View {
         let info = surface.playbackInfo()
         let mediaURL = mediaURL
@@ -58,9 +58,8 @@ struct PlayerVideoInfoSheet: View {
             (String(localized: "声道"), info?.audioChannels ?? "—"),
             (String(localized: "采样率"), info?.sampleRate ?? "—"),
             (String(localized: "容器"), info?.container ?? "—"),
-            // 超分到底有没有喂进 mpv：这里显示真正找到的着色器文件数
-            // （Colo 2026-10-28：是 0 就是没挂上，是 6 但画面没变才是着色器本身的问题）。
-            ("超分辨率", String(localized: "\(String(describing: superResolutionTitle)) · \(String(describing: surface.appliedShaderCount())) 颗着色器（已挂）")),
+            // 超分实际跑的档位（帧预算不够会自动降档，这里显示真实值）。
+            ("超分辨率", "\(superResolutionTitle) · \(surface.upscaleStatusDescription())"),
         ]
         // 不带 NavigationStack：面板挂播放页 overlay，内层导航
         // 容器会与外层栈冲突把播放页 pop 掉（LP 2026-12-11）。

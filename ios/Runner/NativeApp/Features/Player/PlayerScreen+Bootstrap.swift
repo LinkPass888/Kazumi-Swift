@@ -394,16 +394,18 @@ extension PlayerScreen {
 
     /// 读一次代理交给播放内核（LP 5331）。
     ///
-    /// libmpv 不认 iOS 的系统代理，所以只能由我们交给它。iOS 上 App 拿不到
+    /// 播放内核不认 iOS 的系统代理，所以只能由我们交给它。iOS 上 App 拿不到
     /// 代理软件（Surge 之类）在 HTTP 模式下监听的那个端口，所以这里只认
     /// 用户在设置里手填的地址和端口。
     func refreshProxy() {
         let next = settings.playerProxyURL
         guard next != proxyURL else { return }
         proxyURL = next
-        KazumiLogBuffer.player(MPVDiagnostics.sanitize(
-            next == nil ? String(localized: "代理：不走代理，直连") : String(localized: "代理：走 \(String(describing: next!))")
-        ))
+        if let next, let url = URL(string: next), let host = url.host {
+            KazumiLogBuffer.player(String(localized: "代理：走 \(host + ":" + String(url.port ?? 0))"))
+        } else {
+            KazumiLogBuffer.player(String(localized: "代理：不走代理，直连"))
+        }
     }
 
     /// 回前台只转发一次；后续 didStop 在控制器里走同一收口且不再回调。

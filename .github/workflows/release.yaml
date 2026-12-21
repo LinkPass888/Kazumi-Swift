@@ -185,7 +185,7 @@ jobs:
       - name: Restructure Catalyst frameworks to deep bundles
         run: |
           set -euo pipefail
-          echo "Restructuring MPVKit Mac Catalyst frameworks to standard deep bundles..."
+          echo "Restructuring Catalyst frameworks to standard deep bundles..."
           find "$RUNNER_TEMP/spm-catalyst" -type d -path '*maccatalyst*/*.framework' | while read -r fw; do
             if [ ! -d "$fw/Versions" ] && [ -f "$fw/Info.plist" ]; then
               fw_name="$(basename "$fw" .framework)"
@@ -226,7 +226,7 @@ jobs:
           DANDAN_APP_ID: ${{ secrets.DANDANAPI_APPID }}
           DANDAN_APP_SECRET: ${{ secrets.DANDANAPI_KEY }}
         run: |
-          # 浅包校验（MPVKit 静态库壳）会判失败，但编译链接已完成：只容忍这一种。
+          # 浅包校验（静态库壳）会判失败，但编译链接已完成：只容忍这一种。
           set -o pipefail
           set +e
           xcodebuild build \
@@ -265,7 +265,7 @@ jobs:
             echo "未找到 Catalyst 的 Runner.app" >&2
             exit 1
           fi
-          # MPVKit 的 framework 原样留着（浅包只影响 Xcode 的 Validate），只查依赖齐全。
+          # 依赖 framework 原样留着（浅包只影响 Xcode 的 Validate），只查依赖齐全。
           # 校验主二进制的第三方依赖都在包里（@rpath / @executable_path 引用）。
           # 注意别用 `grep 'Lib.*\.framework'`：那会连 /System/Library/... 一起命中。
           BIN="$APP_PATH/Contents/MacOS/Kazumi"

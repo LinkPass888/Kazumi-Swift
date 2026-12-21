@@ -42,8 +42,8 @@ enum KazumiThemeMode: String, CaseIterable, Codable, Identifiable, Sendable {
 /// 数值沿用原版 Anime4K 设置的存储值（1=关闭，2=效率，3=质量），
 /// 这样老用户的设置备份还能直接读回来。
 ///
-/// 效果同步上游 Kazumi 的精简计算着色器管线：效率档 = Clamp + Restore M/S Compute，
-/// 质量档 = Clamp + Restore VL Compute，关闭就不挂任何着色器。
+/// 映射到 AetherEngine 的 lineArt 超分：效率档 = Anime4K Restore 中档，
+/// 质量档 = Restore 大档，关闭就不开超分。
 enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
     case off = 1
     case efficiency = 2
@@ -59,37 +59,14 @@ enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 交给 mpv 的 GLSL 计算着色器文件路径（同步上游 Clamp + Restore_Compute 预设）。
-    ///
-    /// 文件在包里是 folder reference（`shaders/`），所以拼出来的路径是
-    /// `shaders/Anime4K_*.glsl`；真机上找不到就返回空数组，等于不超分，
-    /// 不至于让 mpv 因为路径错而报错。
-    var shaderPaths: [String] {
-        guard self != .off else { return [] }
-        let names: [String] = self == .quality
-            ? [
-                "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_VL_Compute"
-            ]
-            : [
-                "Anime4K_Clamp_Highlights",
-                "Anime4K_Restore_CNN_M_Compute",
-                "Anime4K_Restore_CNN_S_Compute"
-            ]
-        return names.compactMap { name in
-            Bundle.main.path(forResource: name, ofType: "glsl", inDirectory: "shaders")
-                ?? Bundle.main.path(forResource: name, ofType: "glsl")
-        }
-    }
-
 }
 
 /// 播放倍速档位：0.5 → 3.0 共九档，具体见 `all`。原版 `lib/utils/constants.dart` 的
 /// `defaultPlaySpeedList` 是从 0.25 起、每档 0.25 的十二档；这里去掉 0.25，2.0 以上
 /// 改成 0.5 的步长。播放器菜单与设置页的「默认倍速」共用这一份，避免两处档位再次走偏。
 enum PlaybackSpeed {
-    /// 播放器菜单与设置页给的档位：0.5 到 3.0，够用又不至于一长串。
-    static let all: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+    /// 播放器菜单与设置页给的档位：0.5 到 2.0（AetherEngine 视频倍速上限）。
+    static let all: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     /// 档位文案：统一两位小数——`0.50x`、`1.25x`、`2.00x`、`3.00x`
     /// （LP 4674：菜单里不要再出现 `2x` / `1.5x` 这种长短不一的写法）。

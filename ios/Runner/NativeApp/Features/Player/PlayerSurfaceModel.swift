@@ -87,8 +87,8 @@ final class PlayerSurfaceModel {
     private var lastCoreIdle = false
     /// 缓冲段刷新的节拍：状态快照 4Hz，这里 1Hz 就够。
     private var bufferedRefreshTick = 0
-    /// 这次加载走到哪一步（由 mpv 事件推，见 `MPVLoadPhase`）。
-    private(set) var loadPhase: MPVLoadPhase = .idle
+    /// 这次加载走到哪一步（由 mpv 事件推，见 `PlayerLoadPhase`）。
+    private(set) var loadPhase: PlayerLoadPhase = .idle
 
     /// 首帧还没出来 / 刚换集：加载圈该转。
     ///
@@ -121,10 +121,10 @@ final class PlayerSurfaceModel {
     /// 再写、再失效：主线程永远出不来（表现是「卡在正在解析播放地址 / 点不动也退不出去」，
     /// 退后台 5 秒收不掉进程被 watchdog 杀掉）。
     /// 界面渲染不靠它（只用它在按钮里取引擎做动作），标掉最安全。
-    @ObservationIgnored weak var engine: MPVEngine?
+    @ObservationIgnored weak var engine: AetherPlayerEngine?
 
     /// loadID 只在同一个 mpv 内核里单调递增；换内核时从 0 重新认领。
-    func attach(engine newEngine: MPVEngine?) {
+    func attach(engine newEngine: AetherPlayerEngine?) {
         // 同一个内核就别写：写空值也算一次变更，见上面 `engine` 的注释。
         guard engine !== newEngine else { return }
         activeLoadID = 0
@@ -155,7 +155,7 @@ final class PlayerSurfaceModel {
     /// 正常播完（非出错）时的回调，交给页面处理自动连播。
     /// 回调只被内核/页面调用，界面不靠它刷新：同样标掉，避免在视图更新期写它就自我失效。
     @ObservationIgnored var onFinish: (@MainActor (PlayerSurfaceModel) -> Void)?
-    /// 断流自愈的重试请求；由容器接到 MPVEngine 的当前源重载。
+    /// 断流自愈的重试请求；由容器接到 AetherPlayerEngine 的当前源重载。
     /// 返回 false 表示引擎压根没提交（本地文件、没有当前源、命令下发失败），
     /// 模型不能因此消耗恢复额度或清掉就绪状态。
     /// 同上：`makeUIView` 里会写它，写进去不需要重画任何视图。
@@ -190,7 +190,7 @@ final class PlayerSurfaceModel {
 
     /// 这一集加载完就该自己开播（LP 2026-10-28 第 3 条）。
     ///
-    /// `MPVEngine.load()` 里已经在 `loadfile` 之前放开了 pause，但 mpv 换文件时
+    /// `AetherPlayerEngine.load()` 里已经在 `loadfile` 之前放开了 pause，但 mpv 换文件时
     /// 会把 pause 重新按选项值设一次，所以那条时序靠不住：实测加载完就停着，手点一下才走。
     /// 于是在「第一帧到手」那一刻再补一次 `play()`——只补一次，用户随手暂停就作废。
     private var autoPlayPending = false
@@ -231,7 +231,7 @@ final class PlayerSurfaceModel {
         onPlayStateBroadcast?(true, currentTime, false)
     }
 
-    /// 后台渲染锁（原因见 `MPVEngine.setRenderingLocked`）。
+    /// 后台渲染锁（原因见 `AetherPlayerEngine.setRenderingLocked`）。
     /// 画中画在跑的时候不要上锁：它的帧正是靠这条渲染路径出的。
     func setRenderingLocked(_ locked: Bool) {
         engine?.setRenderingLocked(locked)
@@ -345,9 +345,9 @@ final class PlayerSurfaceModel {
         engine?.playbackInfo()
     }
 
-    /// mpv 现在真正挂着的着色器个数（0 就是没挂上）。
-    func appliedShaderCount() -> Int {
-        engine?.appliedShaderCount() ?? 0
+    /// 超分实际跑的档位描述（可能被帧预算降档）。
+    func upscaleStatusDescription() -> String {
+        engine?.upscaleStatusDescription() ?? "—"
     }
 
     /// 关闭播放器：先停内核再断引用。
@@ -378,7 +378,7 @@ final class PlayerSurfaceModel {
     }
 
     /// 内核推来的一帧状态。
-    func handle(snapshot: MPVSnapshot) {
+    func handle(snapshot: PlaybackSnapshot) {
         if snapshot.loadID != activeLoadID {
             activeLoadID = snapshot.loadID
             bufferedRefreshTick = 0
@@ -545,7 +545,7 @@ final class PlayerSurfaceModel {
     /// 自动画中画即使尚未实际开启，其前台预热同步器也可能继续假推进。
     /// 这里只认内核时间轴；连续 8 秒没前进 0.75 秒且网络输入低于 1 KiB/s，
     /// 才请求容器用新连接重载当前地址。用户暂停或仍在正常下载时不触发。
-    private func evaluateStallRecovery(snapshot: MPVSnapshot) {
+    private func evaluateStallRecovery(snapshot: PlaybackSnapshot) {
         let now = nowProvider()
 
         guard wantsPlaying, hasFirstFrame, loadPhase == .playing,

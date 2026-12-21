@@ -109,8 +109,8 @@ struct AboutScreen: View {
                     Text("致谢 · 开源项目")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    linkRow(String(localized: "mpv / MPVKit（播放内核）"), url: KazumiAppInfo.mpvKitURL)
-                    linkRow(String(localized: "Anime4K（超分辨率着色器）"), url: KazumiAppInfo.anime4KURL)
+                    linkRow(String(localized: "AetherEngine（播放内核）"), url: KazumiAppInfo.aetherEngineURL)
+                    linkRow(String(localized: "Anime4K（超分辨率）"), url: KazumiAppInfo.anime4KURL)
                     linkRow(String(localized: "Fuzi（XPath 解析）"), url: KazumiAppInfo.fuziURL)
                     linkRow(String(localized: "GPL-3.0 许可证"), url: KazumiAppInfo.licenseURL)
                     NavigationLink {

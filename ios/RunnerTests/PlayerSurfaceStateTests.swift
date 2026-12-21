@@ -16,9 +16,9 @@ private func makeSnapshot(
     isSeeking: Bool = false,
     loadID: UInt64 = 1,
     freshVideoParams: Bool = true,
-    loadPhase: MPVLoadPhase = .playing
-) -> MPVSnapshot {
-    MPVSnapshot(
+    loadPhase: PlayerLoadPhase = .playing
+) -> PlaybackSnapshot {
+    PlaybackSnapshot(
         time: time,
         duration: duration,
         isPaused: isPaused,
@@ -516,7 +516,7 @@ struct PlayerSurfaceStateTests {
     @Test("播放源请求保留完整请求头")
     func playbackRequestKeepsAllHeaders() throws {
         let url = try #require(URL(string: "https://example.com/video.m3u8"))
-        let request = MPVPlaybackRequest(
+        let request = PlaybackRequest(
             url: url,
             referer: "https://example.com/",
             userAgent: "Kazumi/3.0.3",
@@ -534,17 +534,17 @@ struct PlayerSurfaceStateTests {
     @Test("首次请求按换源处理")
     func firstRequestIsURLChange() throws {
         let url = try #require(URL(string: "https://example.com/a.m3u8"))
-        let request = MPVPlaybackRequest(url: url, referer: nil, userAgent: nil, cookie: nil)
+        let request = PlaybackRequest(url: url, referer: nil, userAgent: nil, cookie: nil)
         #expect(request.change(from: nil) == .urlChanged)
     }
 
     @Test("同一地址只换请求头不重开文件")
     func sameURLHeaderRefreshIsHeadersOnly() throws {
         let url = try #require(URL(string: "https://example.com/a.m3u8"))
-        let before = MPVPlaybackRequest(
+        let before = PlaybackRequest(
             url: url, referer: nil, userAgent: "Kazumi/3.0.2", cookie: "sid=old"
         )
-        let after = MPVPlaybackRequest(
+        let after = PlaybackRequest(
             url: url, referer: "https://example.com/", userAgent: "Kazumi/3.0.3", cookie: "sid=new"
         )
         #expect(after.change(from: before) == .headersOnly)
@@ -555,9 +555,9 @@ struct PlayerSurfaceStateTests {
     func differentURLIsURLChange() throws {
         let first = try #require(URL(string: "https://example.com/a.m3u8"))
         let second = try #require(URL(string: "https://example.com/b.m3u8"))
-        #expect(MPVPlaybackRequest(
+        #expect(PlaybackRequest(
             url: first, referer: "https://example.com/", userAgent: nil, cookie: nil
-        ).change(from: MPVPlaybackRequest(
+        ).change(from: PlaybackRequest(
             url: second, referer: "https://example.com/", userAgent: nil, cookie: nil
         )) == .urlChanged)
     }

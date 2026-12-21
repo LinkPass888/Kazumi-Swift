@@ -3,7 +3,7 @@
 # iOS 与 Mac Catalyst 共用的 XcodeGen 描述：
 #   * 应用源码来自 ios/Runner/NativeApp（Swift 6 + SwiftUI）
 #   * 图标与启动页资源来自 ios/Runner/Assets.xcassets
-#   * assets/shaders、assets/statements 与 licenses 以 folder reference 打进 Bundle
+#   * assets/statements 与 licenses 以 folder reference 打进 Bundle
 #
 # 生成工程：xcodegen generate --spec ios/project.yml --project ios
 # 产物路径：ios/Runner.xcodeproj，scheme 名称与包名保持 Runner / com.linkpass.kazumi
@@ -39,12 +39,12 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     CLANG_ENABLE_MODULES: YES
     CLANG_ENABLE_OBJC_ARC: YES
-    # 关闭显式模块预扫描：避免多目标（Runner + RunnerTests）并行构建时 SwiftDriver
-    # 抢在 MPVKit 生成 _FFmpeg.modulemap 之前扫描共享模块图目录导致编译失败。
+    # 关闭显式模块预扫描：多目标（Runner + RunnerTests）并行构建时
+    # SwiftDriver 扫描共享模块图目录曾导致编译失败，保持关闭。
     SWIFT_ENABLE_EXPLICIT_MODULES: NO
     CLANG_ENABLE_EXPLICIT_MODULES: NO
     # Debug 下关闭可执行文件与 .debug.dylib 拆分：保证 Runner.app/Kazumi 本体即完整二进制，
-    # 使 RunnerTests 的 BUNDLE_LOADER 能直接从宿主解析业务符号与静态链接的 libmpv 符号。
+    # 使 RunnerTests 的 BUNDLE_LOADER 能直接从宿主解析业务符号。
     ENABLE_DEBUG_DYLIB: NO
     GCC_C_LANGUAGE_STANDARD: gnu17
     ENABLE_BITCODE: NO
@@ -54,7 +54,7 @@ settings:
       ENABLE_PREVIEWS: YES
       SWIFT_OPTIMIZATION_LEVEL: -Onone
     Release:
-      # mpv / FFmpeg 库体积较大，Release 保留完整的 dSYM 调试符号映射并启用全量体积与运行时优化。
+      # FFmpeg 库体积较大，Release 保留完整的 dSYM 调试符号映射并启用全量体积与运行时优化。
       DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
       ENABLE_PREVIEWS: NO
       ENABLE_TESTABILITY: NO
@@ -74,11 +74,11 @@ packages:
   Fuzi:
     url: https://github.com/cezheng/Fuzi.git
     from: 3.1.3
-  MPVKit:
-    # 原版 MPVKit（LGPL 链路）。之前试过自己精简的 fork，
-    # 网速等运行时行为对不上（LP 2026-11-08 第 3 条：换回原版），改回来。
-    url: https://github.com/mpvkit/MPVKit.git
-    exactVersion: 1.1.0-n9.0.2
+  AetherEngine:
+    # 播放内核。正式版还没带截屏/超分档位两项，先钉 main 提交；
+    # 含这两项的版本发布后换回版本号。
+    url: https://github.com/superuser404notfound/AetherEngine.git
+    revision: 498cad7bd8a5e0abb354176cc1483efa6ca1ae45
 
 targets:
   Runner:
@@ -100,11 +100,8 @@ targets:
       # 启动屏 storyboard，只引用 Assets.xcassets 中的图片。
       - path: Runner/Base.lproj
         buildPhase: resources
-      # 根目录静态资源：Anime4K .glsl 着色器、使用约定与许可证。
+      # 根目录静态资源：使用约定与许可证。
       # 使用 folder reference 保留目录结构，运行时通过 Bundle 路径读取。
-      - path: ../assets/shaders
-        type: folder
-        buildPhase: resources
       - path: ../assets/statements
         type: folder
         buildPhase: resources
@@ -234,8 +231,7 @@ targets:
         DEVELOPMENT_ASSET_PATHS: ""
         CODE_SIGN_STYLE: Automatic
         # Mac Catalyst：同一份 iOS 工程 / UIKit 界面直接编出 Mac App。
-        # MPVKit 1.1.0-n9.0.2 的 xcframework 带 ios-arm64_x86_64-maccatalyst 切片
-        #（Libmpv / Libavdevice 的 Info.plist 里实测有），播放器不用换内核。
+        # AetherEngine 未声明 Catalyst 平台，靠 iOS 切片编 Catalyst，待 CI 实测。
         SUPPORTS_MACCATALYST: YES
         # 别让 Xcode 给 Catalyst 版自动加 `maccatalyst.` 前缀，bundle id 与 iOS 保持一致。
         DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
@@ -247,8 +243,8 @@ targets:
     dependencies:
       # XHTML / XPath 解析（libxml2），对应原项目 xpath_selector 的职责。
       - package: Fuzi
-      # gpu-next / Vulkan / MoltenVK 与 libplacebo 由 MPVKit 一并提供。
-      - package: MPVKit
+      # 播放内核（FFmpeg demux + VideoToolbox/AVPlayer 呈现）。
+      - package: AetherEngine
       # iOS 27 才有的 NowPlaying 框架（MediaSession / requestToBecomeApplicationPrimary）。
       # **必须弱链接**：强链接的话 iOS 26 的设备在 dyld 阶段就找不到符号、App 直接起不来。
       # 所有用法都包在 `if #available(iOS 27.0, *)` 里，见 Features/Player/NowPlayingSession27.swift。
@@ -274,20 +270,9 @@ targets:
         # 主应用 Runner 的可执行文件名在 3.0.3 改为 Kazumi（Runner.app/Kazumi），
         # XcodeGen 默认仍按 PRODUCT_NAME 拼出 Runner.app/Runner；必须在此处显式指向
         # Kazumi（不能靠命令行全局覆盖 TEST_HOST/BUNDLE_LOADER，否则会污染 Fuzi 等
-        # SwiftPM 包目标并引发 _FFmpeg.modulemap 查找失败）。
+        # SwiftPM 包目标）。
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Runner.app/Kazumi
         BUNDLE_LOADER: $(TEST_HOST)
-        # 仅在 Runner 上声明 MPVKit 依赖：避免多目标同时依赖静态 XCFramework 包时 Xcode
-        # 自动合成 MPVKitdynamic-product 空壳动态库导致 Libmpv 丢失 FFmpeg/libass/Vulkan 传递链接。
-        # RunnerTests 编译期通过 PackageFrameworks 读取 Libmpv 模块头文件，链接期禁用自动链接
-        # 并统一由 BUNDLE_LOADER（Runner.app/Kazumi）提供已静态链接的 mpv_* 符号。
-        OTHER_SWIFT_FLAGS:
-          - $(inherited)
-          - -F$(BUILT_PRODUCTS_DIR)/PackageFrameworks
-          - -Xfrontend
-          - -disable-autolink-framework
-          - -Xfrontend
-          - Libmpv
         SUPPORTS_MACCATALYST: NO
 
 schemes:

@@ -89,16 +89,10 @@ struct PlayerSettingsScreen: View {
 
     var body: some View {
         Form {
-            // 硬件解码、超分辨率与低内存模式放在同一组。
+            // 超分辨率与低内存模式放在同一组。解码路线由 AetherEngine 自动选，
+            // 没有手动开关。
             Section {
                 Group {
-                    Toggle("硬件解码", isOn: hardwareDecodeBinding)
-                    Picker("硬件解码模式", selection: hardwareDecodeModeBinding) {
-                        ForEach(HardwareDecodeMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .disabled(!settings.hardwareDecodeEnabled || settings.backgroundAutoPiP)
                     // 跟播放器里「更多 → 超分辨率」是同一个值，两处改哪边都算。
                     Picker("超分辨率", selection: superResolutionBinding) {
                         ForEach(SuperResolutionMode.allCases) { mode in
@@ -117,7 +111,7 @@ struct PlayerSettingsScreen: View {
             } header: {
                 Text("解码与渲染")
             } footer: {
-                Text("解码设置重新打开播放器后生效。直通为零拷贝；非直通会多一次内存拷贝。开启「后台自动画中画」时固定使用非直通模式。")
+                Text("超分辨率只对 SDR 片源生效，帧预算不够时会自动降档。")
             }
             // `Section("标题") { } footer: { }` 这个重载不存在，带页脚就得改成 header 写法。
             Section {
@@ -322,22 +316,6 @@ struct PlayerSettingsScreen: View {
         )
     }
 
-    private var hardwareDecodeBinding: Binding<Bool> {
-        Binding(
-            get: { settings.hardwareDecodeEnabled },
-            set: { settings.hardwareDecodeEnabled = $0 }
-        )
-    }
-
-    private var hardwareDecodeModeBinding: Binding<HardwareDecodeMode> {
-        Binding(
-            get: { settings.backgroundAutoPiP ? .videotoolboxCopy : settings.hardwareDecodeMode },
-            set: { newValue in
-                guard !settings.backgroundAutoPiP else { return }
-                settings.hardwareDecodeMode = newValue
-            }
-        )
-    }
 
     private var lowMemoryModeBinding: Binding<LowMemoryMode> {
         Binding(

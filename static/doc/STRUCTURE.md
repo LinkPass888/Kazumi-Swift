@@ -45,7 +45,7 @@ ios/
 `Runner` scheme 的测试动作包含 `RunnerTests`。当前 CI 只构建、打包应用，
 **不运行测试，也不编译测试 bundle**。
 
-Mac Catalyst 使用同一套 UIKit / SwiftUI 界面与 mpv 内核，没有 `macos/` 目录。
+Mac Catalyst 使用同一套 UIKit / SwiftUI 界面与 AetherEngine 内核，没有 `macos/` 目录。
 需要区分 iOS 与 Catalyst 的 API 时使用 `#if targetEnvironment(macCatalyst)`；
 不能单靠 `#if os(iOS)` 区分，因为 Catalyst 也满足该条件。
 
@@ -65,7 +65,7 @@ ios/Runner/NativeApp/
     ├── Download/           # 离线下载与下载目录访问
     ├── History/            # 观看历史
     ├── Info/               # 番剧详情、评论、播放源选择
-    ├── Player/             # 播放器、mpv、弹幕、画中画、AniSkip、截图
+    ├── Player/             # 播放器、AetherEngine、弹幕、画中画、AniSkip、截图
     │   ├── Cast/           # DLNA 投屏
     │   └── Views/          # 播放器内的评论等子视图
     ├── Plugins/            # 规则系统
@@ -89,14 +89,13 @@ ios/Runner/NativeApp/
 
 | 路径 | 用途 |
 | --- | --- |
-| `assets/shaders/` | Anime4K GLSL 着色器 |
 | `assets/images/` | 界面图片与 Logo |
 | `assets/statements/` | 使用约定正文，由首次引导读取 |
 | `licenses/` | 第三方许可证文本，由 `ThirdPartyLicensesScreen` 枚举展示 |
 
 这些目录在 `Runner.sources` 中以 `type: folder`、`buildPhase: resources` 引入，保留目录结构。
 `Localizable.xcstrings`、`Assets.xcassets` 与 `Base.lproj` 也分别进入资源构建阶段。
-SPM 依赖在 `project.yml` 的 `packages` 中声明：**Fuzi** 用于 XHTML / XPath，**MPVKit** 提供播放器内核。
+SPM 依赖在 `project.yml` 的 `packages` 中声明：**Fuzi** 用于 XHTML / XPath，**AetherEngine** 提供播放器内核。
 
 ## CI 与发布
 

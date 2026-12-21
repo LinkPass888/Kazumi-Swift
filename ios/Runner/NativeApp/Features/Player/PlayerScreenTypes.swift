@@ -34,8 +34,8 @@ enum PlayerAspectRatioMode: String, CaseIterable, Identifiable {
         self == .ratio4x3 ? 4.0 / 3.0 : 16.0 / 9.0
     }
 
-    /// 交给 mpv 渲染层的填充方式。
-    var fillMode: MPVPlayerContainer.MPVFillMode {
+    /// 交给渲染层的填充方式。
+    var fillMode: AetherPlayerContainer.FillMode {
         switch self {
         case .automatic, .ratio4x3: .fit
         case .crop: .crop
@@ -43,9 +43,6 @@ enum PlayerAspectRatioMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var videoAspectOverride: String {
-        self == .ratio4x3 ? "4:3" : "no"
-    }
 
     /// 交给 AVPlayerLayer 的填充方式（原版 `BoxFit` 的等价物）。
     var videoGravity: AVLayerVideoGravity {

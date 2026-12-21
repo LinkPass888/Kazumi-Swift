@@ -537,24 +537,20 @@ extension PlayerScreen {
             Color.black
 
             if let text = controller.playbackURL, let url = URL(string: text) {
-                MPVPlayerContainer(
+                AetherPlayerContainer(
                     url: url,
                     referer: controller.referer,
                     userAgent: controller.userAgent,
                     cookie: controller.playbackCookieHeader(for: text),
                     proxyURL: proxyURL,
-                    shaderPaths: settings.playbackSuperResolutionMode.shaderPaths,
+                    superResolutionMode: settings.playbackSuperResolutionMode,
                     fillMode: playback.aspectRatioMode.fillMode,
-                    videoAspectOverride: playback.aspectRatioMode.videoAspectOverride,
                     danmaku: controller.danmakuComments,
                     danmakuStyle: danmakuStyle,
                     danmakuPlaybackRate: playback.isTemporarySpeed ? settings.longPressSpeed : Double(playback.playbackRate),
                     danmakuTopInset: effectiveDanmakuTopInset(videoMinYInPlayerArea: videoMinYInPlayerArea),
                     hidesPointer: pointer.pointerCursorHidden && !controlsShown,
                     lowMemoryMode: settings.lowMemoryMode,
-                    hardwareDecodeEnabled: settings.hardwareDecodeEnabled,
-                    hardwareDecodeMode: settings.hardwareDecodeMode,
-                    backgroundAutoPiP: settings.backgroundAutoPiP,
                     surface: surface
                 )
             } else {

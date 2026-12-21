@@ -44,8 +44,8 @@
 ## 特点
 
 - **规则采集** —— 每个站点由一条自定义规则定义，可导入、分享，或从规则仓库直接安装；站点改版时修改规则即可，无需等待应用更新。
-- **在线播放** —— 内置 mpv 播放内核，0.5 至 3 倍速共九档，自动记录播放进度，支持后台与锁屏播放。
-- **超分辨率** —— 内置 Anime4K v4.0.1 着色器，提供关闭、效率、质量三档，播放过程中实时处理，无需预先转码。
+- **在线播放** —— 内置 AetherEngine 播放内核，0.5 至 2 倍速共七档，自动记录播放进度，支持后台与锁屏播放。
+- **超分辨率** —— Anime4K 超分，提供关闭、效率、质量三档，播放过程中实时处理，无需预先转码。
 - **弹幕** —— 接入弹弹play 弹幕并按时间轴叠加显示；位置、字号、速度、描边、颜色与去重均可调节，支持关键词屏蔽。
 - **片头片尾** —— 时间轴来自 AniSkip，进入片头或片尾前 5 秒弹出倒计时，不操作会自动跳过，点「取消」这一段就不跳。
 - **追番** —— 支持绑定 Bangumi 账号，追番状态与观看进度集中显示；播放进度达到 90% 时可自动标记该集为看过（默认关闭）。
@@ -145,7 +145,8 @@ Kazumi 免费、开源、不插广告，也没有付费功能。用着顺手的�
 - [Bangumi](https://bangumi.tv/) —— 番剧元数据
 - [AniSkip](https://github.com/aniskip) —— 片头片尾时间轴
 - [bangumi-mal](https://github.com/LinkPass888/bangumi-mal)、[bangumi-data](https://github.com/bangumi-data/bangumi-data) —— 条目映射与播出时间
-- [Anime4K](https://github.com/bloc97/Anime4K) —— 超分着色器
+- [AetherEngine](https://github.com/superuser404notfound/AetherEngine) —— 播放内核
+- [Anime4K](https://github.com/bloc97/Anime4K) —— 超分
 - [SyncPlay](https://github.com/Syncplay/syncplay) —— 一起看
 - [trace.moe](https://trace.moe) —— 以图搜番
 - [Fuzi](https://github.com/cezheng/Fuzi)、libxml2 —— XPath 解析
