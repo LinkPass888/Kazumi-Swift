@@ -78,7 +78,7 @@ packages:
     # 原版 MPVKit（LGPL 链路）。之前试过自己精简的 fork，
     # 网速等运行时行为对不上（LP 2026-11-08 第 3 条：换回原版），改回来。
     url: https://github.com/mpvkit/MPVKit.git
-    exactVersion: 1.1.0-n9.0.2
+    exactVersion: 1.1.1
 
 targets:
   Runner:
@@ -234,7 +234,7 @@ targets:
         DEVELOPMENT_ASSET_PATHS: ""
         CODE_SIGN_STYLE: Automatic
         # Mac Catalyst：同一份 iOS 工程 / UIKit 界面直接编出 Mac App。
-        # MPVKit 1.1.0-n9.0.2 的 xcframework 带 ios-arm64_x86_64-maccatalyst 切片
+        # MPVKit 的 xcframework 带 ios-arm64_x86_64-maccatalyst 切片
         #（Libmpv / Libavdevice 的 Info.plist 里实测有），播放器不用换内核。
         SUPPORTS_MACCATALYST: YES
         # 别让 Xcode 给 Catalyst 版自动加 `maccatalyst.` 前缀，bundle id 与 iOS 保持一致。
