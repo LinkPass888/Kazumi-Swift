@@ -43,25 +43,31 @@ struct PopularListScreen: View {
 
             ScrollView {
                 if usableWidth > 0 {
-                    // 对齐追番页海报网格规格（§四 / §6.2）：列间距 10、行间距 14、左右 16；
-                    // 按列数绑定 id，确保 iPhone 横竖屏切换或 Duo 展开/合上时网格重建不乱位。
-                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: Self.rowSpacing) {
-                        ForEach(controller.items) { item in
-                            BangumiPosterCard(
-                                item: item,
-                                width: itemWidth,
-                                zoomNamespace: zoomNamespace
-                            )
-                            .frame(width: itemWidth, alignment: .top)
-                            .task {
-                                await controller.loadMoreIfNeeded(current: item)
+                    LazyVStack(spacing: 0) {
+                        // 对齐追番页海报网格规格（§四 / §6.2）：列间距 10、行间距 14、左右 16；
+                        // 按列数绑定 id，确保 iPhone 横竖屏切换或 Duo 展开/合上时网格重建不乱位。
+                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: Self.rowSpacing) {
+                            ForEach(controller.items) { item in
+                                BangumiPosterCard(
+                                    item: item,
+                                    width: itemWidth,
+                                    zoomNamespace: zoomNamespace
+                                )
+                                .frame(width: itemWidth, alignment: .top)
                             }
                         }
+                        .id(count)
+                        .padding(.horizontal, Self.horizontalPadding)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
+
+                        // 续页只在滚到底部哨兵出现时触发，不再每张卡片挂一个 .task 做全表扫描。
+                        Color.clear
+                            .frame(height: 1)
+                            .task(id: controller.items.count) {
+                                await controller.loadMoreIfNeeded()
+                            }
                     }
-                    .id(count)
-                    .padding(.horizontal, Self.horizontalPadding)
-                    .padding(.top, 12)
-                    .padding(.bottom, 24)
                 }
 
                 if controller.isLoadingMore {
@@ -170,10 +176,8 @@ extension PopularListScreen {
             itemCount == 0
         }
 
-        func loadMoreIfNeeded(current item: BangumiItem) async {
-            guard !isLoadingMore, !reachedEnd else { return }
-            guard let index = items.firstIndex(where: { $0.id == item.id }),
-                  index >= items.count - 8 else { return }
+        func loadMoreIfNeeded() async {
+            guard !isLoadingMore, !reachedEnd, !items.isEmpty else { return }
             await loadNext()
         }
 

@@ -565,8 +565,12 @@ final class LibraryStore {
         if record.imageURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !imageURL.isEmpty {
             record.imageURL = imageURL
         }
-        if let trimmedURL = detailURL?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedURL.isEmpty {
+        var didUpdateDetailURL = false
+        if let trimmedURL = detailURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedURL.isEmpty,
+           record.detailURL != trimmedURL {
             record.detailURL = trimmedURL
+            didUpdateDetailURL = true
         }
         if let storedIndex {
             history[storedIndex] = record
@@ -582,7 +586,11 @@ final class LibraryStore {
             history.insert(record, at: 0)
             rebuildHistoryIndices()
         }
-        pruneRecentDetailURLs(limit: 3)
+        // 播放中每 12 秒写一次进度，绝大多数时候 detailURL 没变：
+        // 只在本次真的写入/更新了 detailURL 时才修剪，避免无谓全表扫描。
+        if didUpdateDetailURL {
+            pruneRecentDetailURLs(limit: 3)
+        }
         save(debounce: true)
     }
 

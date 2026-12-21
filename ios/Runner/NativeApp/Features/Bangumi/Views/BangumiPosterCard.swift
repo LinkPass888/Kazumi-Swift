@@ -81,7 +81,8 @@ struct BangumiPosterCard: View {
     /// 这里在宽度已知时直接给高度，每一行的封面底边就严格对齐了。
     @ViewBuilder
     private var cover: some View {
-        let image = BangumiRemoteImage(url: item.largeImage)
+        let targetSize = width.map { CGSize(width: $0, height: $0 / Self.coverAspectRatio) }
+        let image = BangumiRemoteImage(url: item.largeImage, targetSize: targetSize)
         if let width {
             image
                 .frame(width: width, height: width / Self.coverAspectRatio)

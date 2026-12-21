@@ -285,8 +285,8 @@ struct SourceSheet: View {
         let search = Task { await controller.searchAllSources() }
         let expander = Task { @MainActor in
             while !Task.isCancelled {
-                if let first = controller.sourceGroups.first(where: \.hasResults) {
-                    controller.sourceExpanded.insert(first.name)
+                if let firstName = firstSourceWithResults() {
+                    controller.sourceExpanded.insert(firstName)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(100))
@@ -294,10 +294,22 @@ struct SourceSheet: View {
         }
         await search.value
         expander.cancel()
-        if controller.sourceExpanded.isEmpty,
-           let first = controller.sourceGroups.first(where: \.hasResults) {
-            controller.sourceExpanded.insert(first.name)
+        if controller.sourceExpanded.isEmpty, let firstName = firstSourceWithResults() {
+            controller.sourceExpanded.insert(firstName)
         }
+    }
+
+    /// 第一条已有结果的来源名：直接查规则列表与检索服务，
+    /// 不重建整表 SourceGroup（规则几百条时每 100ms map 一遍太贵）。
+    private func firstSourceWithResults() -> String? {
+        for plugin in controller.installedRules {
+            let name = plugin.name
+            if controller.searchService.status(for: name) == .success,
+               !controller.searchService.responses(for: name).isEmpty {
+                return name
+            }
+        }
+        return nil
     }
 
     private func groupCard(_ group: InfoController.SourceGroup) -> some View {

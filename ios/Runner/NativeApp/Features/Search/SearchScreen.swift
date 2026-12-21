@@ -31,6 +31,13 @@ struct SearchScreen: View {
     @State private var notShowAbandoned = UserDefaults.standard.bool(forKey: "kazumi.settings.searchNotShowAbandoned")
     /// 缓存最近搜索及其可读文案，避免搜索框每次击键重读磁盘并反复跑 9 个正则。
     @State private var recentItems: [RecentSearchItem] = []
+    /// 当前搜索结果的条件缓存：只在 submittedQuery 变化时重新解析，
+    /// 不再每次 body 求值都重跑 9 轮正则。
+    @State private var cachedFilterState = SearchFilterState()
+    /// 当前要隐藏的番剧 id 集合：随 library 收藏状态与两颗隐藏开关更新。
+    @State private var hiddenIDs: Set<Int> = []
+    /// 隐藏看过／抛弃之后剩下的可见条目：只在列表或隐藏集合变化时重算。
+    @State private var cachedVisibleItems: [BangumiItem] = []
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppRouter.self) private var router
@@ -84,6 +91,21 @@ struct SearchScreen: View {
             if newValue.isEmpty, !oldValue.isEmpty {
                 clearSearch()
             }
+        }
+        .onChange(of: submittedQuery, initial: true) { _, newValue in
+            refreshFilterState(for: newValue)
+        }
+        .onChange(of: library.entries, initial: true) { _, _ in
+            refreshVisibility()
+        }
+        .onChange(of: controller.bangumiList, initial: true) { _, _ in
+            refreshVisibleItems()
+        }
+        .onChange(of: notShowWatched) { _, _ in
+            refreshVisibility()
+        }
+        .onChange(of: notShowAbandoned) { _, _ in
+            refreshVisibility()
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -236,22 +258,37 @@ struct SearchScreen: View {
 
     // MARK: - 结果
 
-    /// 隐藏看过／抛弃之后剩下的条目（对应 main 的 _resultSlivers 前半段）。
-    private var visibleItems: [BangumiItem] {
-        guard notShowWatched || notShowAbandoned else { return controller.bangumiList }
+    private func refreshFilterState(for query: String?) {
+        cachedFilterState = SearchParser(query ?? "").toFilterState()
+    }
+
+    /// 重建「看过／抛弃」隐藏集合并重新过滤可见条目（对应 main 的 _resultSlivers 前半段）。
+    private func refreshVisibility() {
         var hidden: Set<Int> = []
-        for entry in library.entries {
-            let type = CollectType(rawValue: entry.type)
-            if notShowWatched, type == .watched { hidden.insert(entry.id) }
-            if notShowAbandoned, type == .dropped { hidden.insert(entry.id) }
+        if notShowWatched || notShowAbandoned {
+            for entry in library.entries {
+                let type = CollectType(rawValue: entry.type)
+                if notShowWatched, type == .watched { hidden.insert(entry.id) }
+                if notShowAbandoned, type == .dropped { hidden.insert(entry.id) }
+            }
         }
-        guard !hidden.isEmpty else { return controller.bangumiList }
-        return controller.bangumiList.filter { !hidden.contains($0.id) }
+        if hidden != hiddenIDs { hiddenIDs = hidden }
+        applyVisibleFilter(hidden)
+    }
+
+    private func refreshVisibleItems() {
+        applyVisibleFilter(hiddenIDs)
+    }
+
+    private func applyVisibleFilter(_ hidden: Set<Int>) {
+        let list = controller.bangumiList
+        let visible = hidden.isEmpty ? list : list.filter { !hidden.contains($0.id) }
+        if visible != cachedVisibleItems { cachedVisibleItems = visible }
     }
 
     /// 结果表头：标题 + 结果数 + 排序 + 筛选入口，一行读完（LP 3068）。
     private func resultsHeader(shownCount: Int) -> some View {
-        let state = SearchParser(submittedQuery ?? "").toFilterState()
+        let state = cachedFilterState
         let countLabel = countText(shownCount: shownCount)
         // LP 3068：「搜索结果」右边只放搜到多少部，条件串本身不在这儿重复一遍
         // （它就在上面搜索框里，能直接改）。
@@ -337,7 +374,7 @@ struct SearchScreen: View {
         Menu {
             ForEach(["heat", "rank", "score", "match"], id: \.self) { value in
                 Button {
-                    var state = SearchParser(submittedQuery ?? "").toFilterState()
+                    var state = cachedFilterState
                     state.sort = value
                     submit(SearchParser.fromFilterState(state))
                 } label: {
@@ -374,7 +411,7 @@ struct SearchScreen: View {
 
     @ViewBuilder
     private var results: some View {
-        let items = visibleItems
+        let items = cachedVisibleItems
         resultsHeader(shownCount: items.count)
 
         if controller.isLoading && controller.bangumiList.isEmpty {
@@ -397,7 +434,6 @@ struct SearchScreen: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
                 ForEach(items) { item in
                     SearchResultCard(item: item, width: cardWidth, zoomNamespace: zoomNamespace)
-                        .task { await loadMoreIfNeeded(current: item) }
                 }
             }
             .padding(.horizontal, 16)
@@ -465,6 +501,7 @@ struct SearchScreen: View {
         searchTask?.cancel()
         searchTask = nil
         submittedQuery = nil
+        cachedFilterState = SearchFilterState()
         controller.clear()
     }
 
@@ -474,6 +511,7 @@ struct SearchScreen: View {
         let query = SearchParser.fromFilterState(state)
         input = query
         submittedQuery = query
+        cachedFilterState = state
         if !query.isEmpty {
             SearchHistoryStore.record(query)
             reloadRecentItems()
@@ -482,15 +520,6 @@ struct SearchScreen: View {
             guard submittedQuery == query else { return }
             await controller.searchBangumi(query, type: "init")
         }
-    }
-
-    private func loadMoreIfNeeded(current item: BangumiItem) async {
-        guard !controller.isLoading, controller.hasMoreSearchResults else { return }
-        let items = visibleItems
-        guard let index = items.firstIndex(where: { $0.id == item.id }),
-              index >= items.count - 6,
-              let query = submittedQuery else { return }
-        await controller.searchBangumi(query)
     }
 
     private func loadMoreIfNeeded() async {

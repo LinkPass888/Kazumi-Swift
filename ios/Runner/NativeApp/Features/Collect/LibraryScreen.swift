@@ -82,18 +82,28 @@ struct LibraryScreen: View {
         max(0, libraryContainerSize.width - 32)
     }
 
+    /// 按视口宽和当前列数算出列宽。
+    private func columnWidth(for width: CGFloat) -> CGFloat {
+        let count = columnCount
+        guard width > 0 else { return 0 }
+        // 不取整：402 屏上每列 116.7，三列加两道间距正好铺满，右边不留缝。
+        let total = width - Self.columnSpacing * CGFloat(count - 1)
+        let each = max(1, total / CGFloat(count))
+        // 宽档列宽封顶 200（§6.2）：辅助功能字号单列 / 两列时封面不再跟着整屏长。
+        return libraryContainerSize.width >= 700 ? min(each, 200) : each
+    }
+
+    private var libraryColumnWidth: CGFloat {
+        columnWidth(for: libraryContentWidth)
+    }
+
     /// 按视口宽和当前列数算出定宽列。
     private func gridColumns(width: CGFloat) -> [GridItem] {
         let count = columnCount
         guard width > 0 else {
             return Array(repeating: GridItem(.flexible(), spacing: Self.columnSpacing), count: count)
         }
-        // 不取整：402 屏上每列 116.7，三列加两道间距正好铺满，右边不留缝。
-        let total = width - Self.columnSpacing * CGFloat(count - 1)
-        let each = max(1, total / CGFloat(count))
-        // 宽档列宽封顶 200（§6.2）：辅助功能字号单列 / 两列时封面不再跟着整屏长。
-        let columnWidth = libraryContainerSize.width >= 700 ? min(each, 200) : each
-        return Array(repeating: GridItem(.fixed(columnWidth), spacing: Self.columnSpacing), count: count)
+        return Array(repeating: GridItem(.fixed(columnWidth(for: width)), spacing: Self.columnSpacing), count: count)
     }
 
     // MARK: - 数据
@@ -664,6 +674,7 @@ struct LibraryScreen: View {
                         entry: entry,
                         isPending: pendingID == entry.id,
                         zoomNamespace: zoomNamespace,
+                        cardWidth: libraryColumnWidth,
                         onOpen: { router.push(.bangumiInfo(bangumiID: entry.id)) },
                         onChangeType: { type in changeType(entry, to: type) }
                     )

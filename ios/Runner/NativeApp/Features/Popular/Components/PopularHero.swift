@@ -34,6 +34,14 @@ struct PopularHero: View {
     @State private var lastPageChangeAt = Date()
     /// 阅读简介时冻结当前条目；关闭后从新的时间点恢复轮播。
     @State private var readerPoster: PopularPoster?
+    /// 缓存的轮播分页（含首尾缓冲组，最多 210 页）：只在 items 变化时重建。
+    @State private var cachedPages: [PopularHeroCarousel.Page] = []
+    /// 缓存的 items 的 id 序列：只在 items 变化时重建，滚动与归位不再反复 map。
+    @State private var cachedPosterIDs: [Int] = []
+    /// 中间真页组第一页的下标（只由 id 数量决定）。
+    @State private var cachedFirstRealPage: Int = 0
+    /// 去重并排序后的封面缓存键：只在 items 变化时重建，封面加载/落位不再重算。
+    @State private var cachedCoverURLs: [String] = []
 
     /// 测试注入同步图片用；生产视图不传，仍走 KazumiImageLoader。
     private let initialImage: UIImage?
@@ -62,14 +70,46 @@ struct PopularHero: View {
         self.initialImage = initialImage
         _selectedID = selectedID
         let initial = items.first { $0.id == selectedID.wrappedValue } ?? items.first
+        let derived = Self.derivedState(for: items)
         // main 风格：真页从 1 开始（0 是末尾克隆）。
         // 竖屏与横屏分栏在不同分支里，转屏会重建这个视图；`selectedID` 由外层持有，
         // 首帧就落回同一张海报，不会先显示末尾克隆再滚走。
         _currentID = State(initialValue: initial?.id)
         _pageIndex = State(initialValue: PopularHeroCarousel.initialPage(
-            selectedID: initial?.id, in: items.map(\.id)
+            selectedID: initial?.id, in: derived.ids
         ))
         _continuousIndex = State(initialValue: 0)
+        _cachedPosterIDs = State(initialValue: derived.ids)
+        _cachedPages = State(initialValue: derived.pages)
+        _cachedFirstRealPage = State(initialValue: derived.firstRealPage)
+        _cachedCoverURLs = State(initialValue: derived.coverURLs)
+    }
+
+    private static func derivedState(for items: [PopularPoster]) -> (
+        ids: [Int], pages: [PopularHeroCarousel.Page], firstRealPage: Int, coverURLs: [String]
+    ) {
+        let ids = items.map(\.id)
+        let urls = Array(
+            Set(items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }.filter { !$0.isEmpty })
+        ).sorted()
+        return (
+            ids: ids,
+            pages: PopularHeroCarousel.pages(for: ids),
+            firstRealPage: PopularHeroCarousel.firstRealPage(in: ids),
+            coverURLs: urls
+        )
+    }
+
+    private func refreshDerived(for items: [PopularPoster]) {
+        let derived = Self.derivedState(for: items)
+        if derived.ids != cachedPosterIDs {
+            cachedPosterIDs = derived.ids
+            cachedPages = derived.pages
+            cachedFirstRealPage = derived.firstRealPage
+        }
+        if derived.coverURLs != cachedCoverURLs {
+            cachedCoverURLs = derived.coverURLs
+        }
     }
 
     var body: some View {
@@ -115,6 +155,9 @@ struct PopularHero: View {
         }
         // 高度直接交给 Layout，纵向 ScrollView 的内容可以按自然高度收起。
         .frame(width: size.width)
+        .onChange(of: items) { _, newItems in
+            refreshDerived(for: newItems)
+        }
         .onChange(of: items.map(\.id), initial: true) { _, _ in
             restoreSelection()
         }
@@ -138,7 +181,10 @@ struct PopularHero: View {
         .onChange(of: isHeroActive) { _, active in
             if active { lastPageChangeAt = Date() }
         }
-        .onAppear { isPageVisible = true }
+        .onAppear {
+            refreshDerived(for: items)
+            isPageVisible = true
+        }
         .onDisappear { isPageVisible = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             isAppActive = true
@@ -174,7 +220,7 @@ struct PopularHero: View {
     private func cover(height: CGFloat, images: [UIImage?]) -> some View {
         let posterSize = CGSize(width: posterViewportWidth, height: height)
         let pixelSize = coverPixelSize
-        let urls = Array(Set(items.map { KazumiImageLoader.cacheKey(for: $0.imageURL) }.filter { !$0.isEmpty })).sorted()
+        let urls = cachedCoverURLs
         let artworks = images.map { PopularHeroArtwork(image: $0, size: posterSize) }
         let bottomInset = tabletArtworkBottomInset(in: height)
         return Color.clear
@@ -556,15 +602,13 @@ struct PopularHero: View {
 
     // MARK: - 循环分页（参考 main 的 Int 分页状态机）
 
-    private var pages: [PopularHeroCarousel.Page] {
-        PopularHeroCarousel.pages(for: items.map(\.id))
-    }
+    private var pages: [PopularHeroCarousel.Page] { cachedPages }
 
-    private var firstRealPage: Int { PopularHeroCarousel.firstRealPage(in: items.map(\.id)) }
+    private var firstRealPage: Int { cachedFirstRealPage }
 
     /// 判断一页是否属于中间真页组；缓冲区的页会在 idle 时无声归位。
     private func isInMiddleGroup(_ index: Int) -> Bool {
-        let ids = items.map(\.id)
+        let ids = cachedPosterIDs
         guard ids.count > 1 else { return ids.isEmpty ? false : index == 0 }
         let first = PopularHeroCarousel.firstRealPage(in: ids)
         return index >= first && index < first + ids.count
@@ -579,7 +623,7 @@ struct PopularHero: View {
             currentID = current.id
             selectedID = current.id
             // 封面与标题/简介/播放始终是同一张：版式或数据变化后按 currentID 反查页下标。
-            let page = PopularHeroCarousel.realPage(of: current.id, in: items.map(\.id))
+            let page = PopularHeroCarousel.realPage(of: current.id, in: cachedPosterIDs)
             if page != pageIndex || !pages.indices.contains(pageIndex ?? -1) {
                 landSilently(on: page)
             }
@@ -595,7 +639,7 @@ struct PopularHero: View {
     /// 所以已在该页的 id 上时先清空、下一轮再落回；期间偏移不变，不会看到跳动。
     /// 调用者不再需要自己记标记：归位期间 geometry 回调再次进来会被 `isRecentr` 挡住。
     private func landSilently(on page: Int?) {
-        let ids = items.map(\.id)
+        let ids = cachedPosterIDs
         let target = page.flatMap { PopularHeroCarousel.centeredPage(for: $0, in: ids) }
         isRecentr = true
         recentrGeneration += 1
@@ -614,7 +658,7 @@ struct PopularHero: View {
     /// 两个条件都不会满足，因此不会反复归位。
     private func recenterToMiddleGroup() {
         guard !isRecentr, !isScrolling, readerPoster == nil, let index = pageIndex else { return }
-        let ids = items.map(\.id)
+        let ids = cachedPosterIDs
         guard ids.count > 1, !isInMiddleGroup(index) else { return }
         guard let target = PopularHeroCarousel.centeredPage(for: index, in: ids), target != index else { return }
         landSilently(on: target)
