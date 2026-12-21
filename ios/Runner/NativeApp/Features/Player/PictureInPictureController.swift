@@ -167,64 +167,78 @@ final class PictureInPictureController: NSObject {
     }
 }
 
-@MainActor
 extension PictureInPictureController: AVPictureInPictureControllerDelegate {
-    func pictureInPictureControllerWillStartPictureInPicture(
+    // AVPictureInPictureControllerDelegate 的回调在主线程触发，
+    // 但协议本身非隔离；用 nonisolated + assumeIsolated 桥接，
+    // 避免 conformance 跨隔离域的编译错误。
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        backgroundStartPending = false
-        engine?.engine.pictureInPictureActive = true
-        engine?.engine.setNativeSubtitleRendering(true)
+        MainActor.assumeIsolated {
+            backgroundStartPending = false
+            engine?.engine.pictureInPictureActive = true
+            engine?.engine.setNativeSubtitleRendering(true)
+        }
     }
 
-    func pictureInPictureControllerDidStartPictureInPicture(
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        isActive = true
-        onActiveChanged?(true)
-        onSettlement?(.active)
+        MainActor.assumeIsolated {
+            isActive = true
+            onActiveChanged?(true)
+            onSettlement?(.active)
+        }
     }
 
-    func pictureInPictureController(
+    nonisolated func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error
     ) {
-        backgroundStartPending = false
-        engine?.engine.pictureInPictureActive = false
-        engine?.engine.setNativeSubtitleRendering(false)
-        KazumiLogBuffer.player("画中画启动失败：\(error.localizedDescription)")
-        onSettlement?(.backgroundFallback("画中画启动失败"))
-    }
-
-    func pictureInPictureControllerWillStopPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        engine?.engine.pictureInPictureActive = false
-        engine?.engine.setNativeSubtitleRendering(false)
-    }
-
-    func pictureInPictureControllerDidStopPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        isActive = false
-        onActiveChanged?(false)
-        if foregroundCloseRequested {
-            foregroundCloseRequested = false
-            onSettlement?(.foreground)
-        } else if UIApplication.shared.applicationState == .background {
-            onSettlement?(.stoppedInBackground)
-        } else {
-            onSettlement?(.foreground)
+        MainActor.assumeIsolated {
+            backgroundStartPending = false
+            engine?.engine.pictureInPictureActive = false
+            engine?.engine.setNativeSubtitleRendering(false)
+            KazumiLogBuffer.player("画中画启动失败：\(error.localizedDescription)")
+            onSettlement?(.backgroundFallback("画中画启动失败"))
         }
-        rebuildControllerIfNeeded()
-        refreshAutomaticStart()
     }
 
-    func pictureInPictureController(
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated {
+            engine?.engine.pictureInPictureActive = false
+            engine?.engine.setNativeSubtitleRendering(false)
+        }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        MainActor.assumeIsolated {
+            isActive = false
+            onActiveChanged?(false)
+            if foregroundCloseRequested {
+                foregroundCloseRequested = false
+                onSettlement?(.foreground)
+            } else if UIApplication.shared.applicationState == .background {
+                onSettlement?(.stoppedInBackground)
+            } else {
+                onSettlement?(.foreground)
+            }
+            rebuildControllerIfNeeded()
+            refreshAutomaticStart()
+        }
+    }
+
+    nonisolated func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
-        foregroundCloseRequested = true
-        completionHandler(true)
+        MainActor.assumeIsolated {
+            foregroundCloseRequested = true
+            completionHandler(true)
+        }
     }
 }
