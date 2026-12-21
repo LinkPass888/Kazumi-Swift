@@ -29,6 +29,11 @@ final class PictureInPictureController: NSObject {
     private weak var surface: PlayerSurfaceModel?
     private weak var engine: AetherPlayerEngine?
     private var pipController: AVPictureInPictureController?
+    // 退役的 controller 不能立即释放：AVKit 内部对 sample buffer layer 的
+    // KVO 观察在释放瞬间可能回调到已释放的 layer（真机野指针崩溃）。
+    // 先关自动启动、摘 delegate，再延迟释放让系统观察收尾。
+    private var retiredControllers: [AVPictureInPictureController] = []
+    private var currentSourceIdentity: ObjectIdentifier?
     private var cancellables: Set<AnyCancellable> = []
     private var automaticStartAllowed = false
     private var contentIsPrimaryAndPlaying = false
@@ -76,8 +81,23 @@ final class PictureInPictureController: NSObject {
     }
 
     private func rebuildControllerIfNeeded() {
-        guard let engine, !isPictureInPictureActive else { return }
+        guard let engine, !isPictureInPictureActive, !backgroundStartPending else { return }
         let aether = engine.engine
+        // 内容源没变就不重建：三个 publisher 每次变化都会触发，
+        // 反复建/毁 controller 是 AVKit 观察野指针的来源。
+        let identity: ObjectIdentifier?
+        if let source = aether.softwarePiPSource {
+            identity = ObjectIdentifier(source)
+        } else if let layer = aether.nativePlayerLayer {
+            identity = ObjectIdentifier(layer)
+        } else {
+            identity = nil
+        }
+        guard identity != currentSourceIdentity || pipController == nil else {
+            refreshAutomaticStart()
+            return
+        }
+        currentSourceIdentity = identity
         let next: AVPictureInPictureController?
         if let source = aether.softwarePiPSource {
             next = source.makePictureInPictureController()
@@ -88,13 +108,25 @@ final class PictureInPictureController: NSObject {
         } else {
             next = nil
         }
-        guard let next else {
-            pipController = nil
-            return
-        }
+        retireCurrentController()
+        guard let next else { return }
         next.delegate = self
         pipController = next
         refreshAutomaticStart()
+    }
+
+    private func retireCurrentController() {
+        guard let old = pipController else { return }
+        pipController = nil
+        old.delegate = nil
+        if #available(iOS 14.2, *) {
+            old.canStartPictureInPictureAutomaticallyFromInline = false
+        }
+        retiredControllers.append(old)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            self?.retiredControllers.removeAll { $0 === old }
+        }
     }
 
     private func refreshAutomaticStart() {
@@ -154,8 +186,8 @@ final class PictureInPictureController: NSObject {
         if isPictureInPictureActive {
             pipController?.stopPictureInPicture()
         }
-        pipController?.delegate = nil
-        pipController = nil
+        retireCurrentController()
+        currentSourceIdentity = nil
         cancellables.removeAll()
         engine?.engine.pictureInPictureActive = false
         engine = nil
