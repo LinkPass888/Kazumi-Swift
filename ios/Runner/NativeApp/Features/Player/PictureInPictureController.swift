@@ -167,6 +167,7 @@ final class PictureInPictureController: NSObject {
     }
 }
 
+@MainActor
 extension PictureInPictureController: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController

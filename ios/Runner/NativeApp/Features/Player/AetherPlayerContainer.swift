@@ -7,6 +7,7 @@
 //
 
 import AetherEngine
+import AVFoundation
 import Combine
 import Foundation
 import Network
@@ -20,6 +21,8 @@ final class AetherHostView: UIView, UIPointerInteractionDelegate {
     let playerView = AetherPlayerView()
     let overlay = DanmakuOverlayView()
     let subtitleLabel = UILabel()
+    /// videoGravity 在引擎上不在视图上，填充方式变化经此回调交给引擎。
+    var onVideoGravity: ((AVLayerVideoGravity) -> Void)?
 
     private var videoSize: CGSize = .zero
     private var fillMode: AetherPlayerContainer.FillMode = .fit
@@ -84,9 +87,9 @@ final class AetherHostView: UIView, UIPointerInteractionDelegate {
         self.fillMode = fillMode
         self.danmakuTopInset = danmakuTopInset
         switch fillMode {
-        case .fit: playerView.videoGravity = .resizeAspect
-        case .crop: playerView.videoGravity = .resizeAspectFill
-        case .stretch: playerView.videoGravity = .resize
+        case .fit: onVideoGravity?(.resizeAspect)
+        case .crop: onVideoGravity?(.resizeAspectFill)
+        case .stretch: onVideoGravity?(.resize)
         }
         setNeedsLayout()
     }
@@ -160,6 +163,7 @@ struct AetherPlayerContainer: UIViewRepresentable {
             return host
         }
         engine.hostView = host
+        host.onVideoGravity = { [weak engine] gravity in engine?.engine.videoGravity = gravity }
         engine.applyCacheSize(cacheSizeForPolicy())
         engine.setSuperResolutionMode(superResolutionMode)
         engine.engine.bind(view: host.playerView)
