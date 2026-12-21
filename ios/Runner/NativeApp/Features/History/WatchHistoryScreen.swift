@@ -145,6 +145,25 @@ struct WatchHistoryScreen: View {
         }
         .toolbar {
             if !allRecords.isEmpty {
+                if !isSelecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        // 删全部有二次确认兜着，这一颗不用删除红：跟返回按钮一样用系统的
+                        // 黑/白（Color.primary），也不跟主题色走。
+                        Button {
+                            isConfirmingClear = true
+                        } label: {
+                            Text("清空")
+                                .foregroundStyle(Color.primary)
+                        }
+                        // 确认弹窗挂在按钮上，锚点跟按钮走，不从页面底部冒出来。
+                        .confirmationDialog("确定清空全部观看历史？", isPresented: $isConfirmingClear, titleVisibility: .visible) {
+                            Button("清空全部", role: .destructive) {
+                                library.removeHistory(recordIDs: Set(allRecords.map(\.id)))
+                            }
+                            Button("取消", role: .cancel) {}
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) {
@@ -156,25 +175,7 @@ struct WatchHistoryScreen: View {
                             .foregroundStyle(Color.primary)
                     }
                 }
-                if !isSelecting {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        // 删全部有二次确认兜着，这一颗不用删除红：跟返回按钮一样用系统的
-                        // 黑/白（Color.primary），也不跟主题色走。
-                        Button {
-                            isConfirmingClear = true
-                        } label: {
-                            Text("清空")
-                                .foregroundStyle(Color.primary)
-                        }
-                    }
-                }
             }
-        }
-        .confirmationDialog("确定清空全部观看历史？", isPresented: $isConfirmingClear, titleVisibility: .visible) {
-            Button("清空全部", role: .destructive) {
-                library.removeHistory(recordIDs: Set(allRecords.map(\.id)))
-            }
-            Button("取消", role: .cancel) {}
         }
         .confirmationDialog(
             String(localized: "确定删除选中的 \(selectedIDs.count) 条观看历史？"),
