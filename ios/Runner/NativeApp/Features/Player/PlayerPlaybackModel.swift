@@ -18,6 +18,6 @@ final class PlayerPlaybackModel {
     var isTemporarySpeed = false
     /// 进临时倍速之前的倍速，松手后恢复用。
     var rateBeforeTemporarySpeed: Float = 1.0
-    /// 视频比例（自动 / 裁切填充 / 拉伸填充 / 4:3）。
+    /// 视频比例（自动 / 裁切填充 / 拉伸填充）。
     var aspectRatioMode: PlayerAspectRatioMode = .automatic
 }

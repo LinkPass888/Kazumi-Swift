@@ -113,7 +113,7 @@ extension PlayerScreen {
         controlsShown ? (effectiveTopBarPadding + 44) : 0
     }
 
-    /// 画面：16:9（或 4:3）画面本身，控制层压在它上面。
+    /// 画面：16:9 画面本身，控制层压在它上面。
     /// 竖屏里这条就是页面最上面那一块；宽形态两栏时位于左栏顶部；全屏时铺满窗口。
     @ViewBuilder
     func playerArea(_ controller: PlayerController) -> some View {

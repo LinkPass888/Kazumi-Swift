@@ -9,13 +9,12 @@ import AVFoundation
 import Foundation
 import SwiftUI
 
-/// 视频比例（对应原版 `lib/pages/player/controller/player_aspect_ratio.dart` 的四档）。
+/// 视频比例（自动 / 裁切填充 / 拉伸填充三档）。
 /// 与原版一样，播放器里的选择只在本次播放内生效，不写回设置。
 enum PlayerAspectRatioMode: String, CaseIterable, Identifiable {
     case automatic
     case crop
     case stretch
-    case ratio4x3
 
     var id: String { rawValue }
 
@@ -25,19 +24,16 @@ enum PlayerAspectRatioMode: String, CaseIterable, Identifiable {
         case .automatic: String(localized: "自动")
         case .crop: String(localized: "裁切填充")
         case .stretch: String(localized: "拉伸填充")
-        case .ratio4x3: "4:3"
         }
     }
 
-    /// 播放区本身的宽高比：只有 4:3 会换盒子，其余沿用 16:9。
-    var frameAspectRatio: CGFloat {
-        self == .ratio4x3 ? 4.0 / 3.0 : 16.0 / 9.0
-    }
+    /// 播放区本身的宽高比，固定 16:9。
+    var frameAspectRatio: CGFloat { 16.0 / 9.0 }
 
     /// 交给渲染层的填充方式。
     var fillMode: AetherPlayerContainer.FillMode {
         switch self {
-        case .automatic, .ratio4x3: .fit
+        case .automatic: .fit
         case .crop: .crop
         case .stretch: .stretch
         }
@@ -49,7 +45,7 @@ enum PlayerAspectRatioMode: String, CaseIterable, Identifiable {
         switch self {
         case .automatic: .resizeAspect
         case .crop: .resizeAspectFill
-        case .stretch, .ratio4x3: .resize
+        case .stretch: .resize
         }
     }
 }
