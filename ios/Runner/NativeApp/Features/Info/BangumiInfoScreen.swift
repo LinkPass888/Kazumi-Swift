@@ -50,7 +50,8 @@ struct BangumiInfoScreen: View {
     /// 顶上的滚动量：只往上取最小值，记一次就够（Ato 8463）。
     @State private var scrollTopOffset: CGFloat = 0
     @State private var didCaptureScrollTop = false
-    @State private var barTitleProgress: CGFloat = 0
+    /// 顶栏番名渐显进度：放进独立小模型，滚动时只重算顶栏那颗标题子视图。
+    @State private var barTitleModel = BangumiInfoBarTitleModel()
     /// 栏是不是竖的（Duo 合上／摊开横屏）：是就不放那行番名。
     @State private var isVerticalBar = false
 
@@ -218,7 +219,7 @@ struct BangumiInfoScreen: View {
                         didCaptureScrollTop = true
                     }
                     let height = titleHeight > 0 ? titleHeight : 28
-                    barTitleProgress = min(max((scrolled - scrollTopOffset) / height, 0), 1)
+                    barTitleModel.update((scrolled - scrollTopOffset) / height)
                 }
             }
 
@@ -240,11 +241,7 @@ struct BangumiInfoScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if !isVerticalBar {
-                    Text(controller.item.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .opacity(barTitleProgress)
-                        .accessibilityHidden(barTitleProgress < 0.5)
+                    BangumiInfoBarTitle(title: controller.item.displayName, model: barTitleModel)
                 }
             }
         }
@@ -414,6 +411,41 @@ struct BangumiInfoScreen: View {
         // 整页不设 tint，收藏菜单那些系统控件仍跟主题色走。
         .tint(.primary)
         .accessibilityLabel("更多")
+    }
+}
+
+// MARK: - 顶栏标题进度
+
+/// 顶栏番名出现进度的独立小模型（Ato 8300）：
+/// 进度按 0.01 量化后再写入，滚动时只通知读 `progress` 的顶栏标题子视图重算，
+/// 不再把整页 `BangumiInfoScreen.body` 拉进来重算。
+@MainActor
+@Observable
+final class BangumiInfoBarTitleModel {
+    private(set) var progress: CGFloat = 0
+    private var lastWritten: CGFloat = -1
+
+    /// 传入 0…1 的原始进度；量化后与上次相同就不写（`@Observable` 只在写入时广播）。
+    func update(_ raw: CGFloat) {
+        let clamped = min(max(raw, 0), 1)
+        let quantized = (clamped * 100).rounded() / 100
+        guard quantized != lastWritten else { return }
+        lastWritten = quantized
+        progress = quantized
+    }
+}
+
+/// 顶栏那行番名：只读小模型里的进度，滚动时只有这一小块重算。
+private struct BangumiInfoBarTitle: View {
+    let title: String
+    var model: BangumiInfoBarTitleModel
+
+    var body: some View {
+        Text(title)
+            .font(.headline)
+            .lineLimit(1)
+            .opacity(model.progress)
+            .accessibilityHidden(model.progress < 0.5)
     }
 }
 

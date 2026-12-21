@@ -102,6 +102,9 @@ struct KazumiBanner: View {
                     .background(.quaternary, in: Circle())
             }
             .buttonStyle(.plain)
+            // 只放大热区到 44×44，图标与圆底视觉样式不变。
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .accessibilityLabel("关闭")
         }
         .padding(.horizontal, 16)

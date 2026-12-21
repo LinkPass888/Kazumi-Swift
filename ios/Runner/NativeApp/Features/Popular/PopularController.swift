@@ -222,6 +222,7 @@ final class PopularController {
     func paintFromCache() -> Bool {
         // 已有数据时不重读磁盘、不覆写 rows，避免从详情页返回触发整页与所有缩放源全量重排。
         guard rows.isEmpty else { return true }
+        let startedAt = ProcessInfo.processInfo.systemUptime
         var painted: [PopularRow] = []
         for spec in specs {
             guard let items = cachedItems(for: spec), !items.isEmpty else { continue }
@@ -230,9 +231,15 @@ final class PopularController {
             }
             painted.append(makeRow(spec, items: items))
         }
-        guard !painted.isEmpty else { return false }
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
+        let elapsedText = String(format: "%.1f", elapsedMs)
+        guard !painted.isEmpty else {
+            KazumiLogBuffer.storage("冷启动打点：PopularController.paintFromCache() \(elapsedText)ms（无缓存可画）")
+            return false
+        }
         setRows(painted)
         isLoading = false
+        KazumiLogBuffer.storage("冷启动打点：PopularController.paintFromCache() \(elapsedText)ms（画出 \(painted.count) 行）")
         return true
     }
 

@@ -16,6 +16,8 @@ struct SearchScreen: View {
     var zoomNamespace: Namespace.ID?
 
     @State private var controller = SearchController()
+    /// 当前这一轮主动搜索的任务：换词 / 清空时先取消旧的，别让它继续翻页或回写结果。
+    @State private var searchTask: Task<Void, Never>?
     /// 绑定搜索页生命周期：只要还在搜索页会话内（进出以图搜番、看番剧详情）就保留识图结果；
     /// 真正退出搜索页销毁时才自动清空 `ImageSearchSession`。
     @State private var imageSearchLifetime = SearchSessionImageLifetime()
@@ -460,11 +462,14 @@ struct SearchScreen: View {
     }
 
     private func clearSearch() {
+        searchTask?.cancel()
+        searchTask = nil
         submittedQuery = nil
         controller.clear()
     }
 
     private func submit(_ value: String) {
+        searchTask?.cancel()
         let state = SearchParser(value).toFilterState()
         let query = SearchParser.fromFilterState(state)
         input = query
@@ -473,7 +478,7 @@ struct SearchScreen: View {
             SearchHistoryStore.record(query)
             reloadRecentItems()
         }
-        Task {
+        searchTask = Task {
             guard submittedQuery == query else { return }
             await controller.searchBangumi(query, type: "init")
         }

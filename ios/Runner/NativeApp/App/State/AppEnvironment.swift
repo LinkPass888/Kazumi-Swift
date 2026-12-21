@@ -48,12 +48,16 @@ final class AppEnvironment {
 
     private init(settings: SettingsStore, library: LibraryStore, router: AppRouter) {
         self.settings = settings
+        let directoryStart = ProcessInfo.processInfo.systemUptime
         let downloadDirectory = DownloadDirectoryStore(defaults: .standard)
+        Self.logLaunchTiming("下载目录书签恢复", since: directoryStart)
         self.downloadDirectory = downloadDirectory
         self.library = library
         self.router = router
+        let pluginsStart = ProcessInfo.processInfo.systemUptime
         let plugins = PluginsController()
         plugins.load()
+        Self.logLaunchTiming("PluginsController.load()", since: pluginsStart)
         self.plugins = plugins
         self.pluginSearch = PluginSearchService(plugins: plugins)
         self.updates = AppUpdateService()
@@ -61,12 +65,22 @@ final class AppEnvironment {
         self.bangumiProgress = BangumiProgressService(settings: settings)
         // 用局部变量传参：闭包里读 self 的成员会被判成「初始化完成前捕获 self」。
         let store = downloadDirectory
+        let downloadsStart = ProcessInfo.processInfo.systemUptime
         self.downloads = MainActor.assumeIsolated {
             DownloadCenter(directory: store, plugins: plugins, settings: settings)
         }
+        Self.logLaunchTiming("DownloadCenter 初始化", since: downloadsStart)
         library.onWatchingChanged = { [weak self] in
             self?.scheduleWatchingNotificationRefresh()
         }
+    }
+
+    /// 冷启动打点：只写日志（os.Logger 与运行日志「存储」栏），不改任何加载行为。
+    private static func logLaunchTiming(_ label: String, since start: TimeInterval) {
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        KazumiLogBuffer.storage(
+            "冷启动打点：\(label) \(String(format: "%.1f", elapsedMs))ms"
+        )
     }
 
     /// 与原 main.dart 一致：先确保存储目录可用，失败时返回错误页而不是崩溃。
@@ -75,6 +89,7 @@ final class AppEnvironment {
     /// * 若存储根目录已存在，将子目录补齐延后至后台线程执行；首次启动不存在时仍同步校验以暴露存储异常；
     /// * `library` 改为异步预加载（`loadAsync()`），避免首帧前在主线程同步读盘与 JSON 解码。
     static func makeAtLaunch() -> LaunchResult {
+        let launchStart = ProcessInfo.processInfo.systemUptime
         do {
             let rootExists = FileManager.default.fileExists(
                 atPath: storageRoot.path(percentEncoded: false)
@@ -97,6 +112,7 @@ final class AppEnvironment {
             Task { @MainActor in
                 await library.loadAsync()
             }
+            Self.logLaunchTiming("makeAtLaunch 总耗时（rootExists=\(rootExists ? "是" : "否")）", since: launchStart)
             return LaunchResult(environment: environment, failure: nil)
         } catch {
             KazumiLog.storage.error("存储初始化失败：\(error.localizedDescription, privacy: .public)")
@@ -106,6 +122,7 @@ final class AppEnvironment {
                 library: LibraryStore(),
                 router: AppRouter()
             )
+            Self.logLaunchTiming("makeAtLaunch 总耗时（失败路径）", since: launchStart)
             return LaunchResult(
                 environment: environment,
                 failure: StartupFailure(message: error.localizedDescription)

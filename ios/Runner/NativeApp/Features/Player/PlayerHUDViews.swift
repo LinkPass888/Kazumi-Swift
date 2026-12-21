@@ -44,6 +44,36 @@ extension PlayerSurfaceModel {
     }
 }
 
+/// 起播 / 缓冲的加载 HUD（圈 + 加载信息 + 网速）。
+///
+/// 单独成子视图：`showsLoadingHUD` / `downloadSpeed` / `playbackLoadingInfo`
+/// 只在这里读，播放状态快照 4Hz 带来的网速变化只重算这一小块，不再牵动
+/// 整个 `PlayerScreen.body`（以及它下面整棵画面与控制层）。
+struct PlayerLoadingHUDOverlay: View {
+    var surface: PlayerSurfaceModel
+    /// 播放/暂停气泡居中显示时暂隐，免得两个 HUD 重叠。
+    var isPlayPauseHUDVisible: Bool
+    /// 还没拿到播放地址时没有加载圈可言（由解析浮层负责）。
+    var hasPlaybackURL: Bool
+
+    @ViewBuilder
+    var body: some View {
+        if surface.showsLoadingHUD,
+           !isPlayPauseHUDVisible,
+           surface.errorMessage == nil,
+           hasPlaybackURL {
+            PlayerLoadingCenterLine {
+                PlayerLoadingHUD(
+                    bytesPerSecond: surface.downloadSpeed,
+                    info: surface.playbackLoadingInfo,
+                    reservesSpeedLine: false
+                )
+            }
+            .transition(.opacity)
+        }
+    }
+}
+
 struct PlayerLoadingCenterLine<Content: View>: View {
     @ViewBuilder var content: () -> Content
 

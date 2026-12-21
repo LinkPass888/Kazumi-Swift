@@ -127,19 +127,12 @@ extension PlayerScreen {
                 .allowsHitTesting(false)
 
             // 加载符号：一颗系统圈 + 下面一行网速（LP 4810）；播放/暂停气泡居中显示时暂隐免得重叠。
-            if surface.showsLoadingHUD,
-               gesture.playPauseHUD == nil,
-               surface.errorMessage == nil,
-               controller.playbackURL != nil {
-                PlayerLoadingCenterLine {
-                    PlayerLoadingHUD(
-                        bytesPerSecond: surface.downloadSpeed,
-                        info: surface.playbackLoadingInfo,
-                        reservesSpeedLine: false
-                    )
-                }
-                .transition(.opacity)
-            }
+            // 拆到独立子视图里读 surface 的加载字段，网速每 250ms 更新不再重算整页 body。
+            PlayerLoadingHUDOverlay(
+                surface: surface,
+                isPlayPauseHUDVisible: gesture.playPauseHUD != nil,
+                hasPlaybackURL: controller.playbackURL != nil
+            )
 
             if let error = surface.errorMessage {
                 PlayerErrorOverlay(message: error, controller: controller, surface: surface) {
@@ -332,7 +325,9 @@ extension PlayerScreen {
             }
             .modifier(
                 SurfaceTouchGesturesModifier(
-                    isEnabled: controller.playbackURL != nil,
+                    // 锁屏态即使还没拿到播放地址（解析中 / 解析失败）也要能点画面
+                    // 唤出解锁钮：控制层里那层透明的点按拦截已经去掉，统一走 handleSurfaceTap。
+                    isEnabled: controller.playbackURL != nil || feedback.isLocked,
                     isSurfaceLocked: feedback.isLocked,
                     width: gestureWidth,
                     onDoubleTap: { x in handleSurfaceDoubleTap(at: x, width: gestureWidth) },

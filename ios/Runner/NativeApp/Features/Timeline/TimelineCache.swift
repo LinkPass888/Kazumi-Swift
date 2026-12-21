@@ -203,10 +203,17 @@ final class TimelineCache {
         if storedSeasonLoaded { return storedSeason }
         storedSeasonLoaded = true
         let url = fileURL(currentSeason: true, seasonStart: nil)
+        let startedAt = ProcessInfo.processInfo.systemUptime
         guard let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(SeasonIdentityPayload.self, from: data)
-        else { return nil }
+        else {
+            let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
+            KazumiLogBuffer.storage("冷启动打点：storedCurrentSeasonStart() 读盘 \(String(format: "%.1f", elapsedMs))ms（无存档）")
+            return nil
+        }
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
         storedSeason = payload.season
+        KazumiLogBuffer.storage("冷启动打点：storedCurrentSeasonStart() 读盘 \(String(format: "%.1f", elapsedMs))ms（季=\(payload.season ?? "无")）")
         return storedSeason
     }
 

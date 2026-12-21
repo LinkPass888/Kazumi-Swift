@@ -432,7 +432,6 @@ struct TimelineScreen: View {
             }
         }
         .frame(height: Self.weekdayTrackHeight)
-        .sensoryFeedback(.selection, trigger: selectedWeekday)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("放送星期")
     }

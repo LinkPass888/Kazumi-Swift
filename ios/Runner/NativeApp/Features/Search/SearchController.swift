@@ -27,6 +27,8 @@ final class SearchController {
     /// 对应 searchBangumi：type == "add" 时续页，否则重新搜。
     func searchBangumi(_ input: String, type: String = "add") async {
         if type == "add" && (isLoading || !hasMoreSearchResults) { return }
+        // 调用任务已被取消（换词 / 清空 / 视图离开）：什么都不动。
+        guard !Task.isCancelled else { return }
         let generation: Int
         if type == "add" {
             generation = searchGeneration
@@ -42,12 +44,12 @@ final class SearchController {
             searchOffset = 0
             hasMoreSearchResults = true
         }
-        guard generation == searchGeneration else { return }
+        guard !shouldAbandon(generation) else { return }
 
         let filterState = SearchParser(input).toFilterState()
         if let id = Int(filterState.id), !filterState.id.isEmpty {
             let item = await BangumiAPI.info(id: id)
-            guard generation == searchGeneration else { return }
+            guard !shouldAbandon(generation) else { return }
             if let item { bangumiList = [item] }
             hasMoreSearchResults = false
             isLoading = false
@@ -57,6 +59,7 @@ final class SearchController {
 
         var pagesFetched = 0
         repeat {
+            guard !shouldAbandon(generation) else { return }
             let page = await BangumiAPI.search(
                 keyword: filterState.keyword,
                 tags: filterState.tags,
@@ -78,7 +81,7 @@ final class SearchController {
                 },
                 weekdays: filterState.weekdays
             )
-            guard generation == searchGeneration else { return }
+            guard !shouldAbandon(generation) else { return }
             guard let page else { break }
             pagesFetched += 1
             searchOffset += page.rawCount
@@ -86,10 +89,23 @@ final class SearchController {
             bangumiList.append(contentsOf: page.items)
             // 原实现会连续补齐到至少一页可见结果。
             if !bangumiList.isEmpty || !hasMoreSearchResults { break }
-        } while pagesFetched < Self.maxPagesPerSearch
+        } while pagesFetched < Self.maxPagesPerSearch && !Task.isCancelled
 
         isLoading = false
         isTimeOut = bangumiList.isEmpty
+    }
+
+    /// 这一轮该不该丢：任务被取消（换词 / 清空）或已经有更新一代的搜索。
+    /// 取消但仍是当前代（例如视图离开、分页 task 被取消）时顺手把 loading 放下，
+    /// 免得页面卡在「正在搜索…」；换了一代则不动状态，归新一代管。
+    private func shouldAbandon(_ generation: Int) -> Bool {
+        guard !Task.isCancelled, generation == searchGeneration else {
+            if generation == searchGeneration {
+                isLoading = false
+            }
+            return true
+        }
+        return false
     }
 
     func clear() {
