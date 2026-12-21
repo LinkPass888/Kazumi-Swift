@@ -524,7 +524,7 @@ extension SettingsStore {
             restored += 1
         }
         if let raw = value(SettingsKey.anime4kMode)?.intValue,
-           let mode = SuperResolutionMode(rawValue: raw) {
+           let mode = SuperResolutionMode(migratingRawValue: raw) {
             superResolutionMode = mode
             restored += 1
         }

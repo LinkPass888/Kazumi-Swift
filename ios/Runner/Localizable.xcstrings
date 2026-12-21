@@ -7306,12 +7306,132 @@
         }
       }
     },
-    "效率档": {
+    "修复": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "效率模式"
+            "value": "修復"
+          }
+        }
+      }
+    },
+    "修复·小": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修復·小"
+          }
+        }
+      }
+    },
+    "修复·中": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修復·中"
+          }
+        }
+      }
+    },
+    "修复·大": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修復·大"
+          }
+        }
+      }
+    },
+    "柔和修复·中": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "柔和修復·中"
+          }
+        }
+      }
+    },
+    "去噪·中": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去噪·中"
+          }
+        }
+      }
+    },
+    "仅放大·中": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅放大·中"
+          }
+        }
+      }
+    },
+    "小": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小"
+          }
+        }
+      }
+    },
+    "中": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中"
+          }
+        }
+      }
+    },
+    "大": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大"
+          }
+        }
+      }
+    },
+    "柔和修复": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "柔和修復"
+          }
+        }
+      }
+    },
+    "去噪": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去噪"
+          }
+        }
+      }
+    },
+    "仅放大": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅放大"
           }
         }
       }
@@ -12479,16 +12599,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "帳號資訊已修改，請先儲存並測試。"
-          }
-        }
-      }
-    },
-    "质量档": {
-      "localizations": {
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "品質模式"
           }
         }
       }

@@ -37,28 +37,43 @@ enum KazumiThemeMode: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
-/// 超分辨率档位：关 / 效率 / 质量，三档。
+/// 超分辨率档位：按 AetherEngine lineArt 的实际模式与尺寸，七档。
 ///
-/// 数值沿用原版 Anime4K 设置的存储值（1=关闭，2=效率，3=质量），
-/// 这样老用户的设置备份还能直接读回来。
-///
-/// 映射到 AetherEngine 的 lineArt 超分：效率档 = Anime4K Restore 中档，
-/// 质量档 = Restore 大档，关闭就不开超分。
+/// 存储值：1=关闭（沿用旧值）；新档位从 11 起，避免与旧的
+/// 2=效率、3=质量冲突。读到旧值时迁移：2→修复·中，3→修复·大。
 enum SuperResolutionMode: Int, CaseIterable, Identifiable, Sendable {
     case off = 1
-    case efficiency = 2
-    case quality = 3
+    case restoreS = 11
+    case restoreM = 12
+    case restoreL = 13
+    case restoreSoftM = 14
+    case denoiseM = 15
+    case upscaleOnlyM = 16
 
     var id: Int { rawValue }
+
+    /// 从存储值读取，含旧档位迁移（2=效率→修复·中，3=质量→修复·大）。
+    init?(migratingRawValue raw: Int) {
+        switch raw {
+        case 2: self = .restoreM
+        case 3: self = .restoreL
+        default:
+            guard let mode = SuperResolutionMode(rawValue: raw) else { return nil }
+            self = mode
+        }
+    }
 
     var title: String {
         switch self {
         case .off: String(localized: "关闭")
-        case .efficiency: String(localized: "效率档")
-        case .quality: String(localized: "质量档")
+        case .restoreS: String(localized: "修复·小")
+        case .restoreM: String(localized: "修复·中")
+        case .restoreL: String(localized: "修复·大")
+        case .restoreSoftM: String(localized: "柔和修复·中")
+        case .denoiseM: String(localized: "去噪·中")
+        case .upscaleOnlyM: String(localized: "仅放大·中")
         }
     }
-
 }
 
 /// 播放倍速档位：0.5 → 3.0 共九档，具体见 `all`。原版 `lib/utils/constants.dart` 的
@@ -132,7 +147,7 @@ enum SettingsKey {
     static let playResume = "playResume"
     /// 后台播放，沿用原版 `SettingsKeys.backgroundPlayback` 的键名，默认关闭。
     static let backgroundPlayback = "backgroundPlayback"
-    /// 切后台时自动起画中画，默认关闭（默认使用直通硬解）。
+    /// 切后台时自动起画中画，默认关闭。
     static let backgroundAutoPiP = "backgroundAutoPiP"
     /// 回到前台自动接着播（LP 2026-10-29），默认开启。
     static let resumeOnForeground = "resumeOnForeground"
@@ -512,8 +527,7 @@ final class SettingsStore {
     }
 
     /// 切到后台时自动起画中画，让画面继续看得见（默认关闭）。
-    /// 开启期间设置页与播放内核临时按非直通（`videotoolbox-copy`）生效，不改写用户手动选择的硬解模式档位，
-    /// 关闭自动画中画后即可原样恢复用户此前选定的「直通」或「非直通」。
+    /// native 路线用引擎的 AVPlayerLayer 直通建系统 PiP，software 路线走 sample-buffer PiP。
     var backgroundAutoPiP: Bool {
         didSet {
             persist(backgroundAutoPiP, SettingsKey.backgroundAutoPiP)
@@ -931,7 +945,7 @@ final class SettingsStore {
         // 而 `colorScheme` 就是下面那个 `preferredColorScheme` 的结果。
         selectedPluginIndex = Self.read(defaults, SettingsKey.selectedPluginIndex, 0)
         superResolutionMode = SuperResolutionMode(
-            rawValue: Self.read(defaults, SettingsKey.anime4kMode, 1)
+            migratingRawValue: Self.read(defaults, SettingsKey.anime4kMode, 1)
         ) ?? .off
         defaultAspectRatio = PlayerAspectRatioMode(
             rawValue: Self.read(defaults, SettingsKey.playerAspectRatio, "automatic")

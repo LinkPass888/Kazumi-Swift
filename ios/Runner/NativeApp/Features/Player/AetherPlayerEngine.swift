@@ -267,20 +267,21 @@ final class AetherPlayerEngine {
     }
 
     private func applySuperResolution(to options: inout LoadOptions) {
+        let lineArt: LineArtSettings?
         switch superResolutionMode {
-        case .off:
-            options.upscalesLowResolutionVideo = false
-            options.upscalesFullHDVideo = false
-        case .efficiency:
-            options.upscalesLowResolutionVideo = true
-            options.upscalesFullHDVideo = true
+        case .off: lineArt = nil
+        case .restoreS: lineArt = LineArtSettings(mode: .restore, size: .small)
+        case .restoreM: lineArt = LineArtSettings(mode: .restore, size: .medium)
+        case .restoreL: lineArt = LineArtSettings(mode: .restore, size: .large)
+        case .restoreSoftM: lineArt = LineArtSettings(mode: .restoreSoft, size: .medium)
+        case .denoiseM: lineArt = LineArtSettings(mode: .denoise, size: .medium)
+        case .upscaleOnlyM: lineArt = LineArtSettings(mode: .upscaleOnly, size: .medium)
+        }
+        options.upscalesLowResolutionVideo = lineArt != nil
+        options.upscalesFullHDVideo = lineArt != nil
+        if let lineArt {
             options.upscaleScaler = .lineArt
-            options.lineArt = LineArtSettings(mode: .restore, size: .medium)
-        case .quality:
-            options.upscalesLowResolutionVideo = true
-            options.upscalesFullHDVideo = true
-            options.upscaleScaler = .lineArt
-            options.lineArt = LineArtSettings(mode: .restore, size: .large)
+            options.lineArt = lineArt
         }
     }
 
@@ -417,13 +418,20 @@ final class AetherPlayerEngine {
             return "已关闭（\(reason)）"
         }
         if let lineArt = status.lineArt {
+            let mode: String
+            switch lineArt.mode {
+            case .restore: mode = String(localized: "修复")
+            case .restoreSoft: mode = String(localized: "柔和修复")
+            case .denoise: mode = String(localized: "去噪")
+            case .upscaleOnly: mode = String(localized: "仅放大")
+            }
             let size: String
             switch lineArt.size {
-            case .small: size = "S"
-            case .medium: size = "M"
-            case .large: size = "L"
+            case .small: size = String(localized: "小")
+            case .medium: size = String(localized: "中")
+            case .large: size = String(localized: "大")
             }
-            return "Anime4K \(size)\(status.degraded ? "（已降档）" : "")"
+            return "\(mode)·\(size)\(status.degraded ? "（已降档）" : "")"
         }
         return "\(status.scaler)"
     }
