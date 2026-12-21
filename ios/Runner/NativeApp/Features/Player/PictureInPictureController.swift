@@ -238,7 +238,7 @@ extension PictureInPictureController: AVPictureInPictureControllerDelegate {
     ) {
         MainActor.assumeIsolated {
             foregroundCloseRequested = true
-            completionHandler(true)
         }
+        completionHandler(true)
     }
 }
