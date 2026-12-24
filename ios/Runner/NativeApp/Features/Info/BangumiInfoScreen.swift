@@ -1127,17 +1127,22 @@ extension BangumiInfoScreen {
         }
         guard syncEnabled else { return }
         Task {
-            let pushed = await environment.bangumiSync.pushCollectible(
+            let result = await environment.bangumiSync.pushCollectible(
                 bangumiID: controller.item.id,
-                type: type
+                type: type,
+                revertingTo: previousType
             )
-            guard pushed else {
-                let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
-                applyCollect(controller, previousType)
+            switch result {
+            case let .failed(reason, revertTo):
+                applyCollect(controller, revertTo ?? previousType)
                 toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
-                return
+            case let .uncertain(hint):
+                toastMessage = hint
+            case .synced:
+                if showToast { toastMessage = String(localized: "已同步到 Bangumi") }
+            case .superseded:
+                break
             }
-            if showToast { toastMessage = String(localized: "已同步到 Bangumi") }
         }
     }
 
@@ -1252,16 +1257,22 @@ extension BangumiInfoScreen {
             return
         }
         Task {
-            let pushed = await environment.bangumiSync.pushCollectible(
+            let result = await environment.bangumiSync.pushCollectible(
                 bangumiID: item.id,
                 type: .watching
             )
-            guard pushed else {
-                let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
+            switch result {
+            case let .failed(reason, _):
                 toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
-                return
+            case let .uncertain(hint):
+                // 没拿到确定结果：按用户意图先落到本地，只提示尚未确认。
+                applyWatchingAndEnableTimeline(item, totalEpisodes: max(0, totalEpisodes))
+                toastMessage = hint
+            case .synced:
+                applyWatchingAndEnableTimeline(item, totalEpisodes: max(0, totalEpisodes))
+            case .superseded:
+                break
             }
-            applyWatchingAndEnableTimeline(item, totalEpisodes: max(0, totalEpisodes))
         }
     }
 

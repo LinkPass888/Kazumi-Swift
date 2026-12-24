@@ -127,6 +127,8 @@ enum NetworkError: Error, LocalizedError, Sendable {
     case cancelled
     case badResponse(status: Int, body: String, headers: [String: String])
     case transport(String)
+    /// 请求超时：单独一类，写接口据此判断「服务端可能已生效」而不是明确失败。
+    case timeout(String)
     case decoding(String)
 
     var errorDescription: String? {
@@ -134,6 +136,7 @@ enum NetworkError: Error, LocalizedError, Sendable {
         case .cancelled: String(localized: "请求已取消")
         case .badResponse(let status, _, _): String(localized: "服务器返回 HTTP \(String(describing: status))")
         case .transport(let message): message
+        case .timeout(let message): message
         case .decoding(let message): message
         }
     }

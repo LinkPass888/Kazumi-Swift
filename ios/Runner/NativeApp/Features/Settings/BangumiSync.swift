@@ -57,6 +57,18 @@ enum BangumiSyncPriority: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 收藏状态推送的结果。
+enum BangumiPushResult: Sendable {
+    /// 已确认写入 Bangumi。
+    case synced
+    /// 超时 / 断网等没有得到确定结果：本地保留新状态，只给一句提示。
+    case uncertain(String)
+    /// 明确失败：调用方应把本地状态回滚到 `revertTo`（没有记录时用自己手里的旧状态）。
+    case failed(String, revertTo: CollectType?)
+    /// 同一部番连续切换，这次已被后面的选择取代，没有发出请求；调用方不要回滚或提示。
+    case superseded
+}
+
 /// Bangumi 追番同步引擎。
 ///
 /// 一个进程一份：设置页、详情页、播放器都要用它，而它持有「这次运行里验证过的
@@ -75,6 +87,19 @@ final class BangumiSyncEngine {
 
     /// 串行队列的替代：同步、推送、连接三种操作不能同时跑。
     @ObservationIgnored private var operations: Task<Void, Never>?
+
+    /// 同一部番的连续切换先在这里合并（不进串行队列），窗口结束才把最后一次推上去。
+    @ObservationIgnored private var pendingPushes: [Int: PendingPush] = [:]
+    /// 一轮连续切换开始前的本地状态：最终明确失败时回滚到这个状态，而不是中间那一档。
+    @ObservationIgnored private var pushBaselines: [Int: CollectType] = [:]
+
+    private struct PendingPush {
+        let id: UUID
+        let task: Task<BangumiPushResult, Never>
+    }
+
+    /// 连续切换的合并窗口。
+    private static let pushDebounceNanoseconds: UInt64 = 800_000_000
 
     /// 后台保活：还有排队或进行中的操作时，别让 App 进后台就把它掐掉。
     /// 计数按「已排队 + 正在跑」算，归零才结束任务，和下载那边的做法一致。
@@ -367,24 +392,76 @@ final class BangumiSyncEngine {
 
     /// 改了一条追番状态之后把这一条推上去（对应 syncCollectibleWhenIdle）。
     ///
-    /// 返回 false 表示没推成功，并在 lastError 中记录具体失败原因，调用方据此展示提示。
+    /// 同一部番 0.8 秒内连续切换只发最后一次；合并窗口在串行队列外面等待，
+    /// 不会卡住其它番剧的同步。明确失败时调用方回滚本地状态；超时/断网等
+    /// 不确定结果保留本地状态，用 `.uncertain` 给一句提示；被后续选择取代的调用
+    /// 拿到 `.superseded`，什么都不做。
     @discardableResult
-    func pushCollectible(bangumiID: Int, type: CollectType) async -> Bool {
+    func pushCollectible(
+        bangumiID: Int,
+        type: CollectType,
+        revertingTo previousType: CollectType? = nil
+    ) async -> BangumiPushResult {
+        if pushBaselines[bangumiID] == nil, let previousType {
+            pushBaselines[bangumiID] = previousType
+        }
+        let requestID = UUID()
+        pendingPushes[bangumiID]?.task.cancel()
+        let task = Task { @MainActor [weak self] () -> BangumiPushResult in
+            do {
+                try await Task.sleep(nanoseconds: BangumiSyncEngine.pushDebounceNanoseconds)
+            } catch {
+                return .superseded
+            }
+            guard let self, !Task.isCancelled else { return .superseded }
+            return await self.performPushCollectible(
+                bangumiID: bangumiID,
+                type: type,
+                requestID: requestID
+            )
+        }
+        pendingPushes[bangumiID] = PendingPush(id: requestID, task: task)
+        let result = await task.value
+        // 已被同一部番更新的选择取代：调用方什么都不用做，更不能回滚本地。
+        guard pendingPushes[bangumiID]?.id == requestID else { return .superseded }
+        pendingPushes[bangumiID] = nil
+        let baseline = pushBaselines.removeValue(forKey: bangumiID)
+        if case let .failed(reason, _) = result {
+            return .failed(reason, revertTo: baseline)
+        }
+        return result
+    }
+
+    private func performPushCollectible(
+        bangumiID: Int,
+        type: CollectType,
+        requestID: UUID
+    ) async -> BangumiPushResult {
         await enqueue {
+            // 等待合并窗口期间如果又来了更新的选择，这次旧请求就不发了。
+            guard self.pendingPushes[bangumiID]?.id == requestID else { return .superseded }
             if !self.initialized { await self.performPing() }
             guard self.initialized else {
                 if self.lastError == nil {
                     self.lastError = String(localized: "未配置或未验证 Bangumi 账号")
                 }
-                return false
+                let reason = self.lastError ?? String(localized: "未配置或未验证 Bangumi 账号")
+                return .failed(reason, revertTo: nil)
             }
             do {
                 try await BangumiAPI.updateCollectionThrows(subjectID: bangumiID, type: type)
                 self.lastError = nil
-                return true
+                return .synced
             } catch {
-                self.lastError = Self.describeError(error)
-                return false
+                guard !Self.isUncertainWriteError(error) else {
+                    let hint = Self.uncertainWriteHint(error)
+                    // 不确定的结果不算失败：清掉上一笔 lastError，避免影响后续手动同步。
+                    self.lastError = nil
+                    return .uncertain(hint)
+                }
+                let reason = Self.describeError(error)
+                self.lastError = reason
+                return .failed(reason, revertTo: nil)
             }
         }
     }
@@ -538,6 +615,37 @@ final class BangumiSyncEngine {
 
     // MARK: - 错误文案
 
+    /// 写接口的这个错误是不是「不确定」——请求可能已经到达并被服务端执行。
+    /// 只有本地校验失败和 4xx（408 请求超时除外）才算明确失败、可以放心回滚；
+    /// 4xx 里的 408 与所有 5xx 都按不确定处理。
+    nonisolated static func isUncertainWriteError(_ error: Error) -> Bool {
+        if error is BangumiWriteError { return false }
+        guard let networkError = error as? NetworkError else { return true }
+        switch networkError {
+        case let .badResponse(status, _, _):
+            return status == 408 || !(400..<500).contains(status)
+        case .timeout, .transport, .decoding, .cancelled:
+            return true
+        }
+    }
+
+    /// 不确定失败时给用户的一句短提示（不阻断操作）。
+    nonisolated static func uncertainWriteHint(_ error: Error) -> String {
+        if let networkError = error as? NetworkError {
+            switch networkError {
+            case .timeout:
+                return String(localized: "推送超时，暂未确认结果")
+            case let .badResponse(status, _, _):
+                return String(localized: "Bangumi 服务异常（HTTP \(status)），暂未确认推送结果")
+            case .cancelled:
+                return String(localized: "推送已取消，暂未确认结果")
+            default:
+                break
+            }
+        }
+        return String(localized: "网络中断，暂未确认推送结果")
+    }
+
     /// 逐条对着原版 describeError 的说法，用户在页面上看到的就是这些句子。
     nonisolated static func describeError(_ error: Error) -> String {
         switch error {
@@ -558,6 +666,8 @@ final class BangumiSyncEngine {
             return String(localized: "同步失败：条目 \(id) 上传到 Bangumi 失败")
         case let BangumiSyncError.failed(message):
             return message
+        case let error as BangumiWriteError:
+            return error.localizedDescription
         case let error as NetworkError:
             if case let .badResponse(status, body, _) = error {
                 switch status {

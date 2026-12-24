@@ -7,6 +7,7 @@
 //  行为约定（与 Dart 版逐条对齐）：
 //  * UA 固定为 Bangumi 文档要求的 `Predidit/Kazumi/<版本> (Android) (...)`；
 //  * 超时沿用 NetworkConfig 默认值：连接 12s / 接收 12s；
+//    收藏与单集进度写接口单独放宽到 30s（writeTimeout）；
 //  * 首页与搜索失败时不抛错，返回空结果（原实现 catch 后记日志）；
 //  * 访问加速按服务能力分三类（条目 / 时间表与榜单 / 搜索），各自选直连或镜像，
 //    路由分类见 `routedURL`；带令牌的请求与评论永远直连官方，令牌不进第三方。
@@ -183,6 +184,9 @@ enum BangumiAPI {
     /// 与 NetworkConfig 默认值一致。
     private static let connectTimeout: TimeInterval = 12
     private static let receiveTimeout: TimeInterval = 12
+    /// 写接口（收藏状态、单集进度）放宽到 30s：Bangumi 偶发慢响应，12s 容易在
+    /// 服务端其实已生效时提前超时；读接口维持 12s 不变。
+    private static let writeTimeout: TimeInterval = 30
 
     private static let sessionProvider = ProxyAwareURLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -193,8 +197,20 @@ enum BangumiAPI {
         return config
     }
 
+    /// 写接口专用 session：`timeoutIntervalForResource` 也要大于 30s，
+    /// 否则会被默认那份的 24s 总上限截断。
+    private static let writeSessionProvider = ProxyAwareURLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = writeTimeout
+        config.timeoutIntervalForResource = writeTimeout + connectTimeout
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        KazumiNetworkPolicy.applyProxy(to: config)
+        return config
+    }
+
     /// 代理变了就重建，见 `ProxyAwareURLSession`。
     private static var session: URLSession { sessionProvider.session }
+    private static var writeSession: URLSession { writeSessionProvider.session }
 
     /// 主动搜索解析到的受限条目。锁里只放 ID，不把模型扩成全局 `nsfw` 字段。
     private static let nsfwSubjectIDs = OSAllocatedUnfairLock(initialState: Set<Int>())
@@ -746,10 +762,10 @@ enum BangumiAPI {
         rate: Int? = nil
     ) async throws {
         guard let bangumiType = type.bangumiCollectionType else {
-            throw NetworkError.transport(String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除"))
+            throw BangumiWriteError.unsupportedCollectType
         }
         guard accessToken != nil else {
-            throw NetworkError.transport(String(localized: "未配置 Bangumi 访问令牌"))
+            throw BangumiWriteError.missingToken
         }
         var body: [String: JSONValue] = ["type": .int(bangumiType)]
         if let comment { body["comment"] = .string(comment) }
@@ -758,7 +774,7 @@ enum BangumiAPI {
             BangumiEndpoints.apiDomain + BangumiEndpoints.setCollection,
             [subjectID]
         )
-        _ = try await post(url, body: .object(body), requiresAuth: true)
+        _ = try await post(url, body: .object(body), requiresAuth: true, isWrite: true)
         KazumiLog.network.debug("Update bangumi collection: \(subjectID, privacy: .public)")
     }
 
@@ -1121,18 +1137,20 @@ enum BangumiAPI {
     private static func post(
         _ url: String,
         body: JSONValue,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
-        try await send(url, method: "POST", query: [], body: body, requiresAuth: requiresAuth)
+        try await send(url, method: "POST", query: [], body: body, requiresAuth: requiresAuth, isWrite: isWrite)
     }
 
     /// 对应 BangumiClient.put（原版「单集进度」那条专用）。
     private static func put(
         _ url: String,
         body: JSONValue,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
-        try await send(url, method: "PUT", query: [], body: body, requiresAuth: requiresAuth)
+        try await send(url, method: "PUT", query: [], body: body, requiresAuth: requiresAuth, isWrite: isWrite)
     }
 
     private static func send(
@@ -1140,7 +1158,8 @@ enum BangumiAPI {
         method: String,
         query: [URLQueryItem],
         body: JSONValue?,
-        requiresAuth: Bool = false
+        requiresAuth: Bool = false,
+        isWrite: Bool = false
     ) async throws -> JSONValue {
         guard var components = URLComponents(string: url) else {
             throw NetworkError.transport(String(localized: "Bangumi 接口地址无效: \(String(describing: url))"))
@@ -1156,7 +1175,7 @@ enum BangumiAPI {
 
         var request = URLRequest(url: routedURL)
         request.httpMethod = method
-        request.timeoutInterval = receiveTimeout
+        request.timeoutInterval = isWrite ? writeTimeout : receiveTimeout
         // 头名与顺序对齐 http_headers.dart 的 bangumiHTTPHeader。
         request.setValue(
             "Predidit/Kazumi/\(KazumiAppInfo.version) (Android) (https://github.com/Predidit/Kazumi)",
@@ -1177,9 +1196,11 @@ enum BangumiAPI {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let activeSession = isWrite ? writeSession : session
+            (data, response) = try await activeSession.data(for: request)
         } catch let error as URLError {
             if error.code == .cancelled { throw NetworkError.cancelled }
+            if error.code == .timedOut { throw NetworkError.timeout(error.localizedDescription) }
             throw NetworkError.transport(error.localizedDescription)
         } catch {
             throw NetworkError.transport(error.localizedDescription)
@@ -1391,6 +1412,9 @@ enum BangumiAPI {
         case unauthorized(String?)
         /// 这一集在 Bangumi 上不存在（404），重试也没用。
         case rejected
+        /// 其他 4xx（如 422）：服务端明确拒绝，重试也没用。
+        case rejectedRequest(String)
+        /// 超时、断网、限流、服务端异常等不确定失败：进队列等下次补。
         case failed(String)
     }
 
@@ -1405,7 +1429,7 @@ enum BangumiAPI {
         )
         do {
             // **必须 PUT**：这条接口只认 PUT，POST 回 404（"This is default response…"）。
-            _ = try await put(url, body: .object(["type": .int(2)]), requiresAuth: true)
+            _ = try await put(url, body: .object(["type": .int(2)]), requiresAuth: true, isWrite: true)
             return .ok
         } catch let error as NetworkError {
             if case let .badResponse(status, body, _) = error {
@@ -1415,7 +1439,11 @@ enum BangumiAPI {
                 case 401: return .unauthorized(nil)
                 case 403: return .unauthorized(serverDescription(from: body))
                 case 404: return .rejected
-                default: return .failed("HTTP \(status)")
+                default:
+                    if (400..<500).contains(status), status != 408, status != 429 {
+                        return .rejectedRequest("HTTP \(status)")
+                    }
+                    return .failed("HTTP \(status)")
                 }
             }
             KazumiLog.network.error(
@@ -1434,5 +1462,20 @@ enum BangumiAPI {
     private static var authState: String {
         guard let token = accessToken, !token.isEmpty else { return "none" }
         return "bearer(\(token.count))"
+    }
+}
+
+/// 收藏写入在发请求前就失败的两种情况（没发出去，属于明确失败）。
+enum BangumiWriteError: Error, LocalizedError, Sendable {
+    case unsupportedCollectType
+    case missingToken
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedCollectType:
+            return String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+        case .missingToken:
+            return String(localized: "未配置 Bangumi 访问令牌")
+        }
     }
 }
