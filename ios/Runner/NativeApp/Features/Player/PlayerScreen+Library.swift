@@ -50,22 +50,26 @@ extension PlayerScreen {
                 applyLocalCollect(type)
             }
             if syncEnabled, type != .none {
-                let pushed = await environment.bangumiSync.pushCollectible(
+                let result = await environment.bangumiSync.pushCollectible(
                     bangumiID: bangumiID,
-                    type: type
+                    type: type,
+                    revertingTo: previousType
                 )
-                guard pushed else {
-                    let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
-                    applyLocalCollect(previousType)
+                switch result {
+                case let .failed(reason, revertTo):
+                    applyLocalCollect(revertTo ?? previousType)
                     surface.toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
                     return
+                case let .uncertain(hint):
+                    surface.toastMessage = hint
+                    return
+                case .synced:
+                    if showToast { surface.toastMessage = "已同步到 Bangumi" }
+                case .superseded:
+                    return
                 }
-            }
-            if syncEnabled, type == .none {
+            } else if syncEnabled, type == .none {
                 surface.toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
-            }
-            if syncEnabled, showToast, type != .none {
-                surface.toastMessage = "已同步到 Bangumi"
             }
             // 收藏状态那句只走 HUD 那条线（LP 4668）；顶部那条只留给同步进度 / 结果。
             // 两处都写就会弹两次（LP 4742）。

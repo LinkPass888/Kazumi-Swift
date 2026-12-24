@@ -749,19 +749,25 @@ struct LibraryScreen: View {
         }
         pendingID = entry.id
         Task {
-            let pushed = await environment.bangumiSync.pushCollectible(
+            let result = await environment.bangumiSync.pushCollectible(
                 bangumiID: entry.id,
-                type: type
+                type: type,
+                revertingTo: previousType
             )
-            guard pushed else {
-                let reason = environment.bangumiSync.lastError ?? String(localized: "网络或服务异常")
-                rollbackType(entry, to: previousType)
+            switch result {
+            case let .failed(reason, revertTo):
+                rollbackType(entry, to: revertTo ?? previousType)
                 pendingID = nil
                 toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
-                return
+            case let .uncertain(hint):
+                pendingID = nil
+                toastMessage = hint
+            case .synced:
+                pendingID = nil
+                if settings.bangumiImmediateSyncToastEnable { toastMessage = String(localized: "已同步到 Bangumi") }
+            case .superseded:
+                pendingID = nil
             }
-            pendingID = nil
-            if settings.bangumiImmediateSyncToastEnable { toastMessage = String(localized: "已同步到 Bangumi") }
         }
     }
 

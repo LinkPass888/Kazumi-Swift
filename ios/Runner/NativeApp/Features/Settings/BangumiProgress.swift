@@ -233,7 +233,18 @@ final class BangumiProgressService {
                 noteFailure(String(localized: "Bangumi 标记看过失败：请先将番剧加入收藏"), key: key)
             }
             return false
+        case let .rejectedRequest(reason):
+            // 服务端明确拒绝（4xx）：重试也不会成功，丢弃，不进重试队列。
+            KazumiLog.network.error(
+                "Bangumi: \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集标记被拒绝（\(reason, privacy: .public)），标记丢弃"
+            )
+            dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
+            if notifyOnFailure {
+                noteFailure(String(localized: "Bangumi 标记看过失败：\(reason)"), key: key)
+            }
+            return false
         case let .failed(reason):
+            // 超时、断网、限流、服务端异常等不确定失败：进队列等下次补。
             KazumiLog.network.error(
                 "Bangumi: 自动标记看过失败 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集，进队列等下次补: \(reason)"
             )
