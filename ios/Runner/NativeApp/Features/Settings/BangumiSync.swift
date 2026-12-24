@@ -383,16 +383,6 @@ final class BangumiSyncEngine {
                 self.lastError = nil
                 return true
             } catch {
-                // 请求超时但服务端可能已生效（原站时间线已显示新状态）：
-                // 回滚前先核对远端实际状态，对上了就当成功，别把本机切回旧状态。
-                if let wanted = type.bangumiCollectionType,
-                   await BangumiAPI.remoteCollectionType(username: self.username, subjectID: bangumiID) == wanted {
-                    KazumiLog.network.notice(
-                        "Bangumi: 推送报错但远端已是目标状态 \(bangumiID, privacy: .public)，不回滚"
-                    )
-                    self.lastError = nil
-                    return true
-                }
                 self.lastError = Self.describeError(error)
                 return false
             }

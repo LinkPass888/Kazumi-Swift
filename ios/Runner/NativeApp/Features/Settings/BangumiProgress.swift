@@ -234,15 +234,6 @@ final class BangumiProgressService {
             }
             return false
         case let .failed(reason):
-            // 兜底核对远端实际状态：若请求超时但服务端已标成已看（或用户在网页手动标过），直接视作成功并出队。
-            if await BangumiAPI.isEpisodeWatched(episodeID: episodeID) == true {
-                KazumiLog.network.notice(
-                    "Bangumi: 远端确认 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集已看过，移除重试队列"
-                )
-                handled.insert(key)
-                dequeue(subjectID: subjectID, episodeNumber: episodeNumber)
-                return false
-            }
             KazumiLog.network.error(
                 "Bangumi: 自动标记看过失败 \(subjectID, privacy: .public) 第 \(episodeNumber, privacy: .public) 集，进队列等下次补: \(reason)"
             )
