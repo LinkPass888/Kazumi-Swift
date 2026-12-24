@@ -1430,35 +1430,6 @@ enum BangumiAPI {
         }
     }
 
-    /// 查询番剧在 Bangumi 上的收藏状态（Bangumi 的 type 数值），查不到返回 nil。
-    /// 写接口超时但服务端已生效时，靠它兜底核对，避免本机回滚成旧状态。
-    static func remoteCollectionType(username: String, subjectID: Int) async -> Int? {
-        guard accessToken != nil, !username.isEmpty else { return nil }
-        // 查询走 /v0/users/{username}/collections/{subject_id}，写接口的「-」不能拿来查。
-        let url = BangumiEndpoints.apiDomain + "/v0/users/\(username)/collections/\(subjectID)"
-        do {
-            let json = try await get(url, requiresAuth: true)
-            return json["type"].intValue
-        } catch {
-            return nil
-        }
-    }
-
-    /// 查询单集在 Bangumi 上的收藏状态：`type == 2` 表示已看过。
-    static func isEpisodeWatched(episodeID: Int) async -> Bool? {
-        guard accessToken != nil else { return nil }
-        let url = BangumiEndpoints.format(
-            BangumiEndpoints.apiDomain + BangumiEndpoints.setEpisode,
-            [episodeID]
-        )
-        do {
-            let json = try await get(url, requiresAuth: true)
-            return json["type"].intValue == 2
-        } catch {
-            return nil
-        }
-    }
-
     /// 发出的请求究竟带没带令牌，只用于排查：只报是否带上与长度，绝不输出令牌本身。
     private static var authState: String {
         guard let token = accessToken, !token.isEmpty else { return "none" }
