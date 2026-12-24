@@ -311,7 +311,8 @@ final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate {
                let result = delegate.gestureRecognizer?(gestureRecognizer, shouldReceive: touch) {
                 return result
             }
-            return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+            // 非播放页只按栈深兜底：转场中不再硬拦截，交回系统手势自身判断。
+            return navigation.viewControllers.count > 1
         }
 
         guard navigation.viewControllers.count > 1,
@@ -350,7 +351,8 @@ final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate {
                let result = delegate.gestureRecognizerShouldBegin?(gestureRecognizer) {
                 return result
             }
-            return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+            // 非播放页只按栈深兜底：转场中不再硬拦截，交回系统手势自身判断。
+            return navigation.viewControllers.count > 1
         }
 
         guard navigation.viewControllers.count > 1,
