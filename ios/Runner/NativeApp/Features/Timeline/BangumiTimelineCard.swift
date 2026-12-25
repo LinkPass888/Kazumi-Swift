@@ -75,8 +75,12 @@ struct BangumiTimelineCard: View {
 
     private var cover: some View {
         let width: CGFloat = compact ? 80 : 88
-        return BangumiRemoteImage(url: item.largeImage)
-            .frame(width: width, height: width / BangumiPosterCard.coverAspectRatio)
+        let height = width / BangumiPosterCard.coverAspectRatio
+        return BangumiRemoteImage(
+            url: item.largeImage,
+            targetSize: CGSize(width: width, height: height)
+        )
+            .frame(width: width, height: height)
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius - Self.contentPadding, style: .continuous))
     }
 

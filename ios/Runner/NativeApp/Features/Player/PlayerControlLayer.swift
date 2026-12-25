@@ -194,13 +194,9 @@ struct PlayerControlLayer: View {
                     .transition(.opacity)
             }
 
-            if !controlsShown {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if feedback.isLocked { feedback.showUnlockAffordance() } else { onShowControls() }
-                    }
-            }
+            // 控制层隐藏时的点按不再垫一层透明拦截：画面层的单击手势统一走
+            // `handleSurfaceTap()`（锁屏态唤出解锁钮、未锁态切换控制层显隐），
+            // 少一层盖住画面的透明手势层，横滑/双击也不必先被它拦住。
 
             if feedback.isLocked, feedback.unlockAffordanceShown {
                 PlayerLockButton(feedback: feedback, hitSize: toolbarHitSize, symbolSize: l2SymbolSize, onToggle: onToggleSurfaceLock)

@@ -66,21 +66,19 @@ enum TraceAPI {
         let data: Data
         let status: Int
         do {
-            let (bytes, response) = try await sessionProvider.session.bytes(for: request)
-            defer { bytes.task.cancel() }
+            // 直接拿整份响应体：不再逐字节拼装 AsyncBytes（每字节一次 await 的额外开销）。
+            let (body, response) = try await sessionProvider.session.data(for: request)
             // 正常搜索最多十条结果；连错误响应也不无上限地读入内存。
             let limit = 2 * 1024 * 1024
             guard let http = response as? HTTPURLResponse, response.expectedContentLength <= Int64(limit) else {
                 throw SearchFailure.service
             }
-            var body = Data()
-            for try await byte in bytes {
-                guard body.count < limit else { throw SearchFailure.service }
-                body.append(byte)
-            }
+            guard body.count <= limit else { throw SearchFailure.service }
             data = body
             status = http.statusCode
         } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
             throw CancellationError()
         } catch {
             // URLSession 的错误描述可能含完整请求地址（包括用户链接）。
