@@ -574,10 +574,14 @@ final class PlayerController {
 
     private func startParseWatchdog() {
         parseWatchdog?.cancel()
+        let sourceLabel = source?.pluginName ?? "未知源"
+        KazumiLogBuffer.player("开始解析播放地址（\(sourceLabel) · 第 \(currentEpisode) 集）")
         parseWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, let self else { return }
             guard case .parsingMedia = self.phase else { return }
+            let label = self.source?.pluginName ?? "未知源"
+            KazumiLogBuffer.player("嗅探播放地址超时（10s · \(label) · 第 \(self.currentEpisode) 集）")
             self.webView.pauseMediaPlayback()
             self.failed(String(localized: "没解析到播放地址"))
         }
@@ -596,7 +600,8 @@ final class PlayerController {
             playbackURL = event.url
         }
         phase = .ready
-        KazumiLogBuffer.player("解析到媒体地址（\(event.format)）")
+        let host = URL(string: event.url)?.host ?? (event.url.hasPrefix("/") ? "本地文件" : "未知主机")
+        KazumiLogBuffer.player("解析到媒体地址（\(event.format) · \(host)）")
         Task { await loadDanmaku() }
     }
 
