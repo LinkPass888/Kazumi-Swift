@@ -24,7 +24,10 @@ final class PictureInPictureController: NSObject {
 
     var onSettlement: ((Settlement) -> Void)?
     var onActiveChanged: ((Bool) -> Void)?
+    /// 手动按钮等不到可开启窗口或被系统拒绝时的提示（前台，不走后台策略）。
+    var onManualStartUnavailable: (() -> Void)?
     private(set) var isActive = false
+    private var manualStartTask: Task<Void, Never>?
 
     private weak var surface: PlayerSurfaceModel?
     private weak var engine: AetherPlayerEngine?
@@ -48,6 +51,39 @@ final class PictureInPictureController: NSObject {
         isActive || isPictureInPictureActive || backgroundStartPending
     }
 
+    /// 手动开启/关闭：有窗口就关；没有窗口就等系统确认可开启（最多约 1.5 秒）后拉起。
+    /// 返回 false 表示当前还没有可用的内容源（控制器未建好）。
+    @discardableResult
+    func toggleManualPictureInPicture() -> Bool {
+        if isActive || isPictureInPictureActive {
+            manualStartTask?.cancel()
+            manualStartTask = nil
+            backgroundStartPending = false
+            pipController?.stopPictureInPicture()
+            return true
+        }
+        guard !backgroundStartPending, manualStartTask == nil else { return true }
+        guard pipController != nil else { return false }
+        manualStartTask = Task { @MainActor [weak self] in
+            for _ in 0..<15 {
+                if Task.isCancelled { break }
+                guard let self else { return }
+                if let pip = self.pipController, pip.isPictureInPicturePossible {
+                    self.manualStartTask = nil
+                    pip.startPictureInPicture()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let self else { return }
+            self.manualStartTask = nil
+            if !Task.isCancelled, !self.isActive, !self.isPictureInPictureActive {
+                self.onManualStartUnavailable?()
+            }
+        }
+        return true
+    }
+
     func setAutomaticStartAllowed(_ allowed: Bool) {
         automaticStartAllowed = allowed
         refreshAutomaticStart()
@@ -63,6 +99,8 @@ final class PictureInPictureController: NSObject {
         contentIsPrimaryAndPlaying = surface.isPlaying
         guard let engine else { return }
         if self.engine !== engine {
+            manualStartTask?.cancel()
+            manualStartTask = nil
             self.engine = engine
             cancellables.removeAll()
             // 路线/source 变化时重建内容源（software source 每次变化都要重建 controller）。
@@ -182,6 +220,8 @@ final class PictureInPictureController: NSObject {
     }
 
     func teardown() {
+        manualStartTask?.cancel()
+        manualStartTask = nil
         backgroundStartPending = false
         if isPictureInPictureActive {
             pipController?.stopPictureInPicture()
@@ -196,6 +236,7 @@ final class PictureInPictureController: NSObject {
         onActiveChanged?(false)
         onActiveChanged = nil
         onSettlement = nil
+        onManualStartUnavailable = nil
     }
 }
 
@@ -217,6 +258,7 @@ extension PictureInPictureController: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         MainActor.assumeIsolated {
+            manualStartTask = nil
             isActive = true
             onActiveChanged?(true)
             onSettlement?(.active)
@@ -229,10 +271,16 @@ extension PictureInPictureController: AVPictureInPictureControllerDelegate {
     ) {
         MainActor.assumeIsolated {
             backgroundStartPending = false
+            manualStartTask = nil
             engine?.engine.pictureInPictureActive = false
             engine?.engine.setNativeSubtitleRendering(false)
             KazumiLogBuffer.player("画中画启动失败：\(error.localizedDescription)")
-            onSettlement?(.backgroundFallback("画中画启动失败"))
+            if UIApplication.shared.applicationState == .background {
+                onSettlement?(.backgroundFallback("画中画启动失败"))
+            } else {
+                // 前台手动开启失败只提示，不能按后台策略锁渲染或暂停。
+                onManualStartUnavailable?()
+            }
         }
     }
 

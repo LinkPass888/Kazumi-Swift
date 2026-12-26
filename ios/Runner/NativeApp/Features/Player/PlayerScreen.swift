@@ -82,6 +82,8 @@ struct PlayerScreen: View {
     @State var pausedByBackground = false
     /// 后台自动画中画。设置关着时一直是 nil：不建图层、不建控制器、不碰软件渲染。
     @State var pictureInPicture: PictureInPictureController?
+    /// PiP 窗口当前是否开着（手动按钮图标与系统回调同步）。
+    @State var pictureInPictureActive = false
     /// 转屏只留一条请求链：新请求先把旧的取消，旧的每一步先核对自己的代号
     /// 还是不是最新的（LP 2026-10-28「横屏切回竖屏后再也横不了」的正解）。
     @State var orientationRequestTask: Task<Void, Never>?

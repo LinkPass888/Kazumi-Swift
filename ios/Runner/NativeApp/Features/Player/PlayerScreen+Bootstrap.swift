@@ -309,6 +309,7 @@ extension PlayerScreen {
         let pip = PictureInPictureController()
         let backgroundPaused = $pausedByBackground
         let playerSceneActive = $sceneIsActive
+        let pipActive = $pictureInPictureActive
         pip.onSettlement = { [weak surface] settlement in
             guard let surface else { return }
             switch settlement {
@@ -348,6 +349,10 @@ extension PlayerScreen {
         }
         pip.onActiveChanged = { [weak surface] active in
             surface?.setRenderingLocked(active)
+            pipActive.wrappedValue = active
+        }
+        pip.onManualStartUnavailable = { [weak surface] in
+            surface?.hudToastMessage = String(localized: "画中画暂时无法开启")
         }
         pictureInPicture = pip
         pip.setAutomaticStartAllowed(settingsStore.backgroundAutoPiP)

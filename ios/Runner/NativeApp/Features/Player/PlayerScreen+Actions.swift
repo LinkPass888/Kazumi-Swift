@@ -236,6 +236,30 @@ extension PlayerScreen {
         feedback.flashSuperResolution(text)
     }
 
+    /// 手动画中画：有窗口就关，没有窗口就开。后台自动画中画设置关着也按需现建控制器，
+    /// 系统不支持或没有可用内容源时给一句提示。
+    func toggleManualPictureInPicture() {
+        noteInteraction()
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            surface.hudToastMessage = String(localized: "这台设备不支持画中画")
+            return
+        }
+        if let pictureInPicture,
+           pictureInPicture.isActive || pictureInPicture.isPictureInPictureActive {
+            pictureInPicture.toggleManualPictureInPicture()
+            return
+        }
+        guard surface.engine != nil else {
+            surface.hudToastMessage = String(localized: "画中画暂时无法开启")
+            return
+        }
+        makePictureInPictureController(settingsStore: settings)
+        guard pictureInPicture?.toggleManualPictureInPicture() == true else {
+            surface.hudToastMessage = String(localized: "画中画暂时无法开启")
+            return
+        }
+    }
+
     func beginTemporarySpeed() {
         // 已经在临时倍速里就什么都不做：起点只记一次，
         // 重复调用会把 2x 记成起点，松手就回不到原来的速度。

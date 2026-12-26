@@ -13,7 +13,7 @@
 import SwiftUI
 import UIKit
 
-/// 顶栏（控制层上行）：返回/标题在左，弹幕开关、一起看、快进、
+/// 顶栏（控制层上行）：返回/标题在左，弹幕开关、一起看、快进、画中画、
 /// 追番状态、定时关闭与「更多」在右；「更多」由调用方以插槽传入。
 struct PlayerTopBar<MoreMenuContent: View>: View {
     var controller: PlayerController
@@ -27,12 +27,15 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     var collectSymbolName: String
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
+    var pictureInPictureActive: Bool
+    var pictureInPictureSupported: Bool
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
     var topPadding: CGFloat
     var onReturn: () -> Void
     var onOpenSyncPlay: () -> Void
     var onDanmakuButtonTap: () -> Void
+    var onTogglePictureInPicture: () -> Void
     var onApplyCollectType: (CollectType) -> Void
     var onStartSleepTimer: (Int) -> Void
     var onCancelSleepTimer: () -> Void
@@ -40,8 +43,8 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     @ViewBuilder var moreMenu: () -> MoreMenuContent
 
     /// 顶栏：
-    /// - 非全屏：返回、弹幕开关、片头跳过、定时关闭、更多；
-    /// - 全屏：返回 ＋ 番剧标题·集数，右侧片头跳过、追番状态、定时关闭、更多。
+    /// - 非全屏：返回、弹幕开关、快进、画中画、定时关闭、更多；
+    /// - 全屏：返回 ＋ 番剧标题·集数，右侧快进、画中画、追番状态、定时关闭、更多。
     var body: some View {
         HStack(spacing: 6) {
             PlayerIconButton(hitSize: 44) {
@@ -102,6 +105,9 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                     .accessibilityLabel(String(localized: "一起看状态"))
                 }
                 PlayerSkipForwardButton(surface: surface, controls: controls, toolbarHitSize: toolbarHitSize)
+                if pictureInPictureSupported {
+                    pictureInPictureButton
+                }
                 if isFullscreen {
                     collectButton
                 }
@@ -124,6 +130,18 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                 .allowsHitTesting(false)
             }
         }
+    }
+
+    /// 手动画中画：图标字号 / 字重 / 热区与相邻顶栏按钮同一口径（`l2SymbolSize` + `toolbarHitSize`）。
+    private var pictureInPictureButton: some View {
+        PlayerIconButton(hitSize: toolbarHitSize) {
+            onTogglePictureInPicture()
+        } content: {
+            Image(systemName: pictureInPictureActive ? "pip.exit" : "pip.enter")
+                .playerIcon(pointSize: l2SymbolSize, weight: .medium, optical: .detailed)
+                .foregroundStyle(.white)
+        }
+        .accessibilityLabel(pictureInPictureActive ? String(localized: "退出画中画") : String(localized: "画中画"))
     }
 
     /// 顶栏的定时关闭（横竖屏都在顶栏直达，正在倒数的档位实时显示 mm:ss）。
