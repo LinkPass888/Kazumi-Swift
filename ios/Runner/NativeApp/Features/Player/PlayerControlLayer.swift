@@ -25,6 +25,8 @@ struct PlayerControlLayer: View {
     var toolbarHitSize: CGFloat
     var l1SymbolSize: CGFloat
     var l2SymbolSize: CGFloat
+    var pictureInPictureActive: Bool
+    var pictureInPictureSupported: Bool
     var l2ComplexSymbolSize: CGFloat
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
@@ -35,6 +37,7 @@ struct PlayerControlLayer: View {
     var onReturn: () -> Void
     var onOpenSheet: (PlayerSheet) -> Void
     var onHandleDanmakuButton: () -> Void
+    var onTogglePictureInPicture: () -> Void
     var onApplyCollectType: (CollectType) -> Void
     var onStartSleepTimer: (Int) -> Void
     var onCancelSleepTimer: () -> Void
@@ -73,6 +76,8 @@ struct PlayerControlLayer: View {
                         collectSymbolName: collectSymbolName,
                         toolbarHitSize: toolbarHitSize,
                         l2SymbolSize: l2SymbolSize,
+                        pictureInPictureActive: pictureInPictureActive,
+                        pictureInPictureSupported: pictureInPictureSupported,
                         leadingPadding: leadingPadding,
                         trailingPadding: trailingPadding,
                         topPadding: topPadding,
@@ -82,6 +87,7 @@ struct PlayerControlLayer: View {
                             onNoteInteraction()
                             onHandleDanmakuButton()
                         },
+                        onTogglePictureInPicture: onTogglePictureInPicture,
                         onApplyCollectType: onApplyCollectType,
                         onStartSleepTimer: onStartSleepTimer,
                         onCancelSleepTimer: onCancelSleepTimer,

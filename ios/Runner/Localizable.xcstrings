@@ -15478,6 +15478,46 @@
           }
         }
       }
+    },
+    "画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子母畫面"
+          }
+        }
+      }
+    },
+    "退出画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出子母畫面"
+          }
+        }
+      }
+    },
+    "这台设备不支持画中画": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台裝置不支援子母畫面"
+          }
+        }
+      }
+    },
+    "画中画暂时无法开启": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子母畫面暫時無法開啟"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -284,6 +284,28 @@ extension PlayerScreen {
         scheduleControlsHide()
     }
 
+    func toggleManualPictureInPicture() {
+        noteInteraction()
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            surface.hudToastMessage = String(localized: "这台设备不支持画中画")
+            return
+        }
+        guard settings.hardwareDecodeMode == .videotoolboxCopy else { return }
+        if let pictureInPicture, pictureInPicture.isActive {
+            _ = pictureInPicture.toggleManualPictureInPicture(engine: surface.engine, surface: surface)
+            return
+        }
+        guard surface.engine != nil else {
+            surface.hudToastMessage = String(localized: "画中画暂时无法开启")
+            return
+        }
+        makePictureInPictureController(settingsStore: settings)
+        guard pictureInPicture?.toggleManualPictureInPicture(engine: surface.engine, surface: surface) == true else {
+            surface.hudToastMessage = String(localized: "画中画暂时无法开启")
+            return
+        }
+    }
+
     func noteInteraction() {
         showControls()
     }

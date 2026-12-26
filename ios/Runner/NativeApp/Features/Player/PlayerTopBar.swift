@@ -13,12 +13,15 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     var collectSymbolName: String
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
+    var pictureInPictureActive: Bool
+    var pictureInPictureSupported: Bool
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
     var topPadding: CGFloat
     var onReturn: () -> Void
     var onOpenSyncPlay: () -> Void
     var onDanmakuButtonTap: () -> Void
+    var onTogglePictureInPicture: () -> Void
     var onApplyCollectType: (CollectType) -> Void
     var onStartSleepTimer: (Int) -> Void
     var onCancelSleepTimer: () -> Void
@@ -84,6 +87,9 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                     .accessibilityLabel(String(localized: "一起看状态"))
                 }
                 PlayerSkipForwardButton(surface: surface, controls: controls, toolbarHitSize: toolbarHitSize)
+                if pictureInPictureSupported {
+                    pictureInPictureButton
+                }
                 if isFullscreen {
                     collectButton
                 }
@@ -106,6 +112,17 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                 .allowsHitTesting(false)
             }
         }
+    }
+
+    private var pictureInPictureButton: some View {
+        PlayerIconButton(hitSize: toolbarHitSize) {
+            onTogglePictureInPicture()
+        } content: {
+            Image(systemName: pictureInPictureActive ? "pip.exit" : "pip.enter")
+                .playerIcon(pointSize: max(12, l2SymbolSize - 2), weight: .medium, optical: .detailed)
+                .foregroundStyle(.white)
+        }
+        .accessibilityLabel(pictureInPictureActive ? String(localized: "退出画中画") : String(localized: "画中画"))
     }
 
     private var sleepTimerButton: some View {

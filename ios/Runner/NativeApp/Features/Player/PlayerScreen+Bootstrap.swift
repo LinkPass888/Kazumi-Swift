@@ -273,8 +273,13 @@ extension PlayerScreen {
                 updateIdleTimer()
             }
         }
+        let pipActive = $pictureInPictureActive
         pip.onActiveChanged = { [weak surface] active in
             surface?.setRenderingLocked(active)
+            pipActive.wrappedValue = active
+        }
+        pip.onManualStartUnavailable = { [weak surface] in
+            surface?.hudToastMessage = String(localized: "画中画暂时无法开启")
         }
         pictureInPicture = pip
         pip.setAutomaticStartAllowed(settingsStore.backgroundAutoPiP)

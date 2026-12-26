@@ -145,6 +145,9 @@ extension PlayerScreen {
                     toolbarHitSize: toolbarHitSize,
                     l1SymbolSize: l1SymbolSize,
                     l2SymbolSize: l2SymbolSize,
+                    pictureInPictureActive: pictureInPictureActive,
+                    pictureInPictureSupported: AVPictureInPictureController.isPictureInPictureSupported()
+                        && settings.hardwareDecodeMode == .videotoolboxCopy,
                     l2ComplexSymbolSize: l2ComplexSymbolSize,
                     leadingPadding: controlLeadingPadding,
                     trailingPadding: controlTrailingPadding,
@@ -161,6 +164,7 @@ extension PlayerScreen {
                     },
                     onOpenSheet: openSheet,
                     onHandleDanmakuButton: handleDanmakuButton,
+                    onTogglePictureInPicture: toggleManualPictureInPicture,
                     onApplyCollectType: applyCollectType,
                     onStartSleepTimer: { startSleepTimer(minutes: $0) },
                     onCancelSleepTimer: cancelSleepTimer,

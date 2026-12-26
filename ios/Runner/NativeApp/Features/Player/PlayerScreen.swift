@@ -40,6 +40,7 @@ struct PlayerScreen: View {
     @State var lastOtherAudioPlaying: Bool?
     @State var pausedByBackground = false
     @State var pictureInPicture: PictureInPictureController?
+    @State var pictureInPictureActive = false
     @State var orientationRequestTask: Task<Void, Never>?
     @State var orientationGeneration = 0
     @State var orientationFailure = OrientationFailure()

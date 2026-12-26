@@ -54,11 +54,51 @@ final class PictureInPictureController: NSObject {
 
     var onSettlement: ((Settlement) -> Void)?
     var onActiveChanged: ((Bool) -> Void)?
+    var onManualStartUnavailable: (() -> Void)?
 
     private(set) var isActive = false
+    private var manualStartTask: Task<Void, Never>?
 
     private var contentIsPrimaryAndPlaying = false
     private var automaticStartAllowed = false
+
+    func toggleManualPictureInPicture(engine: MPVEngine?, surface: PlayerSurfaceModel) -> Bool {
+        if isActive || pipController?.isPictureInPictureActive == true {
+            manualStartTask?.cancel()
+            manualStartTask = nil
+            cancelStartWork()
+            phase = .restoring(cycle)
+            stopController(reason: "手动关闭")
+            return true
+        }
+        guard !hasOngoingPictureInPicture, manualStartTask == nil else { return true }
+        prepare(engine: engine, surface: surface)
+        guard let engine, engine.handle != nil, pipController != nil else { return false }
+        beginCycle(source: "manual")
+        let currentCycle = cycle
+        phase = .starting(currentCycle)
+        contentIsPrimaryAndPlaying = surface.isPlaying
+        setCaptureCadence(1.0 / 30.0, reason: "手动启动")
+        copier?.driveSynchronizer(engine: engine)
+        manualStartTask = Task { @MainActor [weak self] in
+            for _ in 0..<15 {
+                if Task.isCancelled { break }
+                guard let self, self.isCurrentStartingCycle(currentCycle) else { return }
+                if let pip = self.pipController, pip.isPictureInPicturePossible {
+                    self.manualStartTask = nil
+                    self.startOnce(cycle: currentCycle, reason: "手动按钮启动", manual: true, warmup: 0)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let self else { return }
+            self.manualStartTask = nil
+            if !Task.isCancelled, self.isCurrentStartingCycle(currentCycle), !self.isActive {
+                self.finishManualFailure(reason: "等待可开启窗口超时")
+            }
+        }
+        return true
+    }
 
     func setAutomaticStartAllowed(_ allowed: Bool) {
         automaticStartAllowed = allowed
@@ -258,6 +298,8 @@ final class PictureInPictureController: NSObject {
     }
 
     func teardown() {
+        manualStartTask?.cancel()
+        manualStartTask = nil
         setAutomaticStart(false, reason: "拆除")
         cancelStartWork()
         foregroundTask?.cancel()
@@ -292,6 +334,9 @@ final class PictureInPictureController: NSObject {
         surface = nil
         engine = nil
         onActiveChanged?(false)
+        onActiveChanged = nil
+        onSettlement = nil
+        onManualStartUnavailable = nil
         onActiveChanged = nil
         onSettlement = nil
         log("AFTER 状态收口：拆除（周期标志已清空，不带进下一轮）")
@@ -441,6 +486,7 @@ final class PictureInPictureController: NSObject {
     private func finishManualFailure(reason: String) {
         log("AFTER 手动按钮：启动失败（\(reason)），回到内联，播放不受影响")
         settle(.foreground, cycle: cycle)
+        onManualStartUnavailable?()
     }
 
     private var frameAgeText: String {
