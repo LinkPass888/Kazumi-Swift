@@ -101,47 +101,29 @@ extension PlayerScreen {
 
     func startSleepTimer(minutes: Int) {
         noteInteraction()
-        menu.sleepTimerTask?.cancel()
-        let seconds = Double(minutes * 60)
-        menu.sleepTimerGeneration &+= 1
-        let generation = menu.sleepTimerGeneration
-        menu.sleepTimerEnd = Date().addingTimeInterval(seconds)
-        menu.sleepTimerChosenMinutes = minutes
-        let menu = menu
-        let surface = surface
-        let dismiss = dismiss
-        menu.sleepTimerTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, menu.sleepTimerGeneration == generation else { return }
-            menu.sleepTimerEnd = nil
-            menu.sleepTimerChosenMinutes = nil
-            menu.sleepTimerTask = nil
-            guard menu.isPlayerScreenOnScreen else { return }
-            surface.pause()
-            if SourceSheetCoordinator.shared.isPresented {
-                SourceSheetCoordinator.shared.dismiss()
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled,
-                      menu.sleepTimerGeneration == generation,
-                      menu.isPlayerScreenOnScreen else { return }
-            }
-            UIApplication.shared.sendAction(
-                #selector(UIResponder.resignFirstResponder),
-                to: nil,
-                from: nil,
-                for: nil
-            )
-            dismiss()
-        }
+        PlayerSleepTimerStore.shared.start(minutes: minutes)
         surface.hudToastMessage = String(localized: "定时关闭：\(String(describing: minutes)) 分钟后暂停并退出播放页")
     }
 
     func cancelSleepTimer() {
-        menu.sleepTimerGeneration &+= 1
-        menu.sleepTimerTask?.cancel()
-        menu.sleepTimerTask = nil
-        menu.sleepTimerEnd = nil
-        menu.sleepTimerChosenMinutes = nil
+        PlayerSleepTimerStore.shared.cancel()
+    }
+
+    func handleSleepTimerExpired() async {
+        guard menu.isPlayerScreenOnScreen else { return }
+        surface.pause()
+        if SourceSheetCoordinator.shared.isPresented {
+            SourceSheetCoordinator.shared.dismiss()
+            try? await Task.sleep(for: .milliseconds(400))
+            guard menu.isPlayerScreenOnScreen else { return }
+        }
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+        dismiss()
     }
 
     var skipPillTrailingInset: CGFloat {

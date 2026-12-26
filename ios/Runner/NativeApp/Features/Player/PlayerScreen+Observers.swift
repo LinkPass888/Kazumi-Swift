@@ -315,9 +315,13 @@ extension PlayerScreen {
         }
         .onAppear {
             menu.isPlayerScreenOnScreen = true
+            PlayerSleepTimerStore.shared.register(owner: menu) {
+                await handleSleepTimerExpired()
+            }
         }
         .onDisappear {
             menu.isPlayerScreenOnScreen = false
+            PlayerSleepTimerStore.shared.unregister(owner: menu)
             menu.activeSheet = nil
             sheetClosing = false
             if isPlaybackFailed {
