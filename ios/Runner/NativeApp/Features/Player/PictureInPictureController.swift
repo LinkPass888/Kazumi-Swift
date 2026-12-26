@@ -81,19 +81,13 @@ final class PictureInPictureController: NSObject {
         setCaptureCadence(1.0 / 30.0, reason: "手动启动")
         copier?.driveSynchronizer(engine: engine)
         manualStartTask = Task { @MainActor [weak self] in
-            for _ in 0..<15 {
-                if Task.isCancelled { break }
-                guard let self, self.isCurrentStartingCycle(currentCycle) else { return }
-                if let pip = self.pipController, pip.isPictureInPicturePossible {
-                    self.manualStartTask = nil
-                    self.startOnce(cycle: currentCycle, reason: "手动按钮启动", manual: true, warmup: 0)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
             guard let self else { return }
+            let ready = await self.waitForPossible(cycle: currentCycle, timeout: 1.5, automatic: false)
             self.manualStartTask = nil
-            if !Task.isCancelled, self.isCurrentStartingCycle(currentCycle), !self.isActive {
+            guard !Task.isCancelled, self.isCurrentStartingCycle(currentCycle) else { return }
+            if ready {
+                self.startOnce(cycle: currentCycle, reason: "手动按钮启动", manual: true, warmup: 0)
+            } else if !self.isActive {
                 self.finishManualFailure(reason: "等待可开启窗口超时")
             }
         }
@@ -355,6 +349,30 @@ final class PictureInPictureController: NSObject {
 
     // MARK: - One start driver
 
+    private func waitForPossible(cycle currentCycle: Int, timeout: Double, automatic: Bool) async -> Bool {
+        let waitBegan = CACurrentMediaTime()
+        if automatic { automaticWaitHostTime = waitBegan }
+        while !Task.isCancelled {
+            guard isCurrentStartingCycle(currentCycle), let controller = pipController else { return false }
+            if automatic {
+                guard !systemTransitionStarted, explicitStartCount == 0 else { return false }
+                guard automaticStartAllowed, contentIsPrimaryAndPlaying,
+                      playerScene?.activationState == .background else {
+                    finishStartFailure(reason: "自动启动资格失效", cycle: currentCycle)
+                    return false
+                }
+                if controller.isPictureInPictureActive || isActive {
+                    settle(.active, cycle: currentCycle)
+                    return false
+                }
+            }
+            if controller.isPictureInPicturePossible { return true }
+            if CACurrentMediaTime() - waitBegan >= timeout { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
     private func startOnce(cycle currentCycle: Int, reason: String, manual: Bool, warmup: Double) {
         guard contentIsPrimaryAndPlaying else {
             finishStartFailure(reason: "内容未在播放", cycle: currentCycle)
@@ -366,45 +384,18 @@ final class PictureInPictureController: NSObject {
             beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: true)
             return
         }
-        let waitBegan = CACurrentMediaTime()
-        automaticWaitHostTime = waitBegan
-        let firstPossible = pipController?.isPictureInPicturePossible == true
-        log("自动 possible 首值=\(firstPossible)，系统先行150ms，总资格等待窗口3s")
         startTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(Int(warmup * 1000)))
-            var previousPossible = firstPossible
-            while !Task.isCancelled {
-                guard let self, self.isCurrentStartingCycle(currentCycle),
-                      let controller = self.pipController else { return }
-                guard !self.systemTransitionStarted, self.explicitStartCount == 0 else { return }
-                let possible = controller.isPictureInPicturePossible
-                let elapsed = CACurrentMediaTime() - waitBegan
-                if possible != previousPossible {
-                    self.log("自动 possible 变化=\(possible) 等待=\(String(format: "%.3f", elapsed))s")
-                    previousPossible = possible
-                }
-                guard self.automaticStartAllowed, self.contentIsPrimaryAndPlaying,
-                      self.playerScene?.activationState == .background else {
-                    self.log("自动 possible 终值=\(possible) 等待=\(String(format: "%.3f", elapsed))s 资格失效；显式start=0")
-                    self.finishStartFailure(reason: "自动启动资格失效", cycle: currentCycle)
-                    return
-                }
-                if controller.isPictureInPictureActive || self.isActive {
-                    self.settle(.active, cycle: currentCycle)
-                    return
-                }
-                if elapsed >= 3 {
-                    self.log("自动 possible 终值=\(possible) 等待=\(String(format: "%.3f", elapsed))s；显式start=0，不重试")
-                    self.finishStartFailure(reason: "possible 有界等待结束", cycle: currentCycle)
-                    return
-                }
-                if possible {
-                    self.log("自动 possible 终值=true 等待=\(String(format: "%.3f", elapsed))s，退出等待并发唯一请求")
-                    self.startTask = nil
-                    self.beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: false)
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
+            if warmup > 0 {
+                try? await Task.sleep(for: .milliseconds(Int(warmup * 1000)))
+            }
+            guard let self, !Task.isCancelled else { return }
+            let ready = await self.waitForPossible(cycle: currentCycle, timeout: 3.0, automatic: true)
+            guard !Task.isCancelled, self.isCurrentStartingCycle(currentCycle) else { return }
+            if ready, let controller = self.pipController {
+                self.startTask = nil
+                self.beginStart(controller: controller, cycle: currentCycle, reason: reason, manual: false)
+            } else {
+                self.finishStartFailure(reason: "possible 有界等待结束", cycle: currentCycle)
             }
         }
     }
@@ -805,11 +796,7 @@ final class PictureInPictureController: NSObject {
     }
 
     private func log(_ message: String) {
-        let scene = playerScene?.session.persistentIdentifier ?? "none"
-        let state = playerScene.map { String(describing: $0.activationState) } ?? "none"
-        let elapsed = cycleHostTime > 0 ? CACurrentMediaTime() - cycleHostTime : 0
-        let receiptElapsed = startResponseHostTime > 0 ? String(format: "%.3f", CACurrentMediaTime() - startResponseHostTime) : "none"
-        KazumiLogBuffer.player("画中画: cycle=\(cycle) scene=\(scene)/\(state) phase=\(phase) startSource=\(startSource) startCalls=\(explicitStartCount) autoAllowed=\(automaticStartAllowed) playing=\(contentIsPrimaryAndPlaying)/\(surface?.isPlaying == true) gateReadback=\(pipController?.canStartPictureInPictureAutomaticallyFromInline == true) elapsed=\(String(format: "%.3f", elapsed))s receiptElapsed=\(receiptElapsed)s \(message)")
+        KazumiLogBuffer.player("画中画: \(message)")
     }
 }
 

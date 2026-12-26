@@ -25,7 +25,12 @@ enum PlaybackLifecycleDiagnostics {
             context = "connectedScenes=[\(scenes.joined(separator: "; "))]"
         }
         let suffix = details.isEmpty ? "" : " \(details)"
-        KazumiLogBuffer.player("[Lifecycle run=\(runID)] \(event) \(context)\(suffix)")
+        let line = "[Lifecycle run=\(runID)] \(event) \(context)\(suffix)"
+        if event.hasSuffix(".willResignActive") || event.hasSuffix(".didBecomeActive") {
+            KazumiLog.app.debug("\(line, privacy: .public)")
+        } else {
+            KazumiLogBuffer.player(line)
+        }
     }
 
     private static func describe(_ scene: UIScene) -> String {

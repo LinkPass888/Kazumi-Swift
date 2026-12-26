@@ -203,6 +203,7 @@ enum DanmakuAPI {
             KazumiLog.danmaku.error(
                 "弹幕加载失败 \(error.localizedDescription, privacy: .public)"
             )
+            KazumiLogBuffer.player("弹幕加载失败：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
     }
