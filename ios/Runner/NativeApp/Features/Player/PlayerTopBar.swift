@@ -8,6 +8,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     var controls: PlayerControlModel
     var surface: PlayerSurfaceModel
     var isFullscreen: Bool
+    var title: String
     var currentCollectType: CollectType
     var collectSymbolName: String
     var toolbarHitSize: CGFloat
@@ -38,7 +39,16 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
             }
             .accessibilityLabel(String(localized: "返回"))
 
-            Spacer(minLength: 0)
+            if isFullscreen {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
+            }
 
             if !isFullscreen {
                 PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, onTap: onDanmakuButtonTap)
@@ -121,7 +131,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     private func fullscreenStatusLine(date: Date) -> some View {
         ZStack {
             Text(episodeHeading)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)

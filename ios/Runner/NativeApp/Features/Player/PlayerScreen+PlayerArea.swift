@@ -137,6 +137,7 @@ extension PlayerScreen {
                     controlsShown: controlsShown,
                     showsDesktopVolume: showsDesktopVolume,
                     showsInlineSuperResolution: showsInlineSuperResolution,
+                    title: nowPlayingMeta(controller).title,
                     currentCollectType: currentCollectType,
                     collectSymbolName: collectSymbolName,
                     currentEffectiveVolume: currentEffectiveVolume,

@@ -17,6 +17,7 @@ struct PlayerControlLayer: View {
     var controlsShown: Bool
     var showsDesktopVolume: Bool
     var showsInlineSuperResolution: Bool
+    var title: String
     var currentCollectType: CollectType
     var collectSymbolName: String
     var currentEffectiveVolume: Double
@@ -70,6 +71,7 @@ struct PlayerControlLayer: View {
                         controls: controls,
                         surface: surface,
                         isFullscreen: isFullscreen,
+                        title: title,
                         currentCollectType: currentCollectType,
                         collectSymbolName: collectSymbolName,
                         toolbarHitSize: toolbarHitSize,
