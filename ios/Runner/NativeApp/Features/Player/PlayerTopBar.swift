@@ -122,12 +122,18 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
     private var episodeHeading: String {
         let number = max(1, controller.currentEpisode)
-        let index = number - 1
-        let episodeTitle = controller.episodes.indices.contains(index) ? controller.episodes[index] : ""
-        if episodeTitle.isEmpty {
-            return String(localized: "第\(String(describing: number))集")
+        if let bangumiEpisodes = BangumiSubjectCache.shared.episodes(for: controller.bangumiID),
+           let episode = bangumiEpisodes.first(where: { $0.type == 0 && (Int($0.ep) == number || Int($0.sort) == number) }) {
+            let translated = episode.nameCn.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !translated.isEmpty {
+                return "\(number) \(translated)"
+            }
+            let original = episode.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !original.isEmpty {
+                return "\(number) \(original)"
+            }
         }
-        return "\(number) \(episodeTitle)"
+        return String(localized: "第\(String(describing: number))集")
     }
 
     private func fullscreenStatusLine(date: Date) -> some View {
@@ -275,23 +281,29 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     }
 }
 
-// 电量图标随电量和充电状态变化，不显示百分比；拿不到电量（模拟器、Mac）时不显示。
+// 电量图标随电量、充电和低电量/省电模式变化，不显示百分比；拿不到电量（模拟器、Mac）时不显示。
 private struct PlayerBatterySymbol: View {
     @State private var level: Float = -1
     @State private var batteryState: UIDevice.BatteryState = .unknown
+    @State private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
-        Group {
-            if level >= 0, batteryState != .unknown, let symbolName {
+        ZStack {
+            if let symbolName {
                 Image(systemName: symbolName)
                     .font(.system(size: 14, weight: .medium))
                     .imageScale(.medium)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(symbolColor)
                     .accessibilityLabel(Text("电池电量"))
             }
         }
-        .onAppear {
+        .frame(minWidth: 1, minHeight: 1)
+        .task {
             refresh()
+            if level < 0 || batteryState == .unknown {
+                try? await Task.sleep(for: .milliseconds(250))
+                refresh()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
             refresh()
@@ -299,10 +311,35 @@ private struct PlayerBatterySymbol: View {
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
             refresh()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+
+    private var isCharging: Bool {
+        batteryState == .charging || batteryState == .full
+    }
+
+    private var percent: Double? {
+        guard level >= 0 else { return nil }
+        return Double(min(max(level, 0), 1)) * 100
+    }
+
+    private var symbolColor: Color {
+        if isCharging {
+            return .green
+        }
+        if let percent, percent < 20 {
+            return .red
+        }
+        if isLowPowerMode {
+            return .yellow
+        }
+        return .white.opacity(0.85)
     }
 
     private var symbolName: String? {
-        let percent = Double(min(max(level, 0), 1)) * 100
+        guard let percent, batteryState != .unknown else { return nil }
         let step: Int
         switch percent {
         case ..<10: step = 0
@@ -311,7 +348,7 @@ private struct PlayerBatterySymbol: View {
         case ..<85: step = 75
         default: step = 100
         }
-        let suffix = batteryState == .charging || batteryState == .full ? ".bolt" : ""
+        let suffix = isCharging ? ".bolt" : ""
         return ["battery.\(step)percent\(suffix)", "battery.100percent\(suffix)", "battery.100percent", "battery.fill"]
             .first { UIImage(systemName: $0) != nil }
     }
@@ -320,6 +357,7 @@ private struct PlayerBatterySymbol: View {
         UIDevice.current.isBatteryMonitoringEnabled = true
         level = UIDevice.current.batteryLevel
         batteryState = UIDevice.current.batteryState
+        isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 }
 
