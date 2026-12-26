@@ -8,7 +8,6 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     var controls: PlayerControlModel
     var surface: PlayerSurfaceModel
     var isFullscreen: Bool
-    var title: String
     var currentCollectType: CollectType
     var collectSymbolName: String
     var toolbarHitSize: CGFloat
@@ -30,7 +29,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            PlayerIconButton(hitSize: 44) {
+            PlayerIconButton(hitSize: Self.backButtonHitSize) {
                 onReturn()
             } content: {
                 Image(systemName: "chevron.left")
@@ -39,24 +38,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
             }
             .accessibilityLabel(String(localized: "返回"))
 
-            if isFullscreen {
-                let episodeNumber = max(1, controller.currentEpisode)
-                HStack(spacing: 4) {
-                    Text(title)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0)
-                    Text("· \(String(format: "%02d", episodeNumber))")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
 
             if !isFullscreen {
                 PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, onTap: onDanmakuButtonTap)
@@ -104,13 +86,69 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         .overlay(alignment: .top) {
             if isFullscreen {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(context.date, format: .dateTime.hour().minute())
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                    fullscreenStatusLine(date: context.date)
                 }
                 .padding(.top, 6)
                 .allowsHitTesting(false)
             }
+        }
+    }
+
+    private static let backButtonHitSize: CGFloat = 44
+
+    // 返回箭头在 44 点按钮里水平居中，状态行的时间与箭头左缘对齐。
+    private static let backButtonGlyphInset: CGFloat = {
+        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        let glyphWidth = UIImage(systemName: "chevron.left", withConfiguration: configuration)?.size.width ?? 10
+        return max(0, (backButtonHitSize - glyphWidth) / 2)
+    }()
+
+    // 标题两侧给时间、电量留出位置，开启定时关闭时右侧还要放倒数，标题始终居中。
+    private var statusTitleSideReserve: CGFloat {
+        max(leadingPadding + 60, trailingPadding + 100)
+    }
+
+    private var episodeHeading: String {
+        let number = max(1, controller.currentEpisode)
+        let index = number - 1
+        let episodeTitle = controller.episodes.indices.contains(index) ? controller.episodes[index] : ""
+        if episodeTitle.isEmpty {
+            return String(localized: "第\(String(describing: number))集")
+        }
+        return "\(number) \(episodeTitle)"
+    }
+
+    private func fullscreenStatusLine(date: Date) -> some View {
+        ZStack {
+            Text(episodeHeading)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, statusTitleSideReserve)
+            HStack(spacing: 6) {
+                Text(date, format: .dateTime.hour().minute())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 0)
+                if let remaining = sleepTimerRemaining(at: date) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "moon.zzz.fill")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .accessibilityHidden(true)
+                        Text(String(format: "%02d:%02d", remaining / 60, remaining % 60))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(String(localized: "定时关闭"))
+                }
+                PlayerBatterySymbol()
+            }
+            .padding(.leading, leadingPadding + Self.backButtonGlyphInset)
+            .padding(.trailing, trailingPadding)
         }
     }
 
@@ -156,9 +194,12 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     }
 
     private var sleepTimerRemaining: Int? {
+        sleepTimerRemaining(at: Date())
+    }
+
+    private func sleepTimerRemaining(at date: Date) -> Int? {
         guard let sleepTimerEnd = menu.sleepTimerEnd else { return nil }
-        let diff = Int(sleepTimerEnd.timeIntervalSinceNow)
-        return max(0, diff)
+        return max(0, Int(sleepTimerEnd.timeIntervalSince(date)))
     }
 
     private var sleepTimerMinutes: Int? {
@@ -219,6 +260,54 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         case .watching, .wish, .dropped: .solid
         default: .standard
         }
+    }
+}
+
+// 电量图标随电量和充电状态变化，不显示百分比；拿不到电量（模拟器、Mac）时不显示。
+private struct PlayerBatterySymbol: View {
+    @State private var level: Float = -1
+    @State private var batteryState: UIDevice.BatteryState = .unknown
+
+    var body: some View {
+        Group {
+            if level >= 0, batteryState != .unknown, let symbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 14, weight: .medium))
+                    .imageScale(.medium)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .accessibilityLabel(Text("电池电量"))
+            }
+        }
+        .onAppear {
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
+            refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private var symbolName: String? {
+        let percent = Double(min(max(level, 0), 1)) * 100
+        let step: Int
+        switch percent {
+        case ..<10: step = 0
+        case ..<35: step = 25
+        case ..<60: step = 50
+        case ..<85: step = 75
+        default: step = 100
+        }
+        let suffix = batteryState == .charging || batteryState == .full ? ".bolt" : ""
+        return ["battery.\(step)percent\(suffix)", "battery.100percent\(suffix)", "battery.100percent", "battery.fill"]
+            .first { UIImage(systemName: $0) != nil }
+    }
+
+    private func refresh() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        level = UIDevice.current.batteryLevel
+        batteryState = UIDevice.current.batteryState
     }
 }
 

@@ -14629,6 +14629,16 @@
         }
       }
     },
+    "电池电量": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電池電量"
+          }
+        }
+      }
+    },
     "电视自己取流，本机的 UA、Referer、Cookie 带不过去；要这些头的片源会投不上。": {
       "localizations": {
         "zh-Hant": {
