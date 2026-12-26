@@ -12,37 +12,35 @@ struct SurfaceTouchGesturesModifier<Drag: Gesture>: ViewModifier {
     let onLongPressTriggered: () -> Void
     let onPressingChanged: (Bool) -> Void
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if !isEnabled {
-            content
-        } else {
-            let tapGesture = ExclusiveGesture(
-                SpatialTapGesture(count: 2),
-                SpatialTapGesture(count: 1)
-            )
-            .onEnded { value in
-                switch value {
-                case .first(let tap):
-                    onDoubleTap(tap.location.x)
-                case .second:
-                    onSingleTap()
-                }
-            }
-
-            if isLongPressEnabled {
-                content
-                    .gesture(ExclusiveGesture(dragGesture, tapGesture))
-                    .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
-                        onLongPressTriggered()
-                    } onPressingChanged: { pressing in
-                        onPressingChanged(pressing)
-                    }
-            } else {
-                content
-                    .gesture(ExclusiveGesture(dragGesture, tapGesture))
+        let tapGesture = ExclusiveGesture(
+            SpatialTapGesture(count: 2),
+            SpatialTapGesture(count: 1)
+        )
+        .onEnded { value in
+            switch value {
+            case .first(let tap):
+                onDoubleTap(tap.location.x)
+            case .second:
+                onSingleTap()
             }
         }
+
+        return content
+            .gesture(
+                ExclusiveGesture(dragGesture, tapGesture),
+                including: isEnabled ? .all : .none
+            )
+            .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
+                guard isEnabled, isLongPressEnabled else { return }
+                onLongPressTriggered()
+            } onPressingChanged: { pressing in
+                guard isEnabled, isLongPressEnabled else {
+                    if !pressing { onPressingChanged(false) }
+                    return
+                }
+                onPressingChanged(pressing)
+            }
     }
 }
 
