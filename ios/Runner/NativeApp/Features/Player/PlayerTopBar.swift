@@ -1,15 +1,22 @@
 import SwiftUI
 import UIKit
 
-private enum PlayerTopBarMetrics {
+enum PlayerFullscreenMetrics {
     static let backButtonHitSize: CGFloat = 44
 
-    // 返回箭头在 44 点按钮里水平居中，状态行的时间与箭头左缘对齐。
-    static let backButtonGlyphInset: CGFloat = {
+    // 返回箭头在 44 点按钮里水平居中，状态行时间和进度条左侧与箭头左缘对齐。
+    static let leadingGlyphInset: CGFloat = {
         let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
         let glyphWidth = UIImage(systemName: "chevron.left", withConfiguration: configuration)?.size.width ?? 10
         return max(0, (backButtonHitSize - glyphWidth) / 2)
     }()
+
+    // 更多按钮（...）在右侧按钮区域内居中，电量图标和进度条右侧与其右缘对齐。
+    static func trailingGlyphInset(toolbarHitSize: CGFloat, symbolSize: CGFloat) -> CGFloat {
+        let configuration = UIImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
+        let glyphWidth = UIImage(systemName: "ellipsis", withConfiguration: configuration)?.size.width ?? 18
+        return max(0, (toolbarHitSize - glyphWidth) / 2)
+    }
 }
 
 struct PlayerTopBar<MoreMenuContent: View>: View {
@@ -41,7 +48,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            PlayerIconButton(hitSize: PlayerTopBarMetrics.backButtonHitSize) {
+            PlayerIconButton(hitSize: PlayerFullscreenMetrics.backButtonHitSize) {
                 onReturn()
             } content: {
                 Image(systemName: "chevron.left")
@@ -122,16 +129,8 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
     private var episodeHeading: String {
         let number = max(1, controller.currentEpisode)
-        if let bangumiEpisodes = BangumiSubjectCache.shared.episodes(for: controller.bangumiID),
-           let episode = bangumiEpisodes.first(where: { $0.type == 0 && (Int($0.ep) == number || Int($0.sort) == number) }) {
-            let translated = episode.nameCn.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !translated.isEmpty {
-                return "\(number) \(translated)"
-            }
-            let original = episode.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !original.isEmpty {
-                return "\(number) \(original)"
-            }
+        if let title = controller.currentEpisodeTitle, !title.isEmpty {
+            return "\(number) \(title)"
         }
         return String(localized: "第\(String(describing: number))集")
     }
@@ -165,8 +164,8 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                 }
                 PlayerBatterySymbol()
             }
-            .padding(.leading, leadingPadding + PlayerTopBarMetrics.backButtonGlyphInset)
-            .padding(.trailing, trailingPadding)
+            .padding(.leading, leadingPadding + PlayerFullscreenMetrics.leadingGlyphInset)
+            .padding(.trailing, trailingPadding + PlayerFullscreenMetrics.trailingGlyphInset(toolbarHitSize: toolbarHitSize, symbolSize: l2SymbolSize))
         }
     }
 

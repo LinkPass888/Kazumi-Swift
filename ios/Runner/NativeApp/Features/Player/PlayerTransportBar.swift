@@ -92,8 +92,8 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 onScrub: onScrub,
                 formatTime: formatTime
             )
-            .padding(.leading, leadingPadding)
-            .padding(.trailing, trailingPadding)
+            .padding(.leading, leadingPadding + (isFullscreen ? PlayerFullscreenMetrics.leadingGlyphInset : 0))
+            .padding(.trailing, trailingPadding + (isFullscreen ? PlayerFullscreenMetrics.trailingGlyphInset(toolbarHitSize: toolbarHitSize, symbolSize: l2SymbolSize) : 0))
             .frame(height: 36)
             .offset(y: isFullscreen ? 8 : 0)
 

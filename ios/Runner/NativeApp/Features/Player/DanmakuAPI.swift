@@ -211,6 +211,11 @@ enum DanmakuAPI {
     // MARK: - 接口
 
     private static let animeIDCache = OSAllocatedUnfairLock<[Int: Int]>(initialState: [:])
+    private static let episodesCache = OSAllocatedUnfairLock<[Int: [DanmakuEpisode]]>(initialState: [:])
+
+    static func cachedEpisodes(bangumiID: Int) -> [DanmakuEpisode]? {
+        episodesCache.withLock { $0[bangumiID] }
+    }
 
     static func danDanBangumiID(bgmID: Int) async throws -> Int {
         if let cached = animeIDCache.withLock({ $0[bgmID] }) {
@@ -221,6 +226,10 @@ enum DanmakuAPI {
         let decoded = try JSONDecoder().decode(BangumiResponse.self, from: data)
         let id = decoded.bangumi.animeId
         animeIDCache.withLock { $0[bgmID] = id }
+        if let rawEpisodes = decoded.bangumi.episodes, !rawEpisodes.isEmpty {
+            let mapped = rawEpisodes.map { DanmakuEpisode(episodeID: $0.episodeId, episodeTitle: $0.episodeTitle) }
+            episodesCache.withLock { $0[bgmID] = mapped }
+        }
         return id
     }
 
@@ -345,6 +354,7 @@ enum DanmakuAPI {
     private struct BangumiResponse: Decodable {
         struct Item: Decodable {
             let animeId: Int
+            let episodes: [EpisodesResponse.Bangumi.Episode]?
         }
 
         let bangumi: Item

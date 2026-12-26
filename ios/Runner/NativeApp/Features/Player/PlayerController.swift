@@ -45,6 +45,7 @@ final class PlayerController {
     private(set) var danmakuMessage: String?
     private(set) var manualDanDanAnimeID: Int?
     private var manualDanDanEpisodes: [DanmakuEpisode] = []
+    private(set) var danmakuEpisodes: [DanmakuEpisode] = []
     private var didFallbackFromCachedSource = false
 
     let bangumiID: Int
@@ -657,6 +658,9 @@ final class PlayerController {
 
         let result = await DanmakuAPI.fetch(bangumiID: bangumiID, episode: episode)
         guard currentEpisode == episode, selectedRoad == road else { return }
+        if let cached = DanmakuAPI.cachedEpisodes(bangumiID: bangumiID), !cached.isEmpty {
+            danmakuEpisodes = cached
+        }
         switch result {
         case .success(let comments):
             danmakuComments = comments
@@ -766,10 +770,63 @@ final class PlayerController {
         }
     }
 
+    var currentEpisodeTitle: String? {
+        let number = max(1, currentEpisode)
+        let index = number - 1
+
+        if let manualAnimeID = manualDanDanAnimeID {
+            let standardID = manualAnimeID * 10_000 + number
+            if let match = manualDanDanEpisodes.first(where: { $0.episodeID == standardID }) {
+                if let cleaned = Self.cleanedEpisodeTitle(match.episodeTitle, episode: number) { return cleaned }
+            }
+            if manualDanDanEpisodes.indices.contains(index) {
+                if let cleaned = Self.cleanedEpisodeTitle(manualDanDanEpisodes[index].episodeTitle, episode: number) { return cleaned }
+            }
+        }
+
+        let autoEpisodes = danmakuEpisodes.isEmpty ? (DanmakuAPI.cachedEpisodes(bangumiID: bangumiID) ?? []) : danmakuEpisodes
+        if !autoEpisodes.isEmpty {
+            if let match = autoEpisodes.first(where: { $0.episodeID % 10_000 == number }) {
+                if let cleaned = Self.cleanedEpisodeTitle(match.episodeTitle, episode: number) { return cleaned }
+            }
+            if autoEpisodes.indices.contains(index) {
+                if let cleaned = Self.cleanedEpisodeTitle(autoEpisodes[index].episodeTitle, episode: number) { return cleaned }
+            }
+        }
+
+        if let bangumiEpisodes = BangumiSubjectCache.shared.episodes(for: bangumiID),
+           let episode = bangumiEpisodes.first(where: { $0.type == 0 && (Int($0.ep) == number || Int($0.sort) == number) }) {
+            let translated = episode.nameCn.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !translated.isEmpty { return translated }
+            let original = episode.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !original.isEmpty { return original }
+        }
+        return nil
+    }
+
+    private static func cleanedEpisodeTitle(_ raw: String, episode: Int) -> String? {
+        var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        // 弹幕接口的标题常带「第11话」「第11集」「11 」前缀，去掉后再统一拼接集数。
+        let prefixes = [
+            "^第\\s*0*\(episode)\\s*[话話集回]\\s*[:：·\\-]?\\s*",
+            "^0*\(episode)\\s*[话話集回]\\s*[:：·\\-]?\\s*",
+            "^0*\(episode)\\s+",
+        ]
+        for pattern in prefixes {
+            if let range = title.range(of: pattern, options: .regularExpression) {
+                title = String(title[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        return title.isEmpty ? nil : title
+    }
+
     private func resetDanmaku() {
         danmakuComments = []
         danmakuStatus = .idle
         danmakuMessage = nil
+        danmakuEpisodes = []
     }
 
     private func appendLog(_ line: String) {
