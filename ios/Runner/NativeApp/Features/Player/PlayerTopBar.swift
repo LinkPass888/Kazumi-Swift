@@ -58,12 +58,20 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
             .accessibilityLabel(String(localized: "返回"))
 
             if isFullscreen {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                let episodeNumber = max(1, controller.currentEpisode)
+                HStack(spacing: 4) {
+                    Text(title)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                    Text("· \(String(format: "%02d", episodeNumber))")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Spacer(minLength: 0)
             }
@@ -104,6 +112,20 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                     collectButton
                 }
                 sleepTimerButton
+                    .overlay(alignment: .top) {
+                        if isFullscreen, let sleepTimerEnd = menu.sleepTimerEnd {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                let remaining = max(0, Int(sleepTimerEnd.timeIntervalSince(context.date)))
+                                Text(String(format: "%02d:%02d", remaining / 60, remaining % 60))
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .fixedSize()
+                                    .accessibilityLabel(String(localized: "定时关闭"))
+                            }
+                            .offset(y: 6 - topPadding)
+                            .allowsHitTesting(false)
+                        }
+                    }
                 moreMenu()
             }
             .fixedSize()
@@ -128,40 +150,25 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     }
 
     private var episodeHeading: String {
-        let number = max(1, controller.currentEpisode)
-        if let title = controller.currentEpisodeTitle, !title.isEmpty {
-            return "\(number) \(title)"
-        }
-        return String(localized: "第\(String(describing: number))集")
+        controller.currentEpisodeTitle ?? ""
     }
 
     private func fullscreenStatusLine(date: Date) -> some View {
         ZStack {
-            Text(episodeHeading)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, statusTitleSideReserve)
+            if !episodeHeading.isEmpty {
+                Text(episodeHeading)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, statusTitleSideReserve)
+            }
             HStack(spacing: 6) {
                 Text(date, format: .dateTime.hour().minute())
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.85))
                 Spacer(minLength: 0)
-                if let remaining = sleepTimerRemaining(at: date) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "moon.zzz.fill")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .accessibilityHidden(true)
-                        Text(String(format: "%02d:%02d", remaining / 60, remaining % 60))
-                            .font(.system(size: 12, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(String(localized: "定时关闭"))
-                }
                 PlayerBatterySymbol()
             }
             .padding(.leading, leadingPadding + PlayerFullscreenMetrics.leadingGlyphInset)
