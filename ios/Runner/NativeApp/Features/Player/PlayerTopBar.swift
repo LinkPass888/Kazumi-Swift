@@ -133,7 +133,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     private func fullscreenStatusLine(date: Date) -> some View {
         ZStack {
             Text(episodeHeading)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)
