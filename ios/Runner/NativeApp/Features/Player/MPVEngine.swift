@@ -1229,8 +1229,10 @@ final class MPVEventPump: @unchecked Sendable {
         callback: 0, poll: 0, intervals: 0,
         intervalSum: 0.0, intervalMin: Double.infinity, intervalMax: 0.0
     )
-    private var pipReferenceCodec: String?
-    private var pipReferenceErrors: [String: Int] = [:]
+    private var referenceErrorCodec: String?
+    private var referenceErrorFirstSeen: Set<String> = []
+    private var referenceErrorRepeats: [String: Int] = [:]
+    private var referenceErrorRepeatReportAt = 0.0
     private var lastError: String?
     private var lastCoreErrorText: String?
     private var diagnostics = MPVDiagnostics()
@@ -1322,6 +1324,7 @@ final class MPVEventPump: @unchecked Sendable {
         if pictureInPictureFrameFeedActive {
             finishPictureInPictureWindow()
         }
+        reportReferenceErrorRepeats()
         pictureInPictureFrameFeedActive = false
         running = false
         ticker?.setEventHandler {}
@@ -1345,8 +1348,6 @@ final class MPVEventPump: @unchecked Sendable {
             pipLastSummaryAt = ProcessInfo.processInfo.systemUptime
             pipLastPollAt = nil
             pipDrainStatistics = (0, 0, 0, 0, .infinity, 0)
-            pipReferenceErrors.removeAll(keepingCapacity: true)
-            refreshPictureInPictureReferenceCodec()
         } else {
             finishPictureInPictureWindow()
         }
@@ -1364,28 +1365,33 @@ final class MPVEventPump: @unchecked Sendable {
 
     private func finishPictureInPictureWindow() {
         reportPictureInPictureDrainStatistics(final: true)
-        reportPictureInPictureReferenceErrors(final: true)
     }
 
-    private func reportPictureInPictureReferenceErrors(final: Bool) {
-        for family in pipReferenceErrors.keys.sorted() {
-            log("画中画解码参考帧错误 \(final ? "最终" : "5s累计") window=\(pipWindowGeneration) class=\(family) total=\(pipReferenceErrors[family] ?? 0)（含首条）")
+    private func reportReferenceErrorRepeats() {
+        for key in referenceErrorRepeats.keys.sorted() {
+            log("同类解码报错已合并 \(key) ×\(referenceErrorRepeats[key] ?? 0)（首条已显示）")
         }
+        referenceErrorRepeats.removeAll(keepingCapacity: true)
     }
 
-    private func refreshPictureInPictureReferenceCodec() {
-        pipReferenceCodec = nil
+    private func resetReferenceErrors() {
+        reportReferenceErrorRepeats()
+        referenceErrorCodec = nil
+        referenceErrorFirstSeen.removeAll(keepingCapacity: true)
+    }
+
+    private func refreshReferenceErrorCodec() {
+        referenceErrorCodec = nil
         guard let raw = mpv_get_property_string(mpv, "video-format") else { return }
         defer { mpv_free(raw) }
         let codec = String(cString: raw)
-        if codec == "hevc" || codec == "h264" { pipReferenceCodec = codec }
+        if codec == "hevc" || codec == "h264" { referenceErrorCodec = codec }
     }
 
-    private func suppressRepeatedPictureInPictureReferenceError(
+    private func foldRepeatedReferenceError(
         prefix: String, level: String, text: String
     ) -> Bool {
-        guard pictureInPictureFrameFeedActive,
-              prefix == "ffmpeg/video", level == "error" else { return false }
+        guard prefix == "ffmpeg/video", level == "error" else { return false }
         let line = text.trimmingCharacters(in: .newlines)
         let codec: String
         let body: String
@@ -1429,11 +1435,18 @@ final class MPVEventPump: @unchecked Sendable {
                 } else { return false }
             }
         }
-        if pipReferenceCodec != codec { refreshPictureInPictureReferenceCodec() }
-        guard pipReferenceCodec == codec else { return false }
+        if referenceErrorCodec != codec { refreshReferenceErrorCodec() }
+        guard referenceErrorCodec == codec else { return false }
         let key = "\(codec): \(family)"
-        pipReferenceErrors[key, default: 0] += 1
-        return pipReferenceErrors[key, default: 0] > 1
+        guard referenceErrorFirstSeen.contains(key) else {
+            referenceErrorFirstSeen.insert(key)
+            return false
+        }
+        if referenceErrorRepeats.isEmpty {
+            referenceErrorRepeatReportAt = ProcessInfo.processInfo.systemUptime
+        }
+        referenceErrorRepeats[key, default: 0] += 1
+        return true
     }
 
     func beginLoad(loadID: UInt64, playbackStart: Double? = nil) {
@@ -1446,7 +1459,7 @@ final class MPVEventPump: @unchecked Sendable {
 
     private func beginLoadOnQueue(loadID: UInt64, playbackStart: Double?) {
         guard running else { return }
-        pipReferenceCodec = nil
+        resetReferenceErrors()
         loadPhase = .opening
         firstFrameRendered = false
         pendingLoads.append(PendingLoad(
@@ -1505,8 +1518,10 @@ final class MPVEventPump: @unchecked Sendable {
             if pictureInPictureFrameFeedActive, now - pipLastSummaryAt >= 5 {
                 pipLastSummaryAt = now
                 reportPictureInPictureDrainStatistics(final: false)
-                reportPictureInPictureReferenceErrors(final: false)
                 onPictureInPictureStatistics(pipWindowGeneration)
+            }
+            if !referenceErrorRepeats.isEmpty, now - referenceErrorRepeatReportAt >= 5 {
+                reportReferenceErrorRepeats()
             }
         }
         while true {
@@ -1528,7 +1543,7 @@ final class MPVEventPump: @unchecked Sendable {
                 }
                 activeLoadID = newLoadID
                 loadPhase = .opening
-                pipReferenceCodec = nil
+                resetReferenceErrors()
                 firstFrameRendered = false
                 videoParamsFresh = false
                 loggedVideoInfo = false
@@ -1547,9 +1562,8 @@ final class MPVEventPump: @unchecked Sendable {
                 videoParamsFresh = true
                 log("当前 loadID=\(activeLoadID) 未收到 VIDEO_RECONFIG，已由文件/起播事件确认视频参数")
             }
-            if pictureInPictureFrameFeedActive,
-               id == MPV_EVENT_FILE_LOADED || id == MPV_EVENT_VIDEO_RECONFIG {
-                refreshPictureInPictureReferenceCodec()
+            if id == MPV_EVENT_FILE_LOADED || id == MPV_EVENT_VIDEO_RECONFIG {
+                refreshReferenceErrorCodec()
             }
             if id == MPV_EVENT_FILE_LOADED {
                 if fileLoadedAt == 0 { fileLoadedAt = drainAt }
@@ -1576,7 +1590,7 @@ final class MPVEventPump: @unchecked Sendable {
                 let prefix = String(cString: message.pointee.prefix)
                 let level = String(cString: message.pointee.level)
                 let diagnostic = diagnostics.receive(prefix: prefix, level: level, text: text)
-                let suppress = suppressRepeatedPictureInPictureReferenceError(
+                let suppress = foldRepeatedReferenceError(
                     prefix: prefix, level: level, text: text
                 )
                 if let receipt = diagnostic.receipt { emitSanitizedLog(receipt) }

@@ -52,7 +52,7 @@ final class KazumiLogBuffer: Sendable {
         }
     }
 
-    private static let capacity = 200
+    private static let capacity = 1000
 
     private let storage = OSAllocatedUnfairLock(initialState: [Category: RingBucket]())
 
