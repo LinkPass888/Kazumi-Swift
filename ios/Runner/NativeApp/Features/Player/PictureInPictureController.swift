@@ -82,8 +82,13 @@ final class PictureInPictureController: NSObject {
         copier?.driveSynchronizer(engine: engine)
         manualStartTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let began = CACurrentMediaTime()
             let ready = await self.waitForPossible(cycle: currentCycle, timeout: 1.5, automatic: false)
             self.manualStartTask = nil
+            let elapsedMs = Int((CACurrentMediaTime() - began) * 1000)
+            let possible = self.pipController?.isPictureInPicturePossible == true
+            let hasFrame = self.copier?.lastEnqueuedFrameAge != nil
+            self.log("手动等待结束 ready=\(ready) possible=\(possible) hasFrame=\(hasFrame) elapsed=\(elapsedMs)ms")
             guard !Task.isCancelled, self.isCurrentStartingCycle(currentCycle) else { return }
             if ready {
                 self.startOnce(cycle: currentCycle, reason: "手动按钮启动", manual: true, warmup: 0)
