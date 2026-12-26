@@ -601,7 +601,7 @@ final class PlayerController {
         }
         phase = .ready
         let host = URL(string: event.url)?.host ?? (event.url.hasPrefix("/") ? "本地文件" : "未知主机")
-        KazumiLogBuffer.player("解析到媒体地址（\(event.format) · \(host) · loadID=\(event.loadID)）")
+        KazumiLogBuffer.player("解析到媒体地址（\(event.format) · \(host)）")
         Task { await loadDanmaku() }
     }
 

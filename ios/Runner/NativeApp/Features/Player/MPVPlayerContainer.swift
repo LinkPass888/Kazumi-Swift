@@ -272,9 +272,6 @@ struct MPVPlayerContainer: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVHostView {
         let host = MPVHostView()
         let engine = MPVEngine()
-        let prevEngine = surface.engine.map { String(UInt(bitPattern: ObjectIdentifier($0)), radix: 16) } ?? "none"
-        let newID = String(UInt(bitPattern: ObjectIdentifier(engine)), radix: 16)
-        KazumiLogBuffer.player("mpv: 创建视图+内核 id=\(newID) host=\(url.host ?? "local") prev=\(prevEngine)")
         engine.applyCacheSize(cacheSizeForPolicy())
         engine.hardwareDecodeEnabled = hardwareDecodeEnabled
         engine.hardwareDecodeMode = hardwareDecodeMode
@@ -377,9 +374,8 @@ struct MPVPlayerContainer: UIViewRepresentable {
         coordinator.overlay = nil
         uiView.overlay.clock = nil
         coordinator.surface?.detach(engine: coordinator.engine)
-        if let old = coordinator.engine {
-            let oldID = String(UInt(bitPattern: ObjectIdentifier(old)), radix: 16)
-            KazumiLogBuffer.player("mpv: 内核已销毁 id=\(oldID)")
+        if coordinator.engine != nil {
+            KazumiLogBuffer.player("mpv: 内核已销毁")
         }
         coordinator.engine?.stop()
         coordinator.engine = nil
