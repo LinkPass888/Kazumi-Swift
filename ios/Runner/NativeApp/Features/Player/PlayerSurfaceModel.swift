@@ -54,6 +54,12 @@ final class PlayerSurfaceModel {
         }
     }
 
+    func detach(engine oldEngine: MPVEngine?) {
+        guard let oldEngine, engine === oldEngine else { return }
+        activeLoadID = 0
+        engine = nil
+    }
+
     #if os(iOS)
     @ObservationIgnored weak var danmakuOverlay: DanmakuOverlayView?
     #endif

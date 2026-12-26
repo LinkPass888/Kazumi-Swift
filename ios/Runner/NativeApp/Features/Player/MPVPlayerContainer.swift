@@ -373,7 +373,10 @@ struct MPVPlayerContainer: UIViewRepresentable {
         coordinator.overlay?.clock = nil
         coordinator.overlay = nil
         uiView.overlay.clock = nil
-        coordinator.surface?.attach(engine: nil)
+        coordinator.surface?.detach(engine: coordinator.engine)
+        if coordinator.engine != nil {
+            KazumiLogBuffer.player("mpv: 内核已销毁")
+        }
         coordinator.engine?.stop()
         coordinator.engine = nil
         if let token = coordinator.meteredNetworkObserverToken {

@@ -505,6 +505,7 @@ extension PlayerScreen {
                     backgroundAutoPiP: settings.backgroundAutoPiP,
                     surface: surface
                 )
+                .id("mpv-player")
             } else {
                 PlayerStatusOverlay(controller: controller, surface: surface, isFullscreen: isFullscreen) {
                     SourceSheetCoordinator.shared.markFailedReturnToSources(bangumiID: bangumiID)
