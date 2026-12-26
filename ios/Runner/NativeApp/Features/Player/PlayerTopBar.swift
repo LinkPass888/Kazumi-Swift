@@ -280,42 +280,20 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
     }
 }
 
-// 电量图标随电量、充电和省电模式变化；充电时用实际比例填充并叠加闪电，避免系统符号回退成满电。
+// 电量图标随电量、充电和低电量/省电模式变化，不显示百分比；拿不到电量（模拟器、Mac）时不显示。
 private struct PlayerBatterySymbol: View {
     @State private var level: Float = -1
     @State private var batteryState: UIDevice.BatteryState = .unknown
     @State private var isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-    private let bodyWidth: CGFloat = 21
-    private let bodyHeight: CGFloat = 10.5
-    private let cornerRadius: CGFloat = 2.8
-    private let inset: CGFloat = 1.6
-
     var body: some View {
         ZStack {
-            if let ratio {
-                HStack(spacing: 1.5) {
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(.white.opacity(0.6), lineWidth: 1)
-                            .frame(width: bodyWidth, height: bodyHeight)
-                        RoundedRectangle(cornerRadius: max(1, cornerRadius - inset), style: .continuous)
-                            .fill(fillColor)
-                            .frame(width: max(ratio > 0 ? 1.5 : 0, (bodyWidth - inset * 2) * ratio), height: bodyHeight - inset * 2)
-                            .padding(.leading, inset)
-                        if isCharging {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 7.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .shadow(color: .black.opacity(0.6), radius: 1, x: 0, y: 0)
-                                .frame(width: bodyWidth, height: bodyHeight)
-                        }
-                    }
-                    Capsule()
-                        .fill(.white.opacity(0.6))
-                        .frame(width: 1.6, height: 4)
-                }
-                .accessibilityLabel(Text("电池电量"))
+            if let symbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 14, weight: .medium))
+                    .imageScale(.medium)
+                    .foregroundStyle(symbolColor)
+                    .accessibilityLabel(Text("电池电量"))
             }
         }
         .frame(minWidth: 1, minHeight: 1)
@@ -341,22 +319,37 @@ private struct PlayerBatterySymbol: View {
         batteryState == .charging || batteryState == .full
     }
 
-    private var ratio: CGFloat? {
-        guard level >= 0, batteryState != .unknown else { return nil }
-        return CGFloat(min(max(level, 0), 1))
+    private var percent: Double? {
+        guard level >= 0 else { return nil }
+        return Double(min(max(level, 0), 1)) * 100
     }
 
-    private var fillColor: Color {
+    private var symbolColor: Color {
         if isCharging {
             return .green
         }
-        if let ratio, ratio < 0.2 {
+        if let percent, percent < 20 {
             return .red
         }
         if isLowPowerMode {
             return .yellow
         }
-        return .white.opacity(0.9)
+        return .white.opacity(0.85)
+    }
+
+    private var symbolName: String? {
+        guard let percent, batteryState != .unknown else { return nil }
+        let step: Int
+        switch percent {
+        case ..<10: step = 0
+        case ..<35: step = 25
+        case ..<60: step = 50
+        case ..<85: step = 75
+        default: step = 100
+        }
+        let suffix = isCharging ? ".bolt" : ""
+        return ["battery.\(step)percent\(suffix)", "battery.100percent\(suffix)", "battery.100percent", "battery.fill"]
+            .first { UIImage(systemName: $0) != nil }
     }
 
     private func refresh() {
