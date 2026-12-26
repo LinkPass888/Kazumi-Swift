@@ -366,7 +366,9 @@ final class PictureInPictureController: NSObject {
                     return false
                 }
             }
-            if controller.isPictureInPicturePossible { return true }
+            if controller.isPictureInPicturePossible && (automatic || copier?.lastEnqueuedFrameAge != nil) {
+                return true
+            }
             if CACurrentMediaTime() - waitBegan >= timeout { return false }
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -875,7 +877,7 @@ extension PictureInPictureController: @preconcurrency AVPictureInPictureControll
             return
         }
         setAutomaticStart(false, reason: "启动失败")
-        if startSource == "manual" && !systemTransitionStarted {
+        if startSource == "manual" {
             finishStartFailure(reason: error.localizedDescription, cycle: cycle)
         } else {
             log("fail 保留本周期有界观察，不取消 watchdog、不重试")
