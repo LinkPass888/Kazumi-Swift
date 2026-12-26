@@ -266,17 +266,20 @@ final class AetherPlayerEngine {
         return options
     }
 
-    private func applySuperResolution(to options: inout LoadOptions) {
-        let lineArt: LineArtSettings?
-        switch superResolutionMode {
-        case .off: lineArt = nil
-        case .restoreS: lineArt = LineArtSettings(mode: .restore, size: .small)
-        case .restoreM: lineArt = LineArtSettings(mode: .restore, size: .medium)
-        case .restoreL: lineArt = LineArtSettings(mode: .restore, size: .large)
-        case .restoreSoftM: lineArt = LineArtSettings(mode: .restoreSoft, size: .medium)
-        case .denoiseM: lineArt = LineArtSettings(mode: .denoise, size: .medium)
-        case .upscaleOnlyM: lineArt = LineArtSettings(mode: .upscaleOnly, size: .medium)
+    private static func lineArtSettings(for mode: SuperResolutionMode) -> LineArtSettings? {
+        switch mode {
+        case .off: nil
+        case .restoreS: LineArtSettings(mode: .restore, size: .small)
+        case .restoreM: LineArtSettings(mode: .restore, size: .medium)
+        case .restoreL: LineArtSettings(mode: .restore, size: .large)
+        case .restoreSoftM: LineArtSettings(mode: .restoreSoft, size: .medium)
+        case .denoiseM: LineArtSettings(mode: .denoise, size: .medium)
+        case .upscaleOnlyM: LineArtSettings(mode: .upscaleOnly, size: .medium)
         }
+    }
+
+    private func applySuperResolution(to options: inout LoadOptions) {
+        let lineArt = Self.lineArtSettings(for: superResolutionMode)
         options.upscalesLowResolutionVideo = lineArt != nil
         options.upscalesFullHDVideo = lineArt != nil
         if let lineArt {
@@ -285,11 +288,20 @@ final class AetherPlayerEngine {
         }
     }
 
-    /// 超分档位变化：已加载时经 reloadAtCurrentPosition 修正，不重开地址。
+    /// 超分档位变化：已加载时先试原地热切换（AE#1317 setLineArt），
+    /// 没有线稿阶段在跑（返回 false）再经 reloadAtCurrentPosition 修正，不重开地址。
     func setSuperResolutionMode(_ mode: SuperResolutionMode) {
         guard mode != superResolutionMode else { return }
+        let previous = superResolutionMode
         superResolutionMode = mode
         guard hasLoadedSource else { return }
+        if Self.lineArtSettings(for: previous) != nil,
+           let settings = Self.lineArtSettings(for: mode),
+           engine.setLineArt(settings) {
+            onLog?("超分档位热切换：\(mode.title)")
+            emitSnapshot()
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
