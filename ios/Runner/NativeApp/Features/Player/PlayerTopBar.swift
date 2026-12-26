@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+private enum PlayerTopBarMetrics {
+    static let backButtonHitSize: CGFloat = 44
+
+    // 返回箭头在 44 点按钮里水平居中，状态行的时间与箭头左缘对齐。
+    static let backButtonGlyphInset: CGFloat = {
+        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        let glyphWidth = UIImage(systemName: "chevron.left", withConfiguration: configuration)?.size.width ?? 10
+        return max(0, (backButtonHitSize - glyphWidth) / 2)
+    }()
+}
+
 struct PlayerTopBar<MoreMenuContent: View>: View {
     var controller: PlayerController
     var danmaku: PlayerDanmakuModel
@@ -30,7 +41,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            PlayerIconButton(hitSize: Self.backButtonHitSize) {
+            PlayerIconButton(hitSize: PlayerTopBarMetrics.backButtonHitSize) {
                 onReturn()
             } content: {
                 Image(systemName: "chevron.left")
@@ -104,15 +115,6 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
         }
     }
 
-    private static let backButtonHitSize: CGFloat = 44
-
-    // 返回箭头在 44 点按钮里水平居中，状态行的时间与箭头左缘对齐。
-    private static let backButtonGlyphInset: CGFloat = {
-        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-        let glyphWidth = UIImage(systemName: "chevron.left", withConfiguration: configuration)?.size.width ?? 10
-        return max(0, (backButtonHitSize - glyphWidth) / 2)
-    }()
-
     // 标题两侧给时间、电量留出位置，开启定时关闭时右侧还要放倒数，标题始终居中。
     private var statusTitleSideReserve: CGFloat {
         max(leadingPadding + 60, trailingPadding + 100)
@@ -157,7 +159,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
                 }
                 PlayerBatterySymbol()
             }
-            .padding(.leading, leadingPadding + Self.backButtonGlyphInset)
+            .padding(.leading, leadingPadding + PlayerTopBarMetrics.backButtonGlyphInset)
             .padding(.trailing, trailingPadding)
         }
     }
