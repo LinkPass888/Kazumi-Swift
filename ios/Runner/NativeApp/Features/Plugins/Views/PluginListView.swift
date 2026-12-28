@@ -179,7 +179,7 @@ struct PluginListView: View {
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)
         .scrollContentBackground(.hidden)
-        .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则管理")
         .navigationBarTitleDisplayMode(.large)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -246,7 +246,8 @@ struct PluginListView: View {
                     status: plugins.pluginUpdateStatus(plugin),
                     isSearchValid: plugins.validityTracker.isSearchValid(plugin.name),
                     isSelecting: isEditingSelection,
-                    isSelected: selection.contains(plugin.name)
+                    isSelected: selection.contains(plugin.name),
+                    sourceName: plugins.catalogSourceName(for: plugin.name)
                 )
             }
             .buttonStyle(.plain)
@@ -591,6 +592,7 @@ private struct PluginRowView: View {
     let isSearchValid: Bool
     let isSelecting: Bool
     let isSelected: Bool
+    var sourceName: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -617,15 +619,25 @@ private struct PluginRowView: View {
                         text: plugin.version.isEmpty ? "-" : plugin.version,
                         systemImage: "tag"
                     )
+                    .layoutPriority(1)
                     RuleMetadataLabel(
                         text: plugin.searchMode == .api ? "API" : "XPath",
                         systemImage: plugin.searchMode == .api ? "curlybraces" : "chevron.left.forwardslash.chevron.right"
                     )
+                    .layoutPriority(1)
                     if plugin.antiCrawlerConfig.enabled {
                         RuleMetadataLabel(
                             text: String(localized: "验证"),
                             systemImage: "checkmark.shield"
                         )
+                        .layoutPriority(1)
+                    }
+                    if let sourceName, !sourceName.isEmpty {
+                        RuleMetadataLabel(
+                            text: sourceName,
+                            systemImage: "shippingbox"
+                        )
+                        .lineLimit(1)
                     }
                 }
                 .font(.caption)
