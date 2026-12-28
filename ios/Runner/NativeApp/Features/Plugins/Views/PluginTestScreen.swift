@@ -62,6 +62,7 @@ struct PluginTestScreen: View {
             }
             .padding(20)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则测试")
         .navigationBarTitleDisplayMode(.inline)

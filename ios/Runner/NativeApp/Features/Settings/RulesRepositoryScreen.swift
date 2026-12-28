@@ -60,6 +60,7 @@ struct RulesRepositoryScreen: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .frame(maxWidth: contentMaxWidth)
         .frame(maxWidth: .infinity)
@@ -308,61 +309,67 @@ struct RulesRepositoryScreen: View {
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             } else {
                 ForEach(repositories.custom) { repository in
-                    Button {
-                        repositories.toggle(repository)
-                        refreshCatalog()
-                    } label: {
-                        repositoryRow(
-                            symbol: "shippingbox",
-                            title: repository.displayName,
-                            isEnabled: repository.isEnabled,
-                            subtitle: nil,
-                            url: repository.url
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            pendingRemoval = repository
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        .tint(.red)
-                        Button {
-                            beginRename(repository)
-                        } label: {
-                            Label("重命名", systemImage: "pencil")
-                        }
-                        .tint(.indigo)
-                        Button {
-                            copyLink(repository)
-                        } label: {
-                            Label("复制", systemImage: "doc.on.doc")
-                        }
-                        .tint(.blue)
-                    }
-                    .modifier(RepositoryRemovalDialogAnchor(
-                        isAnchor: repository.id == pendingRemoval?.id,
-                        isPresented: Binding(
-                            get: { pendingRemoval?.id == repository.id },
-                            set: { isPresented in
-                                if !isPresented, pendingRemoval?.id == repository.id {
-                                    pendingRemoval = nil
-                                }
-                            }
-                        ),
-                        onRemove: {
-                            if let target = pendingRemoval { remove(target) }
-                            pendingRemoval = nil
-                        },
-                        onCancel: { pendingRemoval = nil }
-                    ))
+                    customRow(repository)
+                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                 }
             }
         } header: {
             sectionHeader("自定义仓库")
         }
+    }
+
+    private func customRow(_ repository: RulesRepository) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                repositories.toggle(repository)
+                refreshCatalog()
+            } label: {
+                repositoryRow(
+                    symbol: "shippingbox",
+                    title: repository.displayName,
+                    isEnabled: repository.isEnabled,
+                    subtitle: nil,
+                    url: repository.url
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                pendingRemoval = repository
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .tint(.red)
+            Button {
+                beginRename(repository)
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(.indigo)
+            Button {
+                copyLink(repository)
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+            }
+            .tint(.blue)
+        }
+        .modifier(RepositoryRemovalDialogAnchor(
+            isAnchor: repository.id == pendingRemoval?.id,
+            isPresented: Binding(
+                get: { pendingRemoval?.id == repository.id },
+                set: { isPresented in
+                    if !isPresented, pendingRemoval?.id == repository.id {
+                        pendingRemoval = nil
+                    }
+                }
+            ),
+            onRemove: {
+                if let target = pendingRemoval { remove(target) }
+                pendingRemoval = nil
+            },
+            onCancel: { pendingRemoval = nil }
+        ))
     }
 
     private func repositoryRow(

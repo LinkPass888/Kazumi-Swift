@@ -75,6 +75,7 @@ struct PluginImportSheet: View {
                 }
                 .padding(20)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle("导入规则")
             .navigationBarTitleDisplayMode(.inline)
