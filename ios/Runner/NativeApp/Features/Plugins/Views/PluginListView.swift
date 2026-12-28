@@ -17,6 +17,7 @@ struct PluginListView: View {
     @State private var isEditingSelection = false
     @State private var selection: Set<String> = []
     @State private var isUpdating = false
+    @State private var updatingRuleIDs: Set<String> = []
     @State private var updateSummary: String?
     @State private var errorMessage: String?
     @State private var ruleFilter: RuleFilter = .all
@@ -253,6 +254,9 @@ struct PluginListView: View {
             .buttonStyle(.plain)
 
             if !isEditingSelection {
+                if plugins.pluginUpdateStatus(plugin) == .updatable {
+                    ruleUpdateButton(plugin)
+                }
                 rowMenu(plugin)
             }
         }
@@ -273,8 +277,39 @@ struct PluginListView: View {
         ))
     }
 
+    private func ruleUpdateButton(_ plugin: Plugin) -> some View {
+        let isThisUpdating = updatingRuleIDs.contains(plugin.id)
+        let isDisabled = isUpdating || isThisUpdating
+        let tint = KazumiPalette.accent(for: colorScheme)
+        return Button {
+            Task { await checkUpdate(plugin) }
+        } label: {
+            Group {
+                if isThisUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(tint)
+                } else {
+                    Text("更新")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(minWidth: 44, minHeight: 32)
+            .background(tint.opacity(0.14), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isUpdating && !isThisUpdating ? 0.55 : 1)
+        .hitTarget44()
+        .accessibilityLabel(String(localized: "更新规则「\(plugin.name)」"))
+    }
+
     private func rowMenu(_ plugin: Plugin) -> some View {
-        Menu {
+        let isUpdatable = plugins.pluginUpdateStatus(plugin) == .updatable
+        let isBusy = isUpdating || updatingRuleIDs.contains(plugin.id)
+        return Menu {
             Button {
                 selectedRule = plugin
             } label: {
@@ -288,9 +323,9 @@ struct PluginListView: View {
             Button {
                 Task { await checkUpdate(plugin) }
             } label: {
-                Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                Label(isUpdatable ? "更新规则" : "检查更新", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(isUpdating)
+            .disabled(isBusy)
             Button {
                 UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
                 updateSummary = String(localized: "已复制「\(plugin.name)」的分享链接")
@@ -329,8 +364,9 @@ struct PluginListView: View {
     }
 
     private func checkUpdate(_ plugin: Plugin) async {
-        isUpdating = true
-        defer { isUpdating = false }
+        guard !isUpdating, !updatingRuleIDs.contains(plugin.id) else { return }
+        updatingRuleIDs.insert(plugin.id)
+        defer { updatingRuleIDs.remove(plugin.id) }
         let result = await plugins.tryUpdatePlugin(named: plugin.name)
         switch result {
         case .updated:
@@ -446,7 +482,7 @@ struct PluginListView: View {
     private var hasUpdatableRules: Bool { plugins.updatablePluginCount > 0 }
 
     private func updateAllCapsule(fullWidth: Bool) -> some View {
-        let isDisabled = isUpdating || !hasUpdatableRules
+        let isDisabled = isUpdating || !updatingRuleIDs.isEmpty || !hasUpdatableRules
         let tint = isDisabled
             ? KazumiPalette.secondaryText(for: colorScheme)
             : KazumiPalette.accent(for: colorScheme)
@@ -507,6 +543,7 @@ struct PluginListView: View {
     }
 
     private func checkForUpdates() async {
+        guard !isUpdating, updatingRuleIDs.isEmpty else { return }
         isUpdating = true
         defer { isUpdating = false }
         do {

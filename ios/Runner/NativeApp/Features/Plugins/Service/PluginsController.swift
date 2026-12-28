@@ -447,6 +447,9 @@ final class PluginsController {
 
     @discardableResult
     func tryUpdatePlugin(named name: String) async -> PluginUpdateResult {
+        if catalogByName.isEmpty || catalogRefreshedAt == nil {
+            _ = try? await ensurePluginCatalog()
+        }
         let catalogName = catalogByName[pluginNameKey(name)]?.name ?? name
         let attempt = await prepareUpdate(named: catalogName)
         guard case .updated = attempt.result, let plugin = attempt.plugin else {

@@ -77,22 +77,6 @@ struct RulesRepositoryScreen: View {
                 )
             }
         }
-        .confirmationDialog(
-            "移除这个自定义规则仓库？",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("移除", role: .destructive) {
-                if let target = pendingRemoval { remove(target) }
-                pendingRemoval = nil
-            }
-            Button("取消", role: .cancel) { pendingRemoval = nil }
-        } message: {
-            Text("只移除这个仓库地址，不会删除已缓存的规则")
-        }
         .alert("重命名仓库", isPresented: Binding(
             get: { renamingRepository != nil },
             set: { if !$0 { renamingRepository = nil } }
@@ -344,6 +328,7 @@ struct RulesRepositoryScreen: View {
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
+                        .tint(.red)
                         Button {
                             beginRename(repository)
                         } label: {
@@ -357,6 +342,22 @@ struct RulesRepositoryScreen: View {
                         }
                         .tint(.blue)
                     }
+                    .modifier(RepositoryRemovalDialogAnchor(
+                        isAnchor: repository.id == pendingRemoval?.id,
+                        isPresented: Binding(
+                            get: { pendingRemoval?.id == repository.id },
+                            set: { isPresented in
+                                if !isPresented, pendingRemoval?.id == repository.id {
+                                    pendingRemoval = nil
+                                }
+                            }
+                        ),
+                        onRemove: {
+                            if let target = pendingRemoval { remove(target) }
+                            pendingRemoval = nil
+                        },
+                        onCancel: { pendingRemoval = nil }
+                    ))
                 }
             }
         } header: {
@@ -535,5 +536,29 @@ struct RulesRepositoryScreen: View {
             detail: repository.displayName,
             variant: .success
         )
+    }
+}
+
+private struct RepositoryRemovalDialogAnchor: ViewModifier {
+    let isAnchor: Bool
+    let isPresented: Binding<Bool>
+    let onRemove: () -> Void
+    let onCancel: () -> Void
+
+    func body(content: Content) -> some View {
+        if isAnchor {
+            content.confirmationDialog(
+                "移除这个自定义规则仓库？",
+                isPresented: isPresented,
+                titleVisibility: .visible
+            ) {
+                Button("移除", role: .destructive, action: onRemove)
+                Button("取消", role: .cancel, action: onCancel)
+            } message: {
+                Text("只移除这个仓库地址，不会删除已缓存的规则")
+            }
+        } else {
+            content
+        }
     }
 }
