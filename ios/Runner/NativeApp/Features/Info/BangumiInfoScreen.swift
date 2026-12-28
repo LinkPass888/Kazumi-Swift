@@ -859,16 +859,7 @@ extension BangumiInfoScreen {
     @ViewBuilder
     private var toastView: some View {
         if let message = toastMessage {
-            Text(message)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(.regularMaterial)
-                        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-                )
+            KazumiGlassToast(message: message)
                 .padding(.top, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)

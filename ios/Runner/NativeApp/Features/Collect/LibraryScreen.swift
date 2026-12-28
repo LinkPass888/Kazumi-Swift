@@ -684,15 +684,7 @@ struct LibraryScreen: View {
     @ViewBuilder
     private var toastView: some View {
         if let message = toastMessage {
-            Text(message)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                )
+            KazumiGlassToast(message: message)
                 .padding(.bottom, 16)
                 .transition(.opacity)
                 .task(id: message) {
