@@ -26,8 +26,9 @@ enum DanmakuGlyph: String, CaseIterable, Hashable {
         static let toolbar: CGFloat = 23
         /// UIMenu 菜单项：24pt 画布，和菜单里其它 18pt SF Symbol 图标（UIImage 约 22~25pt）视觉一致。
         static let menu: CGFloat = 24
-        /// 设置首页分类磁贴：28pt 画布（可见外框约 22.4 × 18.5pt），与 18pt semibold SF Symbol 的视觉大小一致。
-        static let settingsTile: CGFloat = 28
+        /// 设置首页分类磁贴：25.5pt 画布（可见外框约 20.4 × 16.8pt），只比第一版 24pt 大一点点，
+        /// 高度对齐设置页「播放设置」原生图标的 56px。
+        static let settingsTile: CGFloat = 25.5
         /// 与 17pt 正文并排的行内图标。
         static let inline: CGFloat = 20
     }
@@ -40,10 +41,10 @@ enum DanmakuGlyph: String, CaseIterable, Hashable {
         static let frameMinY: CGFloat = 0.17
         static let frameMaxY: CGFloat = 0.83
         static let frameCornerRadius: CGFloat = 0.15
-        static let lineWidth: CGFloat = 0.088
+        static let lineWidth: CGFloat = 0.072
 
-        static let barHeight: CGFloat = 0.082
-        static let barCornerRadius: CGFloat = 0.041
+        static let barHeight: CGFloat = 0.070
+        static let barCornerRadius: CGFloat = 0.035
         /// 三条错落弹幕条：(起点 x, 终点 x, 中心 y)。
         static let bars: [(startX: CGFloat, endX: CGFloat, centerY: CGFloat)] = [
             (0.21, 0.56, 0.34),
@@ -54,14 +55,14 @@ enum DanmakuGlyph: String, CaseIterable, Hashable {
         static let gearCenter = CGPoint(x: 0.76, y: 0.74)
         static let gearClearRadius: CGFloat = 0.24
         static let gearOuterRadius: CGFloat = 0.185
-        static let gearInnerRadius: CGFloat = 0.138
+        static let gearInnerRadius: CGFloat = 0.134
         static let gearTeeth = 8
-        static let gearHoleRadius: CGFloat = 0.056
+        static let gearHoleRadius: CGFloat = 0.058
 
         static let searchCenter = CGPoint(x: 0.73, y: 0.70)
         static let searchLensRadius: CGFloat = 0.125
-        static let searchLensLineWidth: CGFloat = 0.072
-        static let searchHandleWidth: CGFloat = 0.080
+        static let searchLensLineWidth: CGFloat = 0.060
+        static let searchHandleWidth: CGFloat = 0.070
         static let searchClearMargin: CGFloat = 0.075
         static let searchHandleEnd = CGPoint(x: 0.935, y: 0.905)
         /// 手柄朝右下 45°。
