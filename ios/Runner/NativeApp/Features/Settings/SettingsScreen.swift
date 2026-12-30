@@ -21,6 +21,8 @@ struct SettingsCategory: Identifiable, Hashable {
     let label: String
     let description: String
     let symbol: String
+    /// 非 SF Symbols 的定制图标（目前只有「弹幕设置」）；有值时磁贴优先用它，忽略 `symbol`。
+    var glyph: DanmakuGlyph? = nil
     let destination: Destination
 }
 
@@ -47,7 +49,8 @@ extension SettingsGroup {
                     id: "danmaku",
                     label: String(localized: "弹幕设置"),
                     description: String(localized: "弹幕来源与显示效果"),
-                    symbol: "captions.bubble",
+                    symbol: "",
+                    glyph: .settings,
                     destination: .danmaku
                 ),
             ]
@@ -245,10 +248,16 @@ struct SettingsScreen: View {
 
     private func tile(_ category: SettingsCategory) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: category.symbol)
-                .font(.system(size: 18, weight: .semibold)) // 图标尺寸：与列表其他分类图标的视觉大小对齐
-                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                .frame(width: 30)
+            Group {
+                if let glyph = category.glyph {
+                    Image.danmaku(glyph, size: DanmakuGlyph.Size.settingsTile)
+                } else {
+                    Image(systemName: category.symbol)
+                        .font(.system(size: 18, weight: .semibold)) // 图标尺寸：与列表其他分类图标的视觉大小对齐
+                }
+            }
+            .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+            .frame(width: 30)
             Text(category.label)
                 .font(.body)
                 .foregroundStyle(.primary)
