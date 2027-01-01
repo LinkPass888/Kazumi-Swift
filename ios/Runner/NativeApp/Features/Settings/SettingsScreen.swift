@@ -271,7 +271,7 @@ struct SettingsScreen: View {
         .navigationBarTitleDisplayMode(usesSplitLayout ? .inline : .large)
         .toolbar {
             if usesSplitLayout {
-                ToolbarItem(placement: .principal) {
+                ToolbarItem(placement: .topBarLeading) {
                     splitHistoryToolbar
                 }
             }
@@ -458,7 +458,7 @@ struct SettingsScreen: View {
         }
     }
 
-    /// 双栏模式下原生导航栏不显示标题（右栏二级页标题显示在 `.principal` 胶囊右侧），
+    /// 双栏模式下原生导航栏不显示标题（右栏二级页标题显示在 `.topBarLeading` 胶囊右侧），
     /// 窄屏单栏保持原来的「设置」大标题。
     private var pageNavigationTitle: LocalizedStringKey {
         usesSplitLayout ? "" : "设置"
@@ -561,20 +561,7 @@ struct SettingsScreen: View {
 
     // MARK: - 原生导航栏：< | > 液态玻璃胶囊
 
-    /// 右栏内容左缘到安全区左缘的距离：左栏宽 + 左栏右内边距 8pt + 1pt 分界线 + 右栏左内边距 8pt。
-    private var detailPaneLeadingEdge: CGFloat {
-        sidebarWidth + 8 + 1 + 8
-    }
-
-    /// 原生 `.principal` 槽位在导航栏里水平居中，给它 `安全区宽 − 2 × 目标左缘` 的宽度，
-    /// 槽位左缘就正好落在分界线右侧 10pt（右栏靠左）；宽度不够时保底能放下一整颗历史胶囊。
-    private var principalToolbarWidth: CGFloat {
-        let base = safeAreaWidth > 0 ? safeAreaWidth : containerSize.width
-        let desiredLeading = detailPaneLeadingEdge + 10
-        let natural = base - 2 * desiredLeading
-        return max(natural, 92)
-    }
-
+    /// `.topBarLeading` 紧跟系统返回按钮自然排布；iPhone Duo 上系统会把它和返回按钮一起收进竖栏。
     private var splitHistoryToolbar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 0) {
@@ -611,9 +598,7 @@ struct SettingsScreen: View {
                         .accessibilityAddTraits(.isHeader)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .frame(width: principalToolbarWidth, alignment: .leading)
     }
 
     private func historyButton(
