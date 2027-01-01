@@ -95,42 +95,55 @@ def source_archive(name, destination):
     return destination / directory
 
 
+def is_gpl_artifact(path):
+    return any("GPL" in part for part in path.parts)
+
+
+def select_artifact(matches, name, target_name):
+    if not matches:
+        raise RuntimeError("{} not found (run Resolve Swift Packages first)".format(name))
+    # SPM extracts each binary target as:
+    #   artifacts/<package>/<target-name>/<xcframework-name>.xcframework
+    # MPVKit also ships *-GPL binary targets whose xcframework folder has the
+    # same name (Libmpv-GPL/Libmpv.xcframework). Pick the non-GPL target folder.
+    preferred = [
+        path
+        for path in matches
+        if not is_gpl_artifact(path) and path.parent.name == target_name
+    ]
+    if not preferred:
+        preferred = [path for path in matches if not is_gpl_artifact(path)]
+    if len(preferred) == 1:
+        return preferred[0]
+    raise RuntimeError(
+        "Ambiguous {} candidates: {}".format(
+            name, ", ".join(str(path) for path in (preferred or matches))
+        )
+    )
+
+
 def find_xcframework(root):
     root = root.resolve()
-    if root.name == "Libmpv.xcframework" and root.is_dir():
+    if root.is_dir() and root.name == "Libmpv.xcframework":
         return root
     if not root.is_dir():
         raise RuntimeError("Directory does not exist: {}".format(root))
     matches = sorted(
         {path.resolve() for path in root.rglob("Libmpv.xcframework") if path.is_dir()}
     )
-    if not matches:
-        raise RuntimeError(
-            "Libmpv.xcframework not found under {} (run Resolve Swift Packages first)".format(
-                root
-            )
-        )
-    if len(matches) > 1:
-        raise RuntimeError(
-            "Multiple Libmpv.xcframework found: {}".format(
-                ", ".join(str(path) for path in matches)
-            )
-        )
-    return matches[0]
+    return select_artifact(matches, "Libmpv.xcframework", "Libmpv")
 
 
-def find_artifact(xcframework, name, search_root):
+def find_artifact(xcframework, name, target_name, search_root):
     for base in (xcframework.parent, xcframework.parent.parent):
         candidate = base / name
-        if candidate.is_dir():
+        if candidate.is_dir() and not is_gpl_artifact(candidate):
             return candidate
     root = search_root.resolve()
     if root.is_file() or root.name == "Libmpv.xcframework":
-        root = xcframework.parent
+        root = xcframework.parent.parent
     matches = sorted({path.resolve() for path in root.rglob(name) if path.is_dir()})
-    if matches:
-        return matches[0]
-    raise RuntimeError("Missing {} next to Libmpv.xcframework".format(name))
+    return select_artifact(matches, name, target_name)
 
 
 def framework_headers(xcframework, identifier, library_name):
@@ -210,10 +223,10 @@ def main():
         vulkan = source_archive("vulkan", work)
         (work / "config.h").write_text("#define HAVE_POSIX 1\n")
         libplacebo = find_artifact(
-            xcframework, "Libplacebo.xcframework", args.packages
+            xcframework, "Libplacebo.xcframework", "Libplacebo", args.packages
         )
         libavutil = find_artifact(
-            xcframework, "Libavutil.xcframework", args.packages
+            xcframework, "Libavutil.xcframework", "Libavutil", args.packages
         )
 
         for item, binary in pending:
