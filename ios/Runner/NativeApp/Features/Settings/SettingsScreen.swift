@@ -271,9 +271,7 @@ struct SettingsScreen: View {
         .navigationBarTitleDisplayMode(usesSplitLayout ? .inline : .large)
         .toolbar {
             if usesSplitLayout {
-                ToolbarItem(placement: .topBarLeading) {
-                    splitHistoryToolbar
-                }
+                splitHistoryToolbar
             }
         }
     }
@@ -559,37 +557,32 @@ struct SettingsScreen: View {
         currentLocation = next
     }
 
-    // MARK: - 原生导航栏：< | > 液态玻璃胶囊
+    // MARK: - 原生导航栏：< | > 原生液态玻璃胶囊 + 二级页标题
 
     /// `.topBarLeading` 紧跟系统返回按钮自然排布；iPhone Duo 上系统会把它和返回按钮一起收进竖栏。
-    private var splitHistoryToolbar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 0) {
-                historyButton(
-                    systemName: "chevron.left",
-                    label: "后退",
-                    isEnabled: !backStack.isEmpty,
-                    action: goBack
-                )
-                Rectangle()
-                    .fill(Color.primary.opacity(0.18))
-                    .frame(width: 0.5, height: 18)
-                    .accessibilityHidden(true)
-                historyButton(
-                    systemName: "chevron.right",
-                    label: "前进",
-                    isEnabled: !forwardStack.isEmpty,
-                    action: goForward
-                )
-            }
-            .frame(height: 36)
-            .kazumiGlassCapsule(interactive: true)
-            .frame(height: 44)
-            .layoutPriority(1)
+    /// 两个箭头放进 `ToolbarItemGroup`，由系统共享同一颗原生液态玻璃胶囊（不再自绘 `.kazumiGlassCapsule`，避免叠两层玻璃）；
+    /// 二级页标题单独作为 `.topBarLeading` 项并隐藏共享玻璃背景，只显示文字、不会被包进箭头胶囊里。
+    @ToolbarContentBuilder
+    private var splitHistoryToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            historyButton(
+                systemName: "chevron.left",
+                label: "后退",
+                isEnabled: !backStack.isEmpty,
+                action: goBack
+            )
+            historyButton(
+                systemName: "chevron.right",
+                label: "前进",
+                isEnabled: !forwardStack.isEmpty,
+                action: goForward
+            )
+        }
 
-            if let entry = currentLocation.entry {
-                let title = entry.splitTitle
-                if !title.isEmpty {
+        if let entry = currentLocation.entry {
+            let title = entry.splitTitle
+            if !title.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
                     Text(title)
                         .font(.headline)
                         .lineLimit(1)
@@ -597,6 +590,7 @@ struct SettingsScreen: View {
                         .foregroundStyle(Color.primary)
                         .accessibilityAddTraits(.isHeader)
                 }
+                .hidesSharedToolbarBackground()
             }
         }
     }
@@ -669,5 +663,17 @@ struct SettingsScreen: View {
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
+    }
+}
+
+private extension ToolbarContent {
+    /// iOS 26 起同一侧相邻的工具栏项默认共享一颗液态玻璃胶囊；`.hidden` 让这一项不带玻璃、独立排在胶囊外。
+    @ToolbarContentBuilder
+    func hidesSharedToolbarBackground() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }
