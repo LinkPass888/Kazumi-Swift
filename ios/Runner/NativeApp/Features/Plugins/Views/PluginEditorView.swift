@@ -54,6 +54,14 @@ struct PluginEditorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if settingsDetailPush != nil {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        actionsMenu
+                            .frame(minWidth: 44, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                }
                 Picker("编辑分区", selection: $section) {
                     ForEach(Section.allCases) { item in
                         Label(item.title, systemImage: item.symbolName).tag(item)
@@ -92,46 +100,15 @@ struct PluginEditorView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(original.name.isEmpty ? "新建规则" : original.name)
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle(
+            original.name.isEmpty ? LocalizedStringKey("新建规则") : LocalizedStringKey(original.name),
+            .inline
+        )
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        Label("保存", systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(isSaving)
-                    Button {
-                        if let plugin = try? draft.build(apiLevel: KazumiAppInfo.ruleAPILevel), !plugin.name.isEmpty {
-                            UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
-                            testResult = "已复制 kazumi:// 链接"
-                        } else {
-                            errorMessage = String(localized: "请先完善规则名称与必填字段")
-                        }
-                    } label: {
-                        Label("复制分享链接", systemImage: "link")
-                    }
-                    .disabled(original.name.isEmpty)
-                    if !original.name.isEmpty {
-                        Divider()
-                        Button {
-                            Task { await saveAndTest() }
-                        } label: {
-                            Label("保存并测试规则", systemImage: "testtube.2")
-                        }
-                        .disabled(isSaving)
-                    }
-                } label: {
-                    if isSaving {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "ellipsis.circle")
-                            .foregroundStyle(Color.primary)
-                    }
+            if settingsDetailPush == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    actionsMenu
                 }
-                .tint(.primary)
             }
         }
         .alert("无法保存", isPresented: Binding(
@@ -146,6 +123,47 @@ struct PluginEditorView: View {
             draft = PluginDraft(plugin: original)
         }
     }
+
+    /// 保存、复制分享链接与保存并测试的菜单；双栏右栏里放在内容顶部，窄屏单栏里放在导航栏工具栏。
+    private var actionsMenu: some View {
+        Menu {
+            Button {
+                Task { await save() }
+            } label: {
+                Label("保存", systemImage: "square.and.arrow.down")
+            }
+            .disabled(isSaving)
+            Button {
+                if let plugin = try? draft.build(apiLevel: KazumiAppInfo.ruleAPILevel), !plugin.name.isEmpty {
+                    UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
+                    testResult = "已复制 kazumi:// 链接"
+                } else {
+                    errorMessage = String(localized: "请先完善规则名称与必填字段")
+                }
+            } label: {
+                Label("复制分享链接", systemImage: "link")
+            }
+            .disabled(original.name.isEmpty)
+            if !original.name.isEmpty {
+                Divider()
+                Button {
+                    Task { await saveAndTest() }
+                } label: {
+                    Label("保存并测试规则", systemImage: "testtube.2")
+                }
+                .disabled(isSaving)
+            }
+        } label: {
+            if isSaving {
+                ProgressView()
+            } else {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(Color.primary)
+            }
+        }
+        .tint(.primary)
+    }
+
     // MARK: - 基本信息
 
     @ViewBuilder
@@ -313,7 +331,11 @@ struct PluginEditorView: View {
             isSaving = true
             defer { isSaving = false }
             try await plugins.updatePlugin(plugin)
-            dismiss()
+            if let settingsDetailPush {
+                settingsDetailPush.pop()
+            } else {
+                dismiss()
+            }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

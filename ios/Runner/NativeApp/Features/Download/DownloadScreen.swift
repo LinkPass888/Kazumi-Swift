@@ -17,6 +17,7 @@ struct DownloadScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppEnvironment.self) private var environment
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
     private var downloads: DownloadCenter { environment.downloads }
 
@@ -26,26 +27,32 @@ struct DownloadScreen: View {
     @State private var selection: Set<String> = []
 
     var body: some View {
-        Group {
-            if downloads.records.isEmpty {
-                emptyState
-            } else {
-                list
+        VStack(spacing: 0) {
+            if settingsDetailPush != nil {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    editButton
+                        .frame(minHeight: 32)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
             }
+            Group {
+                if downloads.records.isEmpty {
+                    emptyState
+                } else {
+                    list
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("下载管理")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("下载管理", .inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(isSelecting ? "完成" : "编辑") {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        isSelecting.toggle()
-                        selection.removeAll()
-                    }
+            if settingsDetailPush == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    editButton
                 }
-                .tint(.primary)
-                .disabled(downloads.records.isEmpty)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -67,6 +74,17 @@ struct DownloadScreen: View {
         } message: {
             Text("这一部已经下好的文件会一起删掉。")
         }
+    }
+
+    private var editButton: some View {
+        Button(isSelecting ? "完成" : "编辑") {
+            withAnimation(.easeOut(duration: 0.15)) {
+                isSelecting.toggle()
+                selection.removeAll()
+            }
+        }
+        .tint(.primary)
+        .disabled(downloads.records.isEmpty)
     }
 
     private var list: some View {

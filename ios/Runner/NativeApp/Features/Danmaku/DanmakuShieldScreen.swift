@@ -2,8 +2,23 @@ import SwiftUI
 
 struct DanmakuShieldScreen: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
+    @ViewBuilder
     var body: some View {
+        if settingsDetailPush == nil {
+            shieldContent
+                .containerBackground(
+                    KazumiPalette.groupedBackground(for: colorScheme),
+                    for: .navigation
+                )
+                .settingsDetailNavigationTitle("弹幕屏蔽", .inline)
+        } else {
+            shieldContent
+        }
+    }
+
+    private var shieldContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -26,12 +41,6 @@ struct DanmakuShieldScreen: View {
             KazumiPalette.groupedBackground(for: colorScheme)
                 .ignoresSafeArea()
         }
-        .containerBackground(
-            KazumiPalette.groupedBackground(for: colorScheme),
-            for: .navigation
-        )
-        .navigationTitle("弹幕屏蔽")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -37,6 +37,7 @@ extension PluginHTTPItem {
 
 struct PluginShopView: View {
     @Environment(PluginsController.self) private var plugins
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -132,6 +133,12 @@ struct PluginShopView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if settingsDetailPush != nil {
+                detailActionBar
+                    .padding(.horizontal, pageMargin)
+                    .padding(.top, 4)
+            }
+
             controlBar
                 .padding(.horizontal, pageMargin)
                 .padding(.top, 4)
@@ -183,33 +190,34 @@ struct PluginShopView: View {
             .refreshable { await refresh(force: true) }
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("规则仓库")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("规则仓库", .large)
         .toolbar {
-            if selectedFilter == .update, plugins.updatablePluginCount > 0 {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await updateAllUpdatable() }
-                    } label: {
-                        if isUpdatingAll {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Text("更新全部")
-                                .font(.subheadline.weight(.semibold))
+            if settingsDetailPush == nil {
+                if selectedFilter == .update, plugins.updatablePluginCount > 0 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await updateAllUpdatable() }
+                        } label: {
+                            if isUpdatingAll {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text("更新全部")
+                                    .font(.subheadline.weight(.semibold))
+                            }
                         }
+                        .disabled(isUpdatingAll)
                     }
-                    .disabled(isUpdatingAll)
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    RulesRepositoryScreen()
-                } label: {
-                    Image(systemName: "link.badge.plus")
-                        .foregroundStyle(Color.primary)
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        RulesRepositoryScreen()
+                    } label: {
+                        Image(systemName: "link.badge.plus")
+                            .foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel("自定义规则仓库")
                 }
-                .accessibilityLabel("自定义规则仓库")
             }
         }
         .overlay(alignment: .bottom) {
@@ -235,6 +243,34 @@ struct PluginShopView: View {
         .onChange(of: isSearching) { _, value in
             searchFocused = value
         }
+    }
+
+    /// 双栏右栏没有导航栏，原来在工具栏里的「更新全部」和自定义规则仓库入口放在内容顶部。
+    private var detailActionBar: some View {
+        HStack(spacing: 12) {
+            Spacer(minLength: 0)
+            if selectedFilter == .update, plugins.updatablePluginCount > 0 {
+                Button {
+                    Task { await updateAllUpdatable() }
+                } label: {
+                    if isUpdatingAll {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text("更新全部")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .disabled(isUpdatingAll)
+            }
+            Button {
+                settingsDetailPush?.push(SettingsDetailPage.rulesRepository)
+            } label: {
+                Label("自定义规则仓库", systemImage: "link.badge.plus")
+                    .font(.subheadline)
+            }
+        }
+        .frame(minHeight: 32)
     }
 
     @ViewBuilder

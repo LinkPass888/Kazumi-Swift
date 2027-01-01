@@ -45,6 +45,25 @@ extension SettingsCategory.Destination {
         case .about: .about
         }
     }
+
+    /// 右栏头部栏显示的页面标题，与各页面原有的导航标题一致。
+    var title: String {
+        switch self {
+        case .player: String(localized: "播放设置")
+        case .danmaku: String(localized: "弹幕设置")
+        case .pluginList: String(localized: "规则管理")
+        case .pluginShop: String(localized: "规则仓库")
+        case .download: String(localized: "下载设置")
+        case .notification: String(localized: "通知设置")
+        case .theme: String(localized: "外观与界面")
+        case .syncBackup: String(localized: "同步设置")
+        case .network: String(localized: "网络设置")
+        case .update: String(localized: "更新设置")
+        case .logs: String(localized: "运行日志")
+        case .storage: String(localized: "存储与日志")
+        case .about: String(localized: "关于")
+        }
+    }
 }
 
 struct SettingsGroup: Identifiable, Hashable {
@@ -163,10 +182,11 @@ extension SettingsGroup {
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppRouter.self) private var router
+    @Environment(PluginsController.self) private var plugins
 
     @State private var containerSize: CGSize = .zero
     @State private var selectedDestination: SettingsCategory.Destination = .player
-    @State private var detailPath: [AppRoute] = []
+    @State private var detailStack: [SettingsDetailEntry] = []
 
     /// 宽且高（iPad、Mac Catalyst、宽分屏）：左栏 300pt。
     private var isWideTier: Bool {
@@ -198,7 +218,7 @@ struct SettingsScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .onChange(of: usesSplitLayout) { _, isSplit in
-            if !isSplit { detailPath = [] }
+            if !isSplit { detailStack = [] }
         }
         .background {
             // 这里量的是忽略安全区后的整个容器尺寸，阈值判断不受刘海/灵动岛影响；
@@ -267,17 +287,116 @@ struct SettingsScreen: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
     }
 
+    /// 右栏：纯 SwiftUI 轻量页面栈 + 自己的头部栏，不再嵌套 `NavigationStack`。
     private var detailPane: some View {
-        NavigationStack(path: $detailPath) {
-            AppRouteView(route: selectedDestination.route)
-                .navigationDestination(for: AppRoute.self) { route in
-                    AppRouteView(route: route)
-                }
+        VStack(spacing: 0) {
+            detailHeader
+            Divider()
+            detailContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .id(selectedDestination)
-        .environment(\.settingsDetailPush, SettingsDetailPush { route in
-            detailPath.append(route)
-        })
+        .environment(\.settingsDetailPush, SettingsDetailPush(
+            pushEntry: { entry in detailStack.append(entry) },
+            pop: {
+                if !detailStack.isEmpty { detailStack.removeLast() }
+            }
+        ))
+    }
+
+    private var detailHeader: some View {
+        HStack(spacing: 8) {
+            if !detailStack.isEmpty {
+                Button {
+                    detailStack.removeLast()
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("返回")
+                            .font(.body)
+                    }
+                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                    .padding(.vertical, 6)
+                    .padding(.trailing, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回")
+            }
+            Text(detailTitle)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        if let entry = detailStack.last {
+            switch entry {
+            case .route(let route):
+                AppRouteView(route: route)
+            case .page(let page):
+                SettingsDetailPageView(page: page)
+            }
+        } else {
+            AppRouteView(route: selectedDestination.route)
+                .id(selectedDestination)
+        }
+    }
+
+    private var detailTitle: String {
+        guard let entry = detailStack.last else { return selectedDestination.title }
+        return title(for: entry)
+    }
+
+    private func title(for entry: SettingsDetailEntry) -> String {
+        switch entry {
+        case .route(let route):
+            if case .pluginEditor(let ruleID) = route {
+                guard let ruleID, !ruleID.isEmpty else { return String(localized: "新建规则") }
+                return plugins.plugin(named: ruleID)?.name ?? String(localized: "编辑规则")
+            }
+            return Self.title(for: route)
+        case .page(let page):
+            switch page {
+            case .bangumiSync: return String(localized: "追番同步")
+            case .webDAV: return String(localized: "多设备同步")
+            case .deepLinks: return String(localized: "深链")
+            case .thirdPartyLicenses: return String(localized: "第三方许可证")
+            case .licenseText(let document): return document.title
+            case .rulesRepository: return String(localized: "自定义规则仓库")
+            }
+        }
+    }
+
+    private static func title(for route: AppRoute) -> String {
+        switch route {
+        case .changelog: return String(localized: "更新日志")
+        case .logs: return String(localized: "运行日志")
+        case .download: return String(localized: "下载管理")
+        case .pluginTest: return String(localized: "规则测试")
+        case .pluginShop: return String(localized: "规则仓库")
+        case .pluginList: return String(localized: "规则管理")
+        case .danmakuShield: return String(localized: "弹幕屏蔽")
+        case .syncBackup: return String(localized: "同步设置")
+        case .storage: return String(localized: "存储与日志")
+        case .playerSettings: return String(localized: "播放设置")
+        case .danmakuSettings: return String(localized: "弹幕设置")
+        case .themeSettings: return String(localized: "外观与界面")
+        case .networkSettings: return String(localized: "网络设置")
+        case .updateSettings: return String(localized: "更新设置")
+        case .downloadSettings: return String(localized: "下载设置")
+        case .notificationSettings: return String(localized: "通知设置")
+        case .about: return String(localized: "关于")
+        case .pluginEditor: return String(localized: "编辑规则")
+        default: return String(localized: "设置")
+        }
     }
 
     private func sidebarRow(_ category: SettingsCategory) -> some View {
@@ -312,8 +431,8 @@ struct SettingsScreen: View {
     }
 
     private func select(_ destination: SettingsCategory.Destination) {
+        detailStack = []
         guard selectedDestination != destination else { return }
-        detailPath = []
         selectedDestination = destination
     }
 

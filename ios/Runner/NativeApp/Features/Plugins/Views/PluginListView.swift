@@ -9,9 +9,6 @@ struct PluginListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isShowingImportSheet = false
-    @State private var isShowingShop = false
-    @State private var isShowingNewRule = false
-    @State private var selectedRule: Plugin?
     @State private var loginRule: Plugin?
     @State private var pendingDeletion: Plugin?
     @State private var pendingBatchDeletion = false
@@ -94,11 +91,61 @@ struct PluginListView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if settingsDetailPush != nil {
+                detailActionBar
+            }
+            pluginList
+        }
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+        .task {
+            _ = try? await plugins.ensurePluginCatalog()
+        }
+        .sheet(item: $loginRule) { plugin in
+            RuleLoginScreen(plugin: plugin)
+        }
+        .sheet(isPresented: $isShowingImportSheet) {
+            PluginImportSheet { summary in
+                await applyImport(summary)
+            }
+        }
+        .alert("提示", isPresented: Binding(
+            get: { updateSummary != nil },
+            set: { if !$0 { updateSummary = nil } }
+        )) {
+            Button("好", role: .cancel) { updateSummary = nil }
+        } message: {
+            Text(updateSummary ?? "")
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .onAppear {
+            if plugins.pluginList.isEmpty { plugins.load() }
+        }
+    }
+
+    @ViewBuilder
+    private var pluginList: some View {
+        if settingsDetailPush == nil {
+            listContent
+                .toolbar { toolbarContent }
+        } else {
+            listContent
+        }
+    }
+
+    private var listContent: some View {
         List {
             Section {
                 Group {
                     Button {
-                        isShowingShop = true
+                        openShop()
                     } label: {
                         HStack(spacing: 0) {
                             Label("规则仓库", systemImage: "shippingbox")
@@ -181,56 +228,65 @@ struct PluginListView: View {
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)
         .scrollContentBackground(.hidden)
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("规则管理")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("规则管理", .large)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .task {
-            _ = try? await plugins.ensurePluginCatalog()
-        }
-        .toolbar { toolbarContent }
-        .navigationDestination(isPresented: Binding(
-            get: { selectedRule != nil },
-            set: { if !$0 { selectedRule = nil } }
-        )) {
-            if let selectedRule {
-                PluginEditorView(original: selectedRule)
+    }
+
+    /// 双栏右栏没有导航栏，批量编辑的按钮直接放在列表上方。
+    private var detailActionBar: some View {
+        HStack(spacing: 12) {
+            if isEditingSelection {
+                Button {
+                    toggleAllSelected()
+                } label: {
+                    Text(allSelected ? String(localized: "取消全选") : String(localized: "全选"))
+                }
+                Spacer(minLength: 0)
+                Button(role: .destructive) {
+                    pendingBatchDeletion = true
+                } label: {
+                    Text(selection.isEmpty ? "删除" : String(localized: "删除 \(selection.count)"))
+                }
+                .disabled(selection.isEmpty)
+                Button {
+                    isEditingSelection = false
+                    selection.removeAll()
+                } label: {
+                    Text("完成")
+                }
+            } else {
+                Spacer(minLength: 0)
+                Button {
+                    isEditingSelection = true
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                        .foregroundStyle(
+                            plugins.pluginList.isEmpty
+                                ? KazumiPalette.tertiaryText(for: colorScheme)
+                                : Color.primary
+                        )
+                }
+                .disabled(plugins.pluginList.isEmpty)
+                .accessibilityLabel("批量编辑")
             }
         }
-        .navigationDestination(isPresented: $isShowingShop) {
-            PluginShopView()
-        }
-        .navigationDestination(isPresented: $isShowingNewRule) {
-            PluginEditorView(original: Plugin.template(apiLevel: KazumiAppInfo.ruleAPILevel))
-        }
-        .sheet(item: $loginRule) { plugin in
-            RuleLoginScreen(plugin: plugin)
-        }
-        .sheet(isPresented: $isShowingImportSheet) {
-            PluginImportSheet { summary in
-                await applyImport(summary)
-            }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { updateSummary != nil },
-            set: { if !$0 { updateSummary = nil } }
-        )) {
-            Button("好", role: .cancel) { updateSummary = nil }
-        } message: {
-            Text(updateSummary ?? "")
-        }
-        .alert("操作失败", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-        .onAppear {
-            if plugins.pluginList.isEmpty { plugins.load() }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private var allSelected: Bool {
+        !plugins.pluginList.isEmpty && selection.count == plugins.pluginList.count
+    }
+
+    private func toggleAllSelected() {
+        if allSelected {
+            selection.removeAll()
+        } else {
+            selection = Set(plugins.pluginList.map(\.name))
         }
     }
+
     // MARK: - 行
 
     @ViewBuilder
@@ -240,7 +296,7 @@ struct PluginListView: View {
                 if isEditingSelection {
                     toggle(plugin)
                 } else {
-                    selectedRule = plugin
+                    openEditor(plugin)
                 }
             } label: {
                 PluginRowView(
@@ -308,10 +364,26 @@ struct PluginListView: View {
     }
 
     private func openRuleTest(_ plugin: Plugin) {
+        navigate(.pluginTest(ruleID: plugin.name))
+    }
+
+    private func openEditor(_ plugin: Plugin) {
+        navigate(.pluginEditor(ruleID: plugin.name))
+    }
+
+    private func openNewRule() {
+        navigate(.pluginEditor(ruleID: nil))
+    }
+
+    private func openShop() {
+        navigate(.pluginShop)
+    }
+
+    private func navigate(_ route: AppRoute) {
         if let settingsDetailPush {
-            settingsDetailPush.push(.pluginTest(ruleID: plugin.name))
+            settingsDetailPush.push(route)
         } else {
-            router.push(.pluginTest(ruleID: plugin.name))
+            router.push(route)
         }
     }
 
@@ -320,7 +392,7 @@ struct PluginListView: View {
         let isBusy = isUpdating || updatingRuleIDs.contains(plugin.id)
         return Menu {
             Button {
-                selectedRule = plugin
+                openEditor(plugin)
             } label: {
                 Label("编辑规则", systemImage: "square.and.pencil")
             }
@@ -405,7 +477,7 @@ struct PluginListView: View {
         }
         Divider()
         Button {
-            isShowingNewRule = true
+            openNewRule()
         } label: {
             Label("新建规则", systemImage: "square.and.pencil")
         }
@@ -415,13 +487,8 @@ struct PluginListView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             if isEditingSelection {
-                let allSelected = selection.count == plugins.pluginList.count
                 Button {
-                    if allSelected {
-                        selection.removeAll()
-                    } else {
-                        selection = Set(plugins.pluginList.map(\.name))
-                    }
+                    toggleAllSelected()
                 } label: {
                     Text(allSelected ? String(localized: "取消全选") : String(localized: "全选"))
                         .foregroundStyle(Color.primary)

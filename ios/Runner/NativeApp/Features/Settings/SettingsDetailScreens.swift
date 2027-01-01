@@ -22,8 +22,7 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.large)
+            .settingsDetailNavigationTitle(title, .large)
             .scrollContentBackground(.hidden)
             .background {
                 if !onGlass {
@@ -398,6 +397,7 @@ struct DanmakuSettingsScreen: View {
     }
     @Environment(SettingsStore.self) private var settings
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingRestore = false
     @State private var showRestoredToast = false
@@ -436,6 +436,19 @@ struct DanmakuSettingsScreen: View {
                 Group {
                     if inPlayerPanel {
                         DanmakuShieldEditor(onGlass: isSlim)
+                    } else if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(.danmakuShield)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("关键词屏蔽", systemImage: "eye.slash")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
                     } else {
                         NavigationLink {
                             DanmakuShieldScreen()

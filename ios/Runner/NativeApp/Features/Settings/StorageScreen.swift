@@ -113,8 +113,7 @@ struct StorageScreen: View {
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .navigationTitle("存储与日志")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("存储与日志", .large)
         .scrollContentBackground(.hidden)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .task { await refreshSize() }
