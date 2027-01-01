@@ -58,6 +58,7 @@ struct RulesRepositoryScreen: View {
             builtInSection
             customSection
         }
+        .settingsDetailSplitMargin()
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)

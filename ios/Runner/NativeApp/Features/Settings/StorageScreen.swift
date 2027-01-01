@@ -110,6 +110,7 @@ struct StorageScreen: View {
                 }
             }
         }
+        .settingsDetailSplitMargin()
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)

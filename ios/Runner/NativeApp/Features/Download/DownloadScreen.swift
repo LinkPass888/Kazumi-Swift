@@ -150,6 +150,7 @@ struct DownloadScreen: View {
                 .listRowSeparator(.hidden)
             }
         }
+        .settingsDetailSplitMargin()
         .listStyle(.insetGrouped)
         .listSectionSpacing(10)
         .scrollContentBackground(.hidden)

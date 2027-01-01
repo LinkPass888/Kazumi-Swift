@@ -224,6 +224,7 @@ struct PluginListView: View {
                 }
             }
         }
+        .settingsDetailSplitMargin()
         .listSectionSpacing(.custom(12))
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)

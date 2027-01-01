@@ -120,6 +120,7 @@ struct SyncBackupScreen: View {
                 Text("文件")
             }
         }
+        .settingsDetailSplitMargin()
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
