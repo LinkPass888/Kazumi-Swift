@@ -10,15 +10,17 @@ enum SettingsDetailPage: Hashable {
     case rulesRepository
 }
 
-/// 双栏右栏轻量页面栈里的一个条目。
+/// 双栏右栏独立导航栈里的一个条目。
+/// 右栏 `NavigationStack` 只注册 `SettingsDetailEntry.self` 这一种目的地，
+/// 绝不注册 `AppRoute.self`（外层「我的」导航栈已经注册了它，重复注册会导致一进双栏就退出设置页）。
 enum SettingsDetailEntry: Hashable {
     case route(AppRoute)
     case page(SettingsDetailPage)
 }
 
 /// 宽屏双栏设置页里右栏自己的二级跳转入口。
-/// 注入后，设置详情页把二级页推进右栏的轻量页面栈（纯 SwiftUI 数组，不再嵌套 `NavigationStack`），
-/// 不会盖住双栏；未注入时（窄屏单栏、播放器内设置等）继续走外层 `router.push` 或原有的 `NavigationLink`。
+/// 注入后，设置详情页把二级页推进右栏独立的 `NavigationStack`，不会盖住双栏；
+/// 未注入时（窄屏单栏、播放器内设置等）继续走外层 `router.push` 或原有的 `NavigationLink`。
 struct SettingsDetailPush {
     let pushEntry: @MainActor (SettingsDetailEntry) -> Void
     var pop: @MainActor () -> Void = {}
@@ -45,23 +47,20 @@ extension EnvironmentValues {
     }
 }
 
-/// 双栏右栏里的页面不需要再向外层导航栏上报标题和显示模式（外层是「设置」自己的导航栏），
-/// 标题统一由右栏头部栏显示；未注入右栏页面栈时（窄屏单栏、播放器内）保持原有导航标题。
+/// 双栏右栏的页面都由右栏自己的原生 `NavigationStack` 承接标题：
+/// 压入的二级页恢复原生 `.navigationTitle` / `.navigationBarTitleDisplayMode(.inline)`（原生返回按钮、
+/// 原生工具栏与搜索框）；根页由左侧选中项表达当前分类，同样用紧凑的 inline 标题，避免与外层「设置」大标题叠成双大标题。
+/// 未注入右栏时（窄屏单栏、播放器内）保持原有导航标题与显示模式不变。
 private struct SettingsDetailNavigationTitleModifier: ViewModifier {
     let title: LocalizedStringKey
     let displayMode: NavigationBarItem.TitleDisplayMode
 
     @Environment(\.settingsDetailPush) private var settingsDetailPush
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if settingsDetailPush == nil {
-            content
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(displayMode)
-        } else {
-            content
-        }
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(settingsDetailPush == nil ? displayMode : .inline)
     }
 }
 

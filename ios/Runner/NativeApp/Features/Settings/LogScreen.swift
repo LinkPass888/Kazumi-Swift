@@ -2,7 +2,6 @@ import SwiftUI
 
 struct LogScreen: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @State private var entries: [KazumiLogBuffer.Entry] = []
     @State private var filter = LogFilter.all
     @State private var searchText = ""
@@ -32,11 +31,17 @@ struct LogScreen: View {
     }
 
     var body: some View {
-        logBody
+        logContent
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
+            .searchable(text: $searchText, prompt: "搜索日志")
             .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .settingsDetailNavigationTitle("运行日志", .large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    logMenu
+                }
+            }
             .confirmationDialog(clearDialogTitle, isPresented: $isConfirmingClear, titleVisibility: .visible) {
                 Button("清空", role: .destructive) {
                     switch filter {
@@ -52,26 +57,8 @@ struct LogScreen: View {
             .task { refresh() }
     }
 
-    @ViewBuilder
-    private var logBody: some View {
-        if settingsDetailPush == nil {
-            logContent
-                .searchable(text: $searchText, prompt: "搜索日志")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        logMenu
-                    }
-                }
-        } else {
-            logContent
-        }
-    }
-
     private var logContent: some View {
         VStack(spacing: 0) {
-            if settingsDetailPush != nil {
-                detailSearchBar
-            }
             Picker("分类", selection: $filter) {
                 ForEach(LogFilter.allFilters) { item in
                     Text(item.title).tag(item)
@@ -143,46 +130,6 @@ struct LogScreen: View {
         } label: {
             Image(systemName: "ellipsis.circle")
         }
-    }
-
-    /// 双栏右栏没有导航栏，搜索框和菜单直接放在内容顶部。
-    private var detailSearchBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(Color.secondary)
-                TextField("搜索日志", text: $searchText)
-                    .font(.subheadline)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清空搜索")
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(
-                KazumiPalette.cardShape(cornerRadius: 10, scheme: colorScheme, bordered: false)
-            )
-
-            logMenu
-                .font(.system(size: 18))
-                .foregroundStyle(Color.primary)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
     }
 
     private var clearDialogTitle: String {

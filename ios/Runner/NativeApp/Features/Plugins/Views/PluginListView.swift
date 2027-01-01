@@ -91,53 +91,39 @@ struct PluginListView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if settingsDetailPush != nil {
-                detailActionBar
+        listContent
+            .toolbar { toolbarContent }
+            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .task {
+                _ = try? await plugins.ensurePluginCatalog()
             }
-            pluginList
-        }
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .task {
-            _ = try? await plugins.ensurePluginCatalog()
-        }
-        .sheet(item: $loginRule) { plugin in
-            RuleLoginScreen(plugin: plugin)
-        }
-        .sheet(isPresented: $isShowingImportSheet) {
-            PluginImportSheet { summary in
-                await applyImport(summary)
+            .sheet(item: $loginRule) { plugin in
+                RuleLoginScreen(plugin: plugin)
             }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { updateSummary != nil },
-            set: { if !$0 { updateSummary = nil } }
-        )) {
-            Button("好", role: .cancel) { updateSummary = nil }
-        } message: {
-            Text(updateSummary ?? "")
-        }
-        .alert("操作失败", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-        .onAppear {
-            if plugins.pluginList.isEmpty { plugins.load() }
-        }
-    }
-
-    @ViewBuilder
-    private var pluginList: some View {
-        if settingsDetailPush == nil {
-            listContent
-                .toolbar { toolbarContent }
-        } else {
-            listContent
-        }
+            .sheet(isPresented: $isShowingImportSheet) {
+                PluginImportSheet { summary in
+                    await applyImport(summary)
+                }
+            }
+            .alert("提示", isPresented: Binding(
+                get: { updateSummary != nil },
+                set: { if !$0 { updateSummary = nil } }
+            )) {
+                Button("好", role: .cancel) { updateSummary = nil }
+            } message: {
+                Text(updateSummary ?? "")
+            }
+            .alert("操作失败", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("好", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .onAppear {
+                if plugins.pluginList.isEmpty { plugins.load() }
+            }
     }
 
     private var listContent: some View {
@@ -230,49 +216,6 @@ struct PluginListView: View {
         .scrollContentBackground(.hidden)
         .settingsDetailNavigationTitle("规则管理", .large)
         .scrollEdgeEffectStyle(.soft, for: .top)
-    }
-
-    /// 双栏右栏没有导航栏，批量编辑的按钮直接放在列表上方。
-    private var detailActionBar: some View {
-        HStack(spacing: 12) {
-            if isEditingSelection {
-                Button {
-                    toggleAllSelected()
-                } label: {
-                    Text(allSelected ? String(localized: "取消全选") : String(localized: "全选"))
-                }
-                Spacer(minLength: 0)
-                Button(role: .destructive) {
-                    pendingBatchDeletion = true
-                } label: {
-                    Text(selection.isEmpty ? "删除" : String(localized: "删除 \(selection.count)"))
-                }
-                .disabled(selection.isEmpty)
-                Button {
-                    isEditingSelection = false
-                    selection.removeAll()
-                } label: {
-                    Text("完成")
-                }
-            } else {
-                Spacer(minLength: 0)
-                Button {
-                    isEditingSelection = true
-                } label: {
-                    Image(systemName: "checkmark.circle")
-                        .foregroundStyle(
-                            plugins.pluginList.isEmpty
-                                ? KazumiPalette.tertiaryText(for: colorScheme)
-                                : Color.primary
-                        )
-                }
-                .disabled(plugins.pluginList.isEmpty)
-                .accessibilityLabel("批量编辑")
-            }
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
 
     private var allSelected: Bool {

@@ -54,14 +54,6 @@ struct PluginEditorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if settingsDetailPush != nil {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        actionsMenu
-                            .frame(minWidth: 44, minHeight: 36)
-                            .contentShape(Rectangle())
-                    }
-                }
                 Picker("编辑分区", selection: $section) {
                     ForEach(Section.allCases) { item in
                         Label(item.title, systemImage: item.symbolName).tag(item)
@@ -105,10 +97,8 @@ struct PluginEditorView: View {
             .inline
         )
         .toolbar {
-            if settingsDetailPush == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    actionsMenu
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                actionsMenu
             }
         }
         .alert("无法保存", isPresented: Binding(
@@ -124,7 +114,7 @@ struct PluginEditorView: View {
         }
     }
 
-    /// 保存、复制分享链接与保存并测试的菜单；双栏右栏里放在内容顶部，窄屏单栏里放在导航栏工具栏。
+    /// 保存、复制分享链接与保存并测试的菜单（导航栏右上角）。
     private var actionsMenu: some View {
         Menu {
             Button {

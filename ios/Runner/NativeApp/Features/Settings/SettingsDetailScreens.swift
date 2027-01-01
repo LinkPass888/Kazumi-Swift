@@ -1331,7 +1331,9 @@ struct ThemeSettingsScreen: View {
                 Group {
                     Toggle("OLED优化", isOn: oledBinding)
                     Toggle("触感反馈", isOn: hapticBinding)
+                    #if !targetEnvironment(macCatalyst)
                     Toggle("上滑时缩小底部标签栏", isOn: tabBarBinding)
+                    #endif
                     Toggle(isOn: searchNSFWBinding) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("搜索结果显示 NSFW")

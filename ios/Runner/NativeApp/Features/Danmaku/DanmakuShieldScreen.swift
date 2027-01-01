@@ -2,20 +2,14 @@ import SwiftUI
 
 struct DanmakuShieldScreen: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
-    @ViewBuilder
     var body: some View {
-        if settingsDetailPush == nil {
-            shieldContent
-                .containerBackground(
-                    KazumiPalette.groupedBackground(for: colorScheme),
-                    for: .navigation
-                )
-                .settingsDetailNavigationTitle("弹幕屏蔽", .inline)
-        } else {
-            shieldContent
-        }
+        shieldContent
+            .containerBackground(
+                KazumiPalette.groupedBackground(for: colorScheme),
+                for: .navigation
+            )
+            .settingsDetailNavigationTitle("弹幕屏蔽", .inline)
     }
 
     private var shieldContent: some View {

@@ -17,7 +17,6 @@ struct DownloadScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppEnvironment.self) private var environment
     @Environment(AppRouter.self) private var router
-    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
     private var downloads: DownloadCenter { environment.downloads }
 
@@ -27,32 +26,18 @@ struct DownloadScreen: View {
     @State private var selection: Set<String> = []
 
     var body: some View {
-        VStack(spacing: 0) {
-            if settingsDetailPush != nil {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    editButton
-                        .frame(minHeight: 32)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
+        Group {
+            if downloads.records.isEmpty {
+                emptyState
+            } else {
+                list
             }
-            Group {
-                if downloads.records.isEmpty {
-                    emptyState
-                } else {
-                    list
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .settingsDetailNavigationTitle("下载管理", .inline)
         .toolbar {
-            if settingsDetailPush == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    editButton
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                editButton
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
