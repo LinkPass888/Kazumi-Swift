@@ -27,6 +27,38 @@ struct SettingsCategory: Identifiable, Hashable {
 }
 
 extension SettingsCategory.Destination {
+    /// 左栏设置搜索用到的关键词：分类标题与副标题之外的高频词，让「解码」「WebDAV」「日志」等也能命中对应分类。
+    var searchKeywords: [String] {
+        switch self {
+        case .player:
+            ["解码", "硬解", "硬件解码", "超分辨率", "超分", "低内存", "倍速", "画中画", "跳过", "片头", "片尾", "渲染", "播放", "画质", "帧率", "缩放", "HDR", "音轨"]
+        case .danmaku:
+            ["弹幕", "屏蔽", "关键词", "字号", "透明度", "字体", "描边", "速度", "显示区域", "过滤", "来源", "合并"]
+        case .pluginList:
+            ["规则", "插件", "仓库", "导入", "导出", "编辑", "测试", "更新", "番剧资源", "分享"]
+        case .pluginShop:
+            ["规则仓库", "商店", "目录", "安装", "自定义仓库"]
+        case .download:
+            ["下载", "离线", "缓存", "并发", "分片", "下载位置", "文件夹", "同时下载"]
+        case .notification:
+            ["通知", "提醒", "追番更新", "排程", "权限", "铃铛"]
+        case .theme:
+            ["主题", "颜色", "配色", "系统色", "OLED", "深色", "浅色", "外观", "界面", "启动页", "图标", "液态玻璃"]
+        case .syncBackup:
+            ["同步", "多设备", "多设备同步", "WebDAV", "备份", "恢复", "追番", "Bangumi", "深链"]
+        case .network:
+            ["网络", "代理", "加速", "访问加速", "反代", "镜像", "UA", "请求头", "超时"]
+        case .update:
+            ["更新", "检查更新", "自动更新", "规则更新", "版本"]
+        case .logs:
+            ["日志", "运行日志", "错误日志"]
+        case .storage:
+            ["存储", "缓存", "日志", "图片缓存", "清理", "空间"]
+        case .about:
+            ["关于", "版本", "更新日志", "许可", "开源", "致谢", "深链", "第三方许可证"]
+        }
+    }
+
     /// 复用到 `AppRouteView` 的同一个路由，窄屏 push 与宽屏右栏根视图共用一套详情页。
     var route: AppRoute {
         switch self {
@@ -166,8 +198,14 @@ struct SettingsScreen: View {
 
     @State private var containerSize: CGSize = .zero
     @State private var safeAreaWidth: CGFloat = 0
-    @State private var selectedDestination: SettingsCategory.Destination = .player
-    @State private var detailPath: [SettingsDetailEntry] = []
+    @State private var currentLocation = SettingsDetailLocation(category: .player, entry: nil)
+    @State private var backStack: [SettingsDetailLocation] = []
+    @State private var forwardStack: [SettingsDetailLocation] = []
+    @State private var searchQuery = ""
+
+    private var selectedDestination: SettingsCategory.Destination {
+        currentLocation.category
+    }
 
     /// 宽且高（iPad、Mac Catalyst、宽分屏）。
     private var isWideTier: Bool {
@@ -190,15 +228,6 @@ struct SettingsScreen: View {
         return min(max(base * 0.33, 260), 340)
     }
 
-    /// 右栏根页里只有需要原生导航栏承载工具栏 / 搜索框的分类才显示右栏导航栏；
-    /// 其余根页隐藏右栏导航栏，避免与外层「设置」标题叠出多余标题行。
-    private var rootShowsNavigationBar: Bool {
-        switch selectedDestination {
-        case .pluginList, .pluginShop, .logs: true
-        default: false
-        }
-    }
-
     var body: some View {
         Group {
             if usesSplitLayout {
@@ -210,7 +239,11 @@ struct SettingsScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .onChange(of: usesSplitLayout) { _, isSplit in
-            if !isSplit { detailPath = [] }
+            if !isSplit {
+                backStack = []
+                forwardStack = []
+                currentLocation = SettingsDetailLocation(category: currentLocation.category, entry: nil)
+            }
         }
         .background {
             // 这里量的是忽略安全区后的整个容器尺寸，阈值判断不受刘海/灵动岛影响；
@@ -234,8 +267,15 @@ struct SettingsScreen: View {
                     }
             }
         }
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(isShortTier ? .inline : .large)
+        .navigationTitle(pageNavigationTitle)
+        .navigationBarTitleDisplayMode(usesSplitLayout ? .inline : .large)
+        .toolbar {
+            if usesSplitLayout {
+                ToolbarItem(placement: .principal) {
+                    splitHistoryToolbar
+                }
+            }
+        }
     }
 
     // MARK: - 窄屏单栏（保持原样）
@@ -273,38 +313,146 @@ struct SettingsScreen: View {
         }
     }
 
+    private var sidebarSearchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(Color.secondary)
+            TextField("搜索", text: $searchQuery)
+                .font(.subheadline)
+                .textFieldStyle(.plain)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 36)
+        .frame(maxWidth: .infinity)
+        .kazumiGlassCapsule()
+        .frame(minHeight: 44)
+    }
+
+    private var searchTokens: [String] {
+        searchQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+    }
+
+    private var filteredSidebarGroups: [SettingsGroup] {
+        let tokens = searchTokens
+        guard !tokens.isEmpty else { return SettingsGroup.all }
+        return SettingsGroup.all.compactMap { group in
+            let categories = group.categories.filter { category in
+                matchesSearch(category, groupTitle: group.title, tokens: tokens)
+            }
+            guard !categories.isEmpty else { return nil }
+            return SettingsGroup(id: group.id, title: group.title, categories: categories)
+        }
+    }
+
+    private func matchesSearch(_ category: SettingsCategory, groupTitle: String, tokens: [String]) -> Bool {
+        let haystack = [category.label, category.description, groupTitle] + category.destination.searchKeywords
+        return tokens.allSatisfy { token in
+            haystack.contains { $0.localizedCaseInsensitiveContains(token) }
+        }
+    }
+
     private var sidebarList: some View {
-        List {
-            ForEach(SettingsGroup.all) { group in
+        let groups = filteredSidebarGroups
+        let isSearching = !searchTokens.isEmpty
+        return List {
+            if groups.isEmpty {
                 Section {
-                    ForEach(group.categories) { category in
-                        sidebarRow(category)
+                    Text("未找到匹配的设置项")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 12)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            } else {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.categories) { category in
+                            sidebarRow(category)
+                        }
+                    } header: {
+                        Text(group.title)
                     }
-                } header: {
-                    Text(group.title)
                 }
             }
-            debugSection
+            if !isSearching {
+                debugSection
+            }
         }
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
-    }
-
-    /// 右栏：独立的 `NavigationStack`，只注册 `SettingsDetailEntry.self`（绝不注册 `AppRoute.self`）。
-    /// 根页直接渲染当前选中分类；二级页压入 `detailPath`，享有原生返回、标题、工具栏、搜索与右滑返回。
-    private var detailPane: some View {
-        NavigationStack(path: $detailPath) {
-            AppRouteView(route: selectedDestination.route)
-                .id(selectedDestination)
-                .toolbar(rootShowsNavigationBar ? .automatic : .hidden, for: .navigationBar)
-                .navigationDestination(for: SettingsDetailEntry.self) { entry in
-                    detailView(for: entry)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // 搜索条不随列表滚动；往上滚时从搜索条下沿往上的整片顶部都铺着材质，
+            // 材质向上延伸到导航栏下方，底部 10pt 渐隐避免与列表内容交界出现硬边。
+            sidebarSearchField
+                .padding(.horizontal, 12)
+                .padding(.top, 2)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                .background {
+                    Rectangle()
+                        .fill(.bar)
+                        .mask {
+                            VStack(spacing: 0) {
+                                Rectangle()
+                                LinearGradient(
+                                    colors: [Color.black, Color.black.opacity(0)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 10)
+                            }
+                        }
+                        .ignoresSafeArea(edges: .top)
                 }
         }
+    }
+
+    /// 双栏模式下原生导航栏不显示标题（右栏二级页标题显示在 `.principal` 胶囊右侧），
+    /// 窄屏单栏保持原来的「设置」大标题。
+    private var pageNavigationTitle: LocalizedStringKey {
+        usesSplitLayout ? "" : "设置"
+    }
+
+    /// 右栏：零嵌套 `NavigationStack`，由外层唯一 `NavigationStack` 承载原生导航栏，
+    /// 这里用轻量 SwiftUI 历史栈切换分类根页（`entry == nil`）与二级页（`entry != nil`）。
+    private var detailPane: some View {
+        Group {
+            if let entry = currentLocation.entry {
+                detailView(for: entry)
+            } else {
+                AppRouteView(route: currentLocation.category.route)
+            }
+        }
+        .id(currentLocation)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.settingsDetailPush, SettingsDetailPush(
-            pushEntry: { entry in detailPath.append(entry) },
+            pushEntry: { entry in
+                push(entry)
+            },
             pop: {
-                if !detailPath.isEmpty { detailPath.removeLast() }
+                goBack()
             }
         ))
     }
@@ -343,10 +491,108 @@ struct SettingsScreen: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    // MARK: - 右栏历史栈
+
     private func select(_ destination: SettingsCategory.Destination) {
-        detailPath = []
-        guard selectedDestination != destination else { return }
-        selectedDestination = destination
+        navigate(to: SettingsDetailLocation(category: destination, entry: nil))
+    }
+
+    private func push(_ entry: SettingsDetailEntry) {
+        navigate(to: SettingsDetailLocation(category: currentLocation.category, entry: entry))
+    }
+
+    private func navigate(to target: SettingsDetailLocation) {
+        guard target != currentLocation else { return }
+        backStack.append(currentLocation)
+        forwardStack.removeAll()
+        currentLocation = target
+    }
+
+    private func goBack() {
+        guard let previous = backStack.popLast() else { return }
+        forwardStack.append(currentLocation)
+        currentLocation = previous
+    }
+
+    private func goForward() {
+        guard let next = forwardStack.popLast() else { return }
+        backStack.append(currentLocation)
+        currentLocation = next
+    }
+
+    // MARK: - 原生导航栏：< | > 液态玻璃胶囊
+
+    /// 分界线右侧起点到安全区左缘的距离：左栏宽 + 右内边距 8pt + 1pt 分界线。
+    private var detailPaneLeadingEdge: CGFloat {
+        sidebarWidth + 8 + 1
+    }
+
+    /// 原生 `.principal` 槽位在导航栏里水平居中，给它 `安全区宽 − 2 × 目标左缘` 的宽度，
+    /// 槽位左缘就正好落在分界线右侧 10pt（右栏靠左）；宽度不够时保底能放下一整颗历史胶囊。
+    private var principalToolbarWidth: CGFloat {
+        let base = safeAreaWidth > 0 ? safeAreaWidth : containerSize.width
+        let desiredLeading = detailPaneLeadingEdge + 10
+        let natural = base - 2 * desiredLeading
+        return max(natural, 92)
+    }
+
+    private var splitHistoryToolbar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                historyButton(
+                    systemName: "chevron.left",
+                    label: "后退",
+                    isEnabled: !backStack.isEmpty,
+                    action: goBack
+                )
+                Rectangle()
+                    .fill(Color.primary.opacity(0.18))
+                    .frame(width: 0.5, height: 18)
+                    .accessibilityHidden(true)
+                historyButton(
+                    systemName: "chevron.right",
+                    label: "前进",
+                    isEnabled: !forwardStack.isEmpty,
+                    action: goForward
+                )
+            }
+            .frame(height: 36)
+            .kazumiGlassCapsule(interactive: true)
+            .frame(height: 44)
+            .layoutPriority(1)
+
+            if let entry = currentLocation.entry {
+                let title = entry.splitTitle
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(Color.primary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(width: principalToolbarWidth, alignment: .leading)
+    }
+
+    private func historyButton(
+        systemName: String,
+        label: LocalizedStringKey,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isEnabled ? Color.primary : Color.primary.opacity(0.28))
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(Text(label))
     }
 
     // MARK: - 分类行

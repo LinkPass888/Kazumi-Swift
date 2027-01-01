@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LogScreen: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @State private var entries: [KazumiLogBuffer.Entry] = []
     @State private var filter = LogFilter.all
     @State private var searchText = ""
@@ -34,7 +35,7 @@ struct LogScreen: View {
         logContent
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
-            .searchable(text: $searchText, prompt: "搜索日志")
+            .settingsDetailSearchable(text: $searchText, prompt: "搜索日志")
             .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .settingsDetailNavigationTitle("运行日志", .large)
             .toolbar {
@@ -57,8 +58,47 @@ struct LogScreen: View {
             .task { refresh() }
     }
 
+    /// 双栏模式下外层导航栏不挂 `.searchable`（会盖到双栏顶部），改成页面内嵌的玻璃搜索栏。
+    private var logSearchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(Color.secondary)
+            TextField("搜索日志", text: $searchText)
+                .font(.subheadline)
+                .textFieldStyle(.plain)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 36)
+        .frame(maxWidth: .infinity)
+        .kazumiGlassCapsule()
+        .frame(minHeight: 44)
+        .frame(maxWidth: 700)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
     private var logContent: some View {
         VStack(spacing: 0) {
+            if settingsDetailPush != nil {
+                logSearchField
+            }
             Picker("分类", selection: $filter) {
                 ForEach(LogFilter.allFilters) { item in
                     Text(item.title).tag(item)
