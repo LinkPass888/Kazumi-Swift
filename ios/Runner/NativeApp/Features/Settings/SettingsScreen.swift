@@ -450,6 +450,8 @@ struct SettingsScreen: View {
 
     private func sidebarRow(_ category: SettingsCategory) -> some View {
         let isSelected = category.destination == selectedDestination
+        let selectedFill = KazumiPalette.accent(for: colorScheme)
+            .opacity(colorScheme == .dark ? 0.24 : 0.14)
         return Button {
             select(category.destination)
         } label: {
@@ -463,19 +465,10 @@ struct SettingsScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(KazumiPalette.accent(for: colorScheme).opacity(colorScheme == .dark ? 0.24 : 0.14))
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
-        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+        .listRowBackground(isSelected ? selectedFill : KazumiPalette.groupedRow(for: colorScheme))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
