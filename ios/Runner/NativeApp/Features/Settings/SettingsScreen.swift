@@ -302,8 +302,6 @@ struct SettingsScreen: View {
                 debugSection
             }
         }
-        .frame(maxWidth: 700)
-        .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollContentBackground(.hidden)
         .searchable(
@@ -311,6 +309,10 @@ struct SettingsScreen: View {
             placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: "搜索"
         )
+        // iOS 26 默认在搜索激活时藏起导航栏与底部标签栏，取消时再弹回来会让顶部淡出效果和底部一起跳；
+        // 保持它们原位，只收起搜索框。
+        .searchPresentationToolbarBehavior(.avoidHidingContent)
+        .background(KazumiPalette.groupedBackground(for: colorScheme))
     }
 
     // MARK: - 宽屏双栏
