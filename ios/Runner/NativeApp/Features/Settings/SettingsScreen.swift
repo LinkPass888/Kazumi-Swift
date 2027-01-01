@@ -589,6 +589,8 @@ struct SettingsScreen: View {
                         .font(.headline)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .frame(maxWidth: 280, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(Color.primary)
                         .accessibilityAddTraits(.isHeader)
                 }
