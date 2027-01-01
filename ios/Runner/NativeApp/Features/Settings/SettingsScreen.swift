@@ -278,26 +278,41 @@ struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 窄屏单栏（保持原样）
+    // MARK: - 窄屏单栏
 
     private var compactList: some View {
-        List {
-            ForEach(SettingsGroup.all) { group in
+        let groups = filteredSidebarGroups
+        let isSearching = !searchTokens.isEmpty
+        return List {
+            if groups.isEmpty {
                 Section {
-                    ForEach(group.categories) { category in
-                        categoryRow(category)
-                            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                    noSearchResultsRow
+                }
+            } else {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.categories) { category in
+                            categoryRow(category)
+                                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+                        }
+                    } header: {
+                        Text(group.title)
                     }
-                } header: {
-                    Text(group.title)
                 }
             }
-            debugSection
+            if !isSearching {
+                debugSection
+            }
         }
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollContentBackground(.hidden)
+        .searchable(
+            text: $searchQuery,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "搜索"
+        )
     }
 
     // MARK: - 宽屏双栏
@@ -309,6 +324,7 @@ struct SettingsScreen: View {
                 .padding(.trailing, 8)
             Divider()
             detailPane
+                .padding(.leading, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -364,6 +380,16 @@ struct SettingsScreen: View {
         }
     }
 
+    private var noSearchResultsRow: some View {
+        Text("未找到匹配的设置项")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 12)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
     private func matchesSearch(_ category: SettingsCategory, groupTitle: String, tokens: [String]) -> Bool {
         let haystack = [category.label, category.description, groupTitle] + category.destination.searchKeywords
         return tokens.allSatisfy { token in
@@ -377,19 +403,21 @@ struct SettingsScreen: View {
         return List {
             if groups.isEmpty {
                 Section {
-                    Text("未找到匹配的设置项")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 12)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    noSearchResultsRow
                 }
             } else {
                 ForEach(groups) { group in
                     Section {
-                        ForEach(group.categories) { category in
-                            sidebarRow(category)
+                        ForEach(Array(group.categories.enumerated()), id: \.element.id) { index, category in
+                            let previousSelected = index > 0
+                                && group.categories[index - 1].destination == selectedDestination
+                            let nextSelected = index + 1 < group.categories.count
+                                && group.categories[index + 1].destination == selectedDestination
+                            sidebarRow(
+                                category,
+                                hidesTopSeparator: previousSelected,
+                                hidesBottomSeparator: nextSelected
+                            )
                         }
                     } header: {
                         Text(group.title)
@@ -403,8 +431,9 @@ struct SettingsScreen: View {
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
-            // 搜索条不随列表滚动；往上滚时从搜索条下沿往上的整片顶部都铺着材质，
-            // 材质向上延伸到导航栏下方，底部 10pt 渐隐避免与列表内容交界出现硬边。
+            // 搜索条不随列表滚动；底色用与列表背景完全一致的不透明色（OLED 纯黑也是同一色），
+            // 不再用 `.bar` 材质（会在纯黑上发灰成一块明显长方形）；
+            // 底色向上延伸到导航栏下方，底部 10pt 渐隐让滚动内容干净收进搜索条下沿。
             sidebarSearchField
                 .padding(.horizontal, 12)
                 .padding(.top, 2)
@@ -412,7 +441,7 @@ struct SettingsScreen: View {
                 .frame(maxWidth: .infinity)
                 .background {
                     Rectangle()
-                        .fill(.bar)
+                        .fill(KazumiPalette.groupedBackground(for: colorScheme))
                         .mask {
                             VStack(spacing: 0) {
                                 Rectangle()
@@ -467,10 +496,19 @@ struct SettingsScreen: View {
         }
     }
 
-    private func sidebarRow(_ category: SettingsCategory) -> some View {
+    /// 选中行按原生设置页的做法隐藏它上下两条分割线；
+    /// 相邻行面向选中行的那一条也一起隐藏，避免共享的分隔线由邻行画出来。
+    private func sidebarRow(
+        _ category: SettingsCategory,
+        hidesTopSeparator: Bool,
+        hidesBottomSeparator: Bool
+    ) -> some View {
         let isSelected = category.destination == selectedDestination
         let selectedFill = KazumiPalette.accent(for: colorScheme)
             .opacity(colorScheme == .dark ? 0.24 : 0.14)
+        var hiddenSeparatorEdges: VerticalEdge.Set = []
+        if isSelected || hidesTopSeparator { hiddenSeparatorEdges.insert(.top) }
+        if isSelected || hidesBottomSeparator { hiddenSeparatorEdges.insert(.bottom) }
         return Button {
             select(category.destination)
         } label: {
@@ -488,6 +526,7 @@ struct SettingsScreen: View {
         }
         .buttonStyle(.plain)
         .listRowBackground(isSelected ? selectedFill : KazumiPalette.groupedRow(for: colorScheme))
+        .listRowSeparator(.hidden, edges: hiddenSeparatorEdges)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -522,9 +561,9 @@ struct SettingsScreen: View {
 
     // MARK: - 原生导航栏：< | > 液态玻璃胶囊
 
-    /// 分界线右侧起点到安全区左缘的距离：左栏宽 + 右内边距 8pt + 1pt 分界线。
+    /// 右栏内容左缘到安全区左缘的距离：左栏宽 + 左栏右内边距 8pt + 1pt 分界线 + 右栏左内边距 8pt。
     private var detailPaneLeadingEdge: CGFloat {
-        sidebarWidth + 8 + 1
+        sidebarWidth + 8 + 1 + 8
     }
 
     /// 原生 `.principal` 槽位在导航栏里水平居中，给它 `安全区宽 − 2 × 目标左缘` 的宽度，
