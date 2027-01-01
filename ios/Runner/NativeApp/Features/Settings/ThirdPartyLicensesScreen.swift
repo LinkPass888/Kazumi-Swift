@@ -116,7 +116,6 @@ struct ThirdPartyLicensesScreen: View {
                 }
             }
         }
-        .settingsDetailSplitMargin()
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())

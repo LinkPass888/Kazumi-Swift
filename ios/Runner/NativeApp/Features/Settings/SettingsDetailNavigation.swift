@@ -74,27 +74,6 @@ extension View {
     }
 }
 
-/// 双栏右栏里，贴着中间分隔线的列表卡片补上和外侧一致的 16pt 内边距；
-/// 窄屏单栏与播放器内面板未注入 `settingsDetailPush`，保持系统默认边距不变。
-private struct SettingsDetailSplitMarginModifier: ViewModifier {
-    @Environment(\.settingsDetailPush) private var settingsDetailPush
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if settingsDetailPush == nil {
-            content
-        } else {
-            content.contentMargins(.horizontal, 16, for: .scrollContent)
-        }
-    }
-}
-
-extension View {
-    func settingsDetailSplitMargin() -> some View {
-        modifier(SettingsDetailSplitMarginModifier())
-    }
-}
-
 /// 双栏右栏的二级页面视图（没有 `AppRoute` 的那几个）。
 struct SettingsDetailPageView: View {
     let page: SettingsDetailPage

@@ -183,7 +183,6 @@ struct PluginShopView: View {
                 }
             }
             .contentMargins(.top, 0, for: .scrollContent)
-            .settingsDetailSplitMargin()
             .listSectionSpacing(.custom(0))
             .scrollEdgeEffectStyle(.soft, for: .top)
             .listStyle(.insetGrouped)

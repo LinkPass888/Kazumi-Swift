@@ -19,7 +19,6 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
                 .scrollContentBackground(.hidden)
         } else {
         content
-            .settingsDetailSplitMargin()
             .scrollEdgeEffectStyle(.soft, for: .top)
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)

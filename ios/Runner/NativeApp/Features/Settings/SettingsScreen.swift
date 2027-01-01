@@ -181,16 +181,12 @@ extension SettingsGroup {
 
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
     @Environment(AppRouter.self) private var router
     @Environment(PluginsController.self) private var plugins
 
     @State private var containerSize: CGSize = .zero
     @State private var selectedDestination: SettingsCategory.Destination = .player
     @State private var detailStack: [SettingsDetailEntry] = []
-
-    /// 双栏模式自绘顶栏的高度，左右两栏一致、底边对齐。
-    private static let splitTopBarHeight: CGFloat = 44
 
     /// 宽且高（iPad、Mac Catalyst、宽分屏）：左栏 300pt。
     private var isWideTier: Bool {
@@ -215,13 +211,6 @@ struct SettingsScreen: View {
         Group {
             if usesSplitLayout {
                 splitLayout
-                    .background {
-                        // 双栏自绘顶栏取代系统导航栏，隐藏导航栏后默认会关掉右滑返回；
-                        // 复用播放页同款手势接管，保证右滑返回「我的」仍可用。
-                        KazumiSwipeBackEnabler()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .ignoresSafeArea()
-                    }
             } else {
                 compactList
             }
@@ -245,9 +234,6 @@ struct SettingsScreen: View {
         }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(isShortTier ? .inline : .large)
-        // 宽屏双栏用两栏各自的紧凑顶栏取代系统导航栏，省出一整条顶部高度；
-        // 窄屏单栏保持系统导航栏与大标题不变。
-        .toolbar(usesSplitLayout ? .hidden : .automatic, for: .navigationBar)
         // 双栏（含 iPhone 横屏）收起底部悬浮 Tab Bar，避免盖住页面底部内容；
         // 窄屏单栏保持原样。
         .toolbar(usesSplitLayout ? .hidden : .automatic, for: .tabBar)
@@ -279,43 +265,12 @@ struct SettingsScreen: View {
 
     private var splitLayout: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                sidebarHeader
-                sidebarList
-            }
-            .frame(width: sidebarWidth)
+            sidebarList
+                .frame(width: sidebarWidth)
             Divider()
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    /// 左栏顶栏：圆形返回按钮 + 「设置」标题，与右栏顶栏等高。
-    private var sidebarHeader: some View {
-        HStack(spacing: 4) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
-                    .kazumiGlassCapsule(interactive: true)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回")
-
-            Text("设置")
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: Self.splitTopBarHeight)
     }
 
     private var sidebarList: some View {
@@ -333,15 +288,12 @@ struct SettingsScreen: View {
         }
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        // 双栏时左栏圆角卡片和中间分隔线之间留出与外侧对称的呼吸间距。
-        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
-    /// 右栏：纯 SwiftUI 轻量页面栈 + 自己的头部栏，不再嵌套 `NavigationStack`。
+    /// 右栏：纯 SwiftUI 轻量页面栈 + 自己的标题栏，不再嵌套 `NavigationStack`。
     private var detailPane: some View {
         VStack(spacing: 0) {
             detailHeader
-            Divider()
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -381,7 +333,8 @@ struct SettingsScreen: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
-        .frame(height: Self.splitTopBarHeight)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     @ViewBuilder

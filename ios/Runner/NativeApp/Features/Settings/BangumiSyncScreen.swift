@@ -67,7 +67,6 @@ struct BangumiSyncScreen: View {
                 )
             }
         }
-        .settingsDetailSplitMargin()
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .animation(.snappy, value: banner != nil)
