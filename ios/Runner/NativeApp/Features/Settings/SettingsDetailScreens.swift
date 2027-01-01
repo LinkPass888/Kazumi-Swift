@@ -899,6 +899,7 @@ struct DanmakuSettingsScreen: View {
 
 struct DownloadSettingsScreen: View {
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(DownloadDirectoryStore.self) private var downloadDirectory
     @Environment(SettingsStore.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
@@ -909,7 +910,7 @@ struct DownloadSettingsScreen: View {
             Section {
                 Group {
                     Button {
-                        router.push(.download)
+                        openDownloadManager()
                     } label: {
                         Label("下载管理", systemImage: "arrow.down.circle")
                     }
@@ -982,6 +983,14 @@ struct DownloadSettingsScreen: View {
             }
         }
         .kazumiSettingsDetail("下载设置")
+    }
+
+    private func openDownloadManager() {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.download)
+        } else {
+            router.push(.download)
+        }
     }
 
     private func chooseDirectory() {

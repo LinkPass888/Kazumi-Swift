@@ -39,6 +39,7 @@ struct PluginEditorView: View {
 
     @Environment(PluginsController.self) private var plugins
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -330,7 +331,11 @@ struct PluginEditorView: View {
             isSaving = true
             defer { isSaving = false }
             try await plugins.updatePlugin(plugin)
-            router.push(.pluginTest(ruleID: plugin.name))
+            if let settingsDetailPush {
+                settingsDetailPush.push(.pluginTest(ruleID: plugin.name))
+            } else {
+                router.push(.pluginTest(ruleID: plugin.name))
+            }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

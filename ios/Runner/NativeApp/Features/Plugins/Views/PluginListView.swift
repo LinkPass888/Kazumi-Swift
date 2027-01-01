@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct PluginListView: View {
     @Environment(PluginsController.self) private var plugins
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -306,6 +307,14 @@ struct PluginListView: View {
         .accessibilityLabel(String(localized: "更新规则「\(plugin.name)」"))
     }
 
+    private func openRuleTest(_ plugin: Plugin) {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.pluginTest(ruleID: plugin.name))
+        } else {
+            router.push(.pluginTest(ruleID: plugin.name))
+        }
+    }
+
     private func rowMenu(_ plugin: Plugin) -> some View {
         let isUpdatable = plugins.pluginUpdateStatus(plugin) == .updatable
         let isBusy = isUpdating || updatingRuleIDs.contains(plugin.id)
@@ -316,7 +325,7 @@ struct PluginListView: View {
                 Label("编辑规则", systemImage: "square.and.pencil")
             }
             Button {
-                router.push(.pluginTest(ruleID: plugin.name))
+                openRuleTest(plugin)
             } label: {
                 Label("测试规则", systemImage: "testtube.2")
             }

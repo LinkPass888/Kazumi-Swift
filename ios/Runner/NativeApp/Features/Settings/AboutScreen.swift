@@ -4,6 +4,7 @@ struct AboutScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
     @State private var updateState: UpdateState = .idle
 
@@ -65,7 +66,7 @@ struct AboutScreen: View {
                     symbol: "list.bullet.rectangle",
                     detail: "看每个版本改了什么"
                 ) {
-                    router.push(.changelog)
+                    openChangelog()
                 }
 
                 VStack(spacing: 8) {
@@ -128,6 +129,14 @@ struct AboutScreen: View {
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func openChangelog() {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.changelog)
+        } else {
+            router.push(.changelog)
+        }
     }
 
     private func actionRow(

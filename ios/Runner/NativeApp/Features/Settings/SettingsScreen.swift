@@ -26,6 +26,27 @@ struct SettingsCategory: Identifiable, Hashable {
     let destination: Destination
 }
 
+extension SettingsCategory.Destination {
+    /// 复用到 `AppRouteView` 的同一个路由，窄屏 push 与宽屏右栏根视图共用一套详情页。
+    var route: AppRoute {
+        switch self {
+        case .player: .playerSettings
+        case .danmaku: .danmakuSettings
+        case .pluginList: .pluginList
+        case .pluginShop: .pluginShop
+        case .download: .downloadSettings
+        case .notification: .notificationSettings
+        case .theme: .themeSettings
+        case .syncBackup: .syncBackup
+        case .network: .networkSettings
+        case .update: .updateSettings
+        case .logs: .logs
+        case .storage: .storage
+        case .about: .about
+        }
+    }
+}
+
 struct SettingsGroup: Identifiable, Hashable {
     let id: String
     let title: String
@@ -144,120 +165,202 @@ struct SettingsScreen: View {
     @Environment(AppRouter.self) private var router
 
     @State private var containerSize: CGSize = .zero
+    @State private var selectedDestination: SettingsCategory.Destination = .player
+    @State private var detailPath: [AppRoute] = []
 
+    /// 宽且高（iPad、Mac Catalyst、宽分屏）：左栏 300pt。
     private var isWideTier: Bool {
         containerSize.width >= 700 && containerSize.height >= 600
     }
 
+    /// 宽但矮（iPhone 横屏）：左栏收窄到 260pt，顶部标题用 inline。
     private var isShortTier: Bool {
         containerSize.width >= 700 && containerSize.height < 600
     }
 
+    /// 宽屏双栏（含 iPhone 横屏）；窄屏保持原有单栏列表。
+    private var usesSplitLayout: Bool {
+        isWideTier || isShortTier
+    }
+
+    private var sidebarWidth: CGFloat {
+        isShortTier ? 260 : 300
+    }
+
     var body: some View {
+        Group {
+            if usesSplitLayout {
+                splitLayout
+            } else {
+                compactList
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+        .onChange(of: usesSplitLayout) { _, isSplit in
+            if !isSplit { detailPath = [] }
+        }
+        .background {
+            // 这里量的是忽略安全区后的整个容器尺寸，阈值判断不受刘海/灵动岛影响；
+            // 两栏本身仍在安全区内排版，只有背景铺到屏幕边缘。
+            GeometryReader { proxy in
+                Color.clear
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        guard size.width > 0 else { return }
+                        containerSize = size
+                    }
+            }
+            .ignoresSafeArea()
+        }
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(isShortTier ? .inline : .large)
+    }
+
+    // MARK: - 窄屏单栏（保持原样）
+
+    private var compactList: some View {
         List {
             ForEach(SettingsGroup.all) { group in
-                    Section {
-                        ForEach(group.categories) { category in
-                            categoryRow(category)
-                                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
-                        }
-                    } header: {
-                        Text(group.title)
+                Section {
+                    ForEach(group.categories) { category in
+                        categoryRow(category)
+                            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                     }
+                } header: {
+                    Text(group.title)
                 }
-                #if DEBUG
-                Section("开发验证") {
-                    NavigationLink {
-                        KazumiIntentDebugView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "command")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                                .frame(width: 30)
-                            Text("快捷指令验证")
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .accessibilityIdentifier("debug-intents")
-                }
-                #endif
+            }
+            debugSection
         }
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(isShortTier ? .inline : .large)
         .scrollContentBackground(.hidden)
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { size in
-            guard size.width > 0 else { return }
-            containerSize = size
+    }
+
+    // MARK: - 宽屏双栏
+
+    private var splitLayout: some View {
+        HStack(spacing: 0) {
+            sidebarList
+                .frame(width: sidebarWidth)
+            Divider()
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var sidebarList: some View {
+        List {
+            ForEach(SettingsGroup.all) { group in
+                Section {
+                    ForEach(group.categories) { category in
+                        sidebarRow(category)
+                    }
+                } header: {
+                    Text(group.title)
+                }
+            }
+            debugSection
+        }
+        .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+    }
+
+    private var detailPane: some View {
+        NavigationStack(path: $detailPath) {
+            AppRouteView(route: selectedDestination.route)
+                .navigationDestination(for: AppRoute.self) { route in
+                    AppRouteView(route: route)
+                }
+        }
+        .id(selectedDestination)
+        .environment(\.settingsDetailPush, SettingsDetailPush { route in
+            detailPath.append(route)
+        })
+    }
+
+    private func sidebarRow(_ category: SettingsCategory) -> some View {
+        let isSelected = category.destination == selectedDestination
+        return Button {
+            select(category.destination)
+        } label: {
+            HStack(spacing: 12) {
+                settingsIcon(category)
+                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                    .frame(width: 30)
+                Text(category.label)
+                    .font(.body.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(KazumiPalette.accent(for: colorScheme).opacity(colorScheme == .dark ? 0.24 : 0.14))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func select(_ destination: SettingsCategory.Destination) {
+        guard selectedDestination != destination else { return }
+        detailPath = []
+        selectedDestination = destination
     }
 
     // MARK: - 分类行
 
-    @ViewBuilder
     private func categoryRow(_ category: SettingsCategory) -> some View {
-        switch category.destination {
-        case .player:
-            Button { router.push(.playerSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .danmaku:
-            Button { router.push(.danmakuSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .notification:
-            Button { router.push(.notificationSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .theme:
-            Button { router.push(.themeSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .syncBackup:
-            Button { router.push(.syncBackup) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .network:
-            Button { router.push(.networkSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .update:
-            Button { router.push(.updateSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .download:
-            Button { router.push(.downloadSettings) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .pluginList:
-            Button { router.push(.pluginList) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .pluginShop:
-            Button { router.push(.pluginShop) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .logs:
-            Button { router.push(.logs) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .storage:
-            Button { router.push(.storage) } label: { tile(category) }
-                .buttonStyle(.plain)
-        case .about:
-            Button { router.push(.about) } label: { tile(category) }
-                .buttonStyle(.plain)
+        Button { router.push(category.destination.route) } label: { tile(category) }
+            .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var debugSection: some View {
+        #if DEBUG
+        Section("开发验证") {
+            NavigationLink {
+                KazumiIntentDebugView()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "command")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                        .frame(width: 30)
+                    Text("快捷指令验证")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+            .accessibilityIdentifier("debug-intents")
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func settingsIcon(_ category: SettingsCategory) -> some View {
+        if let glyph = category.glyph {
+            Image.danmaku(glyph, size: DanmakuGlyph.Size.settingsTile)
+        } else {
+            Image(systemName: category.symbol)
+                .font(.system(size: 18, weight: .semibold)) // 图标尺寸：与列表其他分类图标的视觉大小对齐
         }
     }
 
     private func tile(_ category: SettingsCategory) -> some View {
         HStack(spacing: 12) {
-            Group {
-                if let glyph = category.glyph {
-                    Image.danmaku(glyph, size: DanmakuGlyph.Size.settingsTile)
-                } else {
-                    Image(systemName: category.symbol)
-                        .font(.system(size: 18, weight: .semibold)) // 图标尺寸：与列表其他分类图标的视觉大小对齐
-                }
-            }
-            .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-            .frame(width: 30)
+            settingsIcon(category)
+                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                .frame(width: 30)
             Text(category.label)
                 .font(.body)
                 .foregroundStyle(.primary)
