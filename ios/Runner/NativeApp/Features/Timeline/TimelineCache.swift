@@ -1,10 +1,15 @@
 import Foundation
+import Observation
 
 @MainActor
+@Observable
 final class TimelineCache {
     static let shared = TimelineCache()
 
-    private let directory: URL
+    /// 当前季时间表每落盘一次就加一，首页「本季新番」据此从同一份缓存同步刷新。
+    private(set) var currentRevision = 0
+
+    @ObservationIgnored private let directory: URL
 
     private init() {
         let support = (try? FileManager.default.url(
@@ -34,11 +39,12 @@ final class TimelineCache {
 
     // MARK: - 存档（内存结构化快照 + 后台落盘）
 
-    private var memoryCurrentSeason: String?
-    private var memoryCurrentDays: [JSONValue]?
-    private var storedSeason: String?
-    private var storedSeasonLoaded = false
-    private var memorySeasonDays: [String: [JSONValue]] = [:]
+    @ObservationIgnored private var memoryCurrentSeason: String?
+    @ObservationIgnored private var memoryCurrentDays: [JSONValue]?
+    @ObservationIgnored private var storedSeason: String?
+    @ObservationIgnored private var storedSeasonLoaded = false
+    @ObservationIgnored private var memorySeasonDays: [String: [JSONValue]] = [:]
+    @ObservationIgnored private var currentStoredAt: Date?
 
     func storeCurrent(rawDays: [JSONValue], seasonStart: String) {
         guard !Task.isCancelled else { return }
@@ -53,6 +59,8 @@ final class TimelineCache {
         memoryCurrentDays = rawDays
         storedSeason = seasonStart
         storedSeasonLoaded = true
+        currentStoredAt = Date()
+        currentRevision += 1
         let targetURL = fileURL(currentSeason: true, seasonStart: nil)
         Self.writeAsync(rawDays: rawDays, season: seasonStart, to: targetURL)
     }
@@ -143,6 +151,12 @@ final class TimelineCache {
         else { return nil }
         let savedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         return (days, savedAt)
+    }
+
+    /// 本次运行刚通过时间表接口更新过当前季缓存（另一页可直接复用，不再重复请求）。
+    func isCurrentStoreFresh(within interval: TimeInterval, now: Date = Date()) -> Bool {
+        guard let currentStoredAt else { return false }
+        return now.timeIntervalSince(currentStoredAt) < interval
     }
 
     func storedCurrentSeasonStart() -> String? {

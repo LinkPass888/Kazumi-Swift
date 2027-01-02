@@ -130,6 +130,9 @@ struct TimelineScreen: View {
         .onChange(of: BangumiTimelineStore.shared.revision) { _, _ in
             controller.refreshCustomEntries(collectTypes: collectTypes)
         }
+        .onChange(of: TimelineCache.shared.currentRevision) { _, _ in
+            controller.syncCurrentFromCacheIfNeeded(collectTypes: collectTypes)
+        }
         .onChange(of: openedDetailID) { _, new in
             if let new {
                 detailItemID = new
@@ -609,7 +612,7 @@ struct TimelineScreen: View {
             .scrollIndicators(.hidden)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable {
-                await controller.loadSeason(collectTypes: collectTypes)
+                await controller.loadSeason(collectTypes: collectTypes, forceNetwork: true)
             }
             .onChange(of: flashItemID) { _, new in
                 guard let new, items.contains(where: { $0.id == new }) else { return }

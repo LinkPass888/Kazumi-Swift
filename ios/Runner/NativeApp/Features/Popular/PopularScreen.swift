@@ -103,6 +103,9 @@ struct PopularScreen: View {
             controller.paintFromCache()
             Task { await controller.load() }
         }
+        .onChange(of: TimelineCache.shared.currentRevision) { _, _ in
+            Task { await controller.syncSeasonFromTimeline() }
+        }
     }
 
     private var tagToolbarItem: some ToolbarContent {
