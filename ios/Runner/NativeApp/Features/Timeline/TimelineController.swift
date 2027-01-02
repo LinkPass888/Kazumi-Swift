@@ -40,6 +40,10 @@ final class TimelineController {
     var sort: TimelineSort = .defaultOrder
     private(set) var episodeCountsRevision = 0
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
+    @ObservationIgnored private var syncedCurrentRevision = -1
+    @ObservationIgnored private var cacheSyncTask: Task<Void, Never>?
+    /// 刚由另一页刷新过的时间表缓存，短时间内直接复用，不再重复发请求。
+    private static let freshCacheWindow: TimeInterval = 600
 
     private(set) var notShowWatchedBangumis: Bool {
         didSet { defaults.set(notShowWatchedBangumis, forKey: FilterKeys.notShowWatched) }
@@ -168,7 +172,11 @@ final class TimelineController {
     }
 
     @discardableResult
-    func selectSeason(_ date: Date, collectTypes: [Int: CollectType] = [:]) -> Task<Void, Never> {
+    func selectSeason(
+        _ date: Date,
+        collectTypes: [Int: CollectType] = [:],
+        forceNetwork: Bool = false
+    ) -> Task<Void, Never> {
         loadTask?.cancel()
         mergeTask?.cancel()
         mergeTask = nil
@@ -182,21 +190,59 @@ final class TimelineController {
         self.collectTypes = collectTypes
         isLoading = true
         isTimeOut = false
-        let task = Task { [generation] in await load(date, generation: generation) }
+        let task = Task { [generation] in await load(date, generation: generation, forceNetwork: forceNetwork) }
         loadTask = task
         return task
     }
 
-    func loadSeason(_ date: Date? = nil, collectTypes: [Int: CollectType] = [:]) async {
-        await selectSeason(date ?? selectedDate, collectTypes: collectTypes).value
+    func loadSeason(
+        _ date: Date? = nil,
+        collectTypes: [Int: CollectType] = [:],
+        forceNetwork: Bool = false
+    ) async {
+        await selectSeason(date ?? selectedDate, collectTypes: collectTypes, forceNetwork: forceNetwork).value
     }
 
     func loadIfNeeded(collectTypes: [Int: CollectType]) {
-        guard !isLoading, bangumiCalendar.allSatisfy(\.isEmpty) else { return }
-        selectSeason(selectedDate, collectTypes: collectTypes)
+        guard !isLoading else { return }
+        if bangumiCalendar.allSatisfy(\.isEmpty) {
+            selectSeason(selectedDate, collectTypes: collectTypes)
+        } else {
+            syncCurrentFromCacheIfNeeded(collectTypes: collectTypes)
+        }
     }
 
-    private func load(_ date: Date, generation: Int) async {
+    /// 另一页刷新了时间表缓存时只读缓存重绘，不再发起网络请求。
+    func syncCurrentFromCacheIfNeeded(collectTypes: [Int: CollectType]) {
+        guard !isLoading, isCurrentSeason,
+              syncedCurrentRevision != TimelineCache.shared.currentRevision,
+              cacheSyncTask == nil else { return }
+        cacheSyncTask = Task { [weak self] in
+            guard let self else { return }
+            let applied = await self.refreshCurrentFromCache(collectTypes: collectTypes)
+            self.cacheSyncTask = nil
+            if applied, self.syncedCurrentRevision != TimelineCache.shared.currentRevision {
+                self.syncCurrentFromCacheIfNeeded(collectTypes: collectTypes)
+            }
+        }
+    }
+
+    @discardableResult
+    private func refreshCurrentFromCache(collectTypes: [Int: CollectType]) async -> Bool {
+        let revision = TimelineCache.shared.currentRevision
+        guard isCurrentSeason, !isLoading, syncedCurrentRevision != revision else { return false }
+        let generation = self.generation
+        let cached = await sources.cached(selectedDate)
+        guard !Task.isCancelled, generation == self.generation, isCurrentSeason, !isLoading else { return false }
+        guard let cached, !cached.allSatisfy(\.isEmpty) else { return false }
+        self.collectTypes = collectTypes
+        baseCalendar = cached
+        syncedCurrentRevision = revision
+        await rebuildCalendar(for: generation)
+        return true
+    }
+
+    private func load(_ date: Date, generation: Int, forceNetwork: Bool) async {
         guard generation == self.generation else { return }
         defer {
             if generation == self.generation {
@@ -217,8 +263,27 @@ final class TimelineController {
         guard generation == self.generation else { return }
         let airTimes = Task { if !Task.isCancelled { await sources.airTimes(date) } }
         defer { airTimes.cancel() }
-        let calendar = await sources.network(date)
-        guard generation == self.generation else { return }
+        let isCurrent = AnimeSeason.isSameSeason(date, Date())
+        var reusedFreshCache = false
+        if !forceNetwork, isCurrent,
+           TimelineCache.shared.isCurrentStoreFresh(within: Self.freshCacheWindow) {
+            // 本页刚被另一页刷新过的时间表缓存覆盖：直接复用，不再重复请求。
+            let freshRevision = TimelineCache.shared.currentRevision
+            if let cached = await sources.cached(date), !cached.allSatisfy(\.isEmpty) {
+                guard generation == self.generation else { return }
+                baseCalendar = cached
+                syncedCurrentRevision = freshRevision
+                reusedFreshCache = true
+            }
+        }
+        let calendar: [[BangumiItem]]
+        if reusedFreshCache {
+            calendar = baseCalendar
+        } else {
+            calendar = await sources.network(date)
+            guard generation == self.generation else { return }
+            if isCurrent { syncedCurrentRevision = TimelineCache.shared.currentRevision }
+        }
         if !calendar.allSatisfy(\.isEmpty) || baseCalendar.allSatisfy(\.isEmpty) {
             baseCalendar = calendar
             await rebuildCalendar(for: generation)
@@ -283,17 +348,7 @@ final class TimelineController {
 
     private func groupedBaseCalendar() -> [[BangumiItem]] {
         guard !baseCalendar.isEmpty else { return [] }
-        var grouped: [[BangumiItem]] = Array(repeating: [], count: 7)
-        for (day, items) in baseCalendar.enumerated() {
-            for item in items {
-                let column = TimelineColumn.weekday(
-                    bangumiWeekday: day + 1,
-                    airTimeOf: item.id
-                )
-                grouped[column - 1].append(item)
-            }
-        }
-        return grouped
+        return TimelineColumn.regrouped(baseCalendar)
     }
 
     static func mergeCustomEntries(

@@ -167,11 +167,13 @@ extension PopularListScreen {
             case .collected:
                 page = await BangumiAPI.collected(limit: Self.pageSize, offset: offset)
             case .season:
-                let range = AnimeSeason.seasonRange(for: Date())
-                let groups = BangumiAcceleration.usesKazumiCache
-                    ? await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
-                    : await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
-                page = groups.flatMap { $0 }
+                let groups: [[BangumiItem]]
+                if let cached = await BangumiAPI.cachedCalendar() {
+                    groups = cached
+                } else {
+                    groups = await BangumiAPI.calendar()
+                }
+                page = SeasonShelfOrder.ordered(groups)
                 reachedEnd = true
             case .tag(let tag):
                 page = BangumiAcceleration.usesKazumiCache

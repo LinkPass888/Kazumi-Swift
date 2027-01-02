@@ -149,6 +149,7 @@ enum BangumiAPI {
     private static let inFlightInfo = OSAllocatedUnfairLock(
         initialState: [Int: Task<BangumiItem?, Never>]()
     )
+    private static let inFlightCalendar = OSAllocatedUnfairLock<Task<[[BangumiItem]], Never>?>(initialState: nil)
 
     static var searchIncludesNSFW: Bool {
         get { searchIncludesNSFWBox.withLock { $0 } }
@@ -218,7 +219,24 @@ enum BangumiAPI {
 
     // MARK: - 每日放送
 
+    /// 全应用共用一次在途的每日放送请求：首页「本季新番」和时间表同时刷新时也只发一次网络请求。
     static func calendar() async -> [[BangumiItem]] {
+        let task: Task<[[BangumiItem]], Never> = inFlightCalendar.withLock { running in
+            if let running { return running }
+            let created = Task<[[BangumiItem]], Never> {
+                await fetchCalendar()
+            }
+            running = created
+            return created
+        }
+        let result = await task.value
+        inFlightCalendar.withLock { running in
+            if running == task { running = nil }
+        }
+        return result
+    }
+
+    private static func fetchCalendar() async -> [[BangumiItem]] {
         var result: [[BangumiItem]] = []
         do {
             let json = try await get(BangumiEndpoints.apiNextDomain + BangumiEndpoints.calendar)

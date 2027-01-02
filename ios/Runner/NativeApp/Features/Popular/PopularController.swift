@@ -21,6 +21,11 @@ final class PopularController {
 
     private let cache: PopularRowCache
     private let subjectCache = BangumiSubjectCache.shared
+    @MainActor
+    private final class SeasonFetchState {
+        var forceNetwork = false
+    }
+    private let seasonState: SeasonFetchState
     private var loadTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var trendingFetchedSource: String?
@@ -30,9 +35,7 @@ final class PopularController {
 
     init(
         cache: PopularRowCache = .shared,
-        fetchRow: @escaping @MainActor (String) async -> [PopularPoster] = { name in
-            await PopularController.fetchRowFromNetwork(named: name)
-        },
+        fetchRow: (@MainActor (String) async -> [PopularPoster])? = nil,
         fetchHeroDetail: (@MainActor (Int, Bool) async -> BangumiItem?)? = nil,
         timelineSeasonTag: @escaping @MainActor () -> String? = {
             TimelineCache.shared.storedCurrentSeasonStart().flatMap {
@@ -40,8 +43,12 @@ final class PopularController {
             }
         }
     ) {
+        let seasonState = SeasonFetchState()
+        self.seasonState = seasonState
         self.cache = cache
-        self.fetchRow = fetchRow
+        self.fetchRow = fetchRow ?? { name in
+            await PopularController.fetchRowFromNetwork(named: name, forceSeasonRefresh: seasonState.forceNetwork)
+        }
         self.fetchHeroDetail = fetchHeroDetail
         self.timelineSeasonTag = timelineSeasonTag
     }
@@ -183,6 +190,7 @@ final class PopularController {
         if let existingLoad = loadTask {
             await existingLoad.value
         }
+        seasonState.forceNetwork = true
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performLoad(force: true)
@@ -190,6 +198,7 @@ final class PopularController {
         refreshTask = task
         await task.value
         refreshTask = nil
+        seasonState.forceNetwork = false
     }
 
     private func needsFetch(_ spec: RowSpec, source: String, seasonIdentity: String) -> Bool {
@@ -197,10 +206,41 @@ final class PopularController {
         case "trending":
             return trendingFetchedSource != source
         case "season":
-            return cachedSeasonIdentity() != seasonIdentity
+            // 时间表已有本季数据时，每次加载都直接读同一份缓存（不联网），保证两边同步。
+            return hasTimelineCurrentSeasonData() || cachedSeasonIdentity() != seasonIdentity
         default:
             return cache.items(for: cacheKey(for: spec)) == nil
         }
+    }
+
+    private func hasTimelineCurrentSeasonData() -> Bool {
+        TimelineCache.shared.storedCurrentSeasonStart() == AnimeSeason.seasonRange(for: Date()).start
+    }
+
+    /// 时间表缓存更新后从同一份缓存同步「本季新番」，只读缓存、不发网络请求。
+    func syncSeasonFromTimeline() async {
+        guard let seasonSpec = specs.first(where: { $0.name == "season" }),
+              let days = await BangumiAPI.cachedCalendar() else { return }
+        let fresh = Self.seasonPosters(from: days)
+        guard !fresh.isEmpty else { return }
+        let key = cacheKey(for: seasonSpec)
+        let identity = currentSeasonIdentity()
+        failedRowNames.remove(seasonSpec.name)
+        let existing = rows.first { $0.id == seasonSpec.name }
+        if let baseline = existing?.items, Self.isSameList(fresh, as: baseline) {
+            cache.store(
+                cache.items(for: key) ?? baseline,
+                for: key,
+                enrichedIDs: cachedEnrichedIDs(for: seasonSpec),
+                seasonIdentity: identity
+            )
+            return
+        }
+        cache.store(fresh, for: key, seasonIdentity: identity)
+        guard let index = rows.firstIndex(where: { $0.id == seasonSpec.name }) else { return }
+        var updated = rows
+        updated[index] = makeRow(seasonSpec, items: fresh)
+        if updated != rows { setRows(updated) }
     }
 
     private func performLoad(force: Bool) async {
@@ -413,10 +453,10 @@ final class PopularController {
 
     // MARK: - 取数（不碰 UI 状态，方便并行）
 
-    static func fetchRowFromNetwork(named name: String) async -> [PopularPoster] {
+    static func fetchRowFromNetwork(named name: String, forceSeasonRefresh: Bool = false) async -> [PopularPoster] {
         switch name {
         case "trending": return await fetchTrending()
-        case "season": return await fetchSeason()
+        case "season": return await fetchSeason(forceNetwork: forceSeasonRefresh)
         case "ranked": return await fetchRanked()
         case "collected": return await fetchCollected()
         default: return []
@@ -431,13 +471,19 @@ final class PopularController {
         return (items ?? []).map(PopularPoster.init)
     }
 
-    private static func fetchSeason() async -> [PopularPoster] {
-        let range = AnimeSeason.seasonRange(for: Date())
-        let groups = BangumiAcceleration.usesKazumiCache
-            ? await BangumiAPI.mirrorSeasonCalendar(start: range.start, end: range.end)
-            : await BangumiAPI.seasonCalendarBySearch(start: range.start, end: range.end)
-        let flat = groups.flatMap { $0 }
-        return flat.prefix(rowSize).map(PopularPoster.init)
+    /// 首页「本季新番」复用时间表同一份数据（TimelineCache）；强制刷新时才走一次共用的 calendar() 网络请求。
+    private static func fetchSeason(forceNetwork: Bool) async -> [PopularPoster] {
+        if !forceNetwork, let days = await BangumiAPI.cachedCalendar() {
+            let posters = seasonPosters(from: days)
+            if !posters.isEmpty { return posters }
+        }
+        let days = await BangumiAPI.calendar()
+        return seasonPosters(from: days)
+    }
+
+    /// 与「更多」列表同一套顺序（今天在前，同一天内评分高的在前），首页栏只取前 rowSize 个。
+    private static func seasonPosters(from days: [[BangumiItem]]) -> [PopularPoster] {
+        SeasonShelfOrder.ordered(days).prefix(rowSize).map(PopularPoster.init)
     }
 
     private static func fetchRanked() async -> [PopularPoster] {
