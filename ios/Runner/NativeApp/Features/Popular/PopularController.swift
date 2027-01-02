@@ -481,14 +481,9 @@ final class PopularController {
         return seasonPosters(from: days)
     }
 
+    /// 与「更多」列表同一套顺序（今天在前，同一天内评分高的在前），首页栏只取前 rowSize 个。
     private static func seasonPosters(from days: [[BangumiItem]]) -> [PopularPoster] {
-        var seen = Set<Int>()
-        var posters: [PopularPoster] = []
-        for item in days.flatMap({ $0 }) where seen.insert(item.id).inserted {
-            posters.append(PopularPoster(item))
-            if posters.count == rowSize { break }
-        }
-        return posters
+        SeasonShelfOrder.ordered(days).prefix(rowSize).map(PopularPoster.init)
     }
 
     private static func fetchRanked() async -> [PopularPoster] {

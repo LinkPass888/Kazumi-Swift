@@ -173,8 +173,7 @@ extension PopularListScreen {
                 } else {
                     groups = await BangumiAPI.calendar()
                 }
-                var seen = Set<Int>()
-                page = groups.flatMap { $0 }.filter { seen.insert($0.id).inserted }
+                page = SeasonShelfOrder.ordered(groups)
                 reachedEnd = true
             case .tag(let tag):
                 page = BangumiAcceleration.usesKazumiCache
