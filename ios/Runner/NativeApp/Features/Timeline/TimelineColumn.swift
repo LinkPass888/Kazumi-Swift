@@ -19,6 +19,19 @@ enum TimelineColumn {
             updateEpochMs: BangumiAirTimeService.shared.nextUpdateEpoch(for: subjectID)
         )
     }
+
+    /// 把 Bangumi 原始星期桶（周一…周日）按深夜档规则重新分到 7 列，第 0 个元素是周一。
+    @MainActor
+    static func regrouped(_ days: [[BangumiItem]]) -> [[BangumiItem]] {
+        var grouped: [[BangumiItem]] = Array(repeating: [], count: 7)
+        for (day, items) in days.enumerated() where day < 7 {
+            for item in items {
+                let column = weekday(bangumiWeekday: day + 1, airTimeOf: item.id)
+                grouped[column - 1].append(item)
+            }
+        }
+        return grouped
+    }
 }
 
 @MainActor

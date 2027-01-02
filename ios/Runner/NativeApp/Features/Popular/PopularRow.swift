@@ -19,17 +19,19 @@ enum PopularListSource: Hashable, Sendable {
 }
 
 /// 首页「本季新番」与「更多」列表共用的展示顺序：
-/// 从今天对应的放送星期开始循环往后排（今天 → 明天 → … → 昨天），同一天内按评分从高到低，没出分的排在该天末尾。
+/// 先按时间表同一套规则重新分组（凌晨 6 点前的深夜档顺延到后一天，尚未加载 airTime 的番回落到原始星期），
+/// 再从今天对应的放送星期开始循环往后排（今天 → 明天 → … → 昨天），同一天内按评分从高到低，没出分的排在该天末尾。
 enum SeasonShelfOrder {
+    @MainActor
     static func ordered(_ days: [[BangumiItem]], today: Date = Date()) -> [BangumiItem] {
+        let grouped = TimelineColumn.regrouped(days)
         let start = max(0, min(6, DateTimeHelper.isoWeekday(today) - 1))
         var seen = Set<Int>()
         var result: [BangumiItem] = []
         for offset in 0..<7 {
             let day = (start + offset) % 7
-            guard day < days.count else { continue }
             var ranked: [(index: Int, item: BangumiItem)] = []
-            for (index, item) in days[day].enumerated() where seen.insert(item.id).inserted {
+            for (index, item) in grouped[day].enumerated() where seen.insert(item.id).inserted {
                 ranked.append((index, item))
             }
             ranked.sort { lhs, rhs in

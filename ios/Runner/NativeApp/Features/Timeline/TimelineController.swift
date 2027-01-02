@@ -348,17 +348,7 @@ final class TimelineController {
 
     private func groupedBaseCalendar() -> [[BangumiItem]] {
         guard !baseCalendar.isEmpty else { return [] }
-        var grouped: [[BangumiItem]] = Array(repeating: [], count: 7)
-        for (day, items) in baseCalendar.enumerated() {
-            for item in items {
-                let column = TimelineColumn.weekday(
-                    bangumiWeekday: day + 1,
-                    airTimeOf: item.id
-                )
-                grouped[column - 1].append(item)
-            }
-        }
-        return grouped
+        return TimelineColumn.regrouped(baseCalendar)
     }
 
     static func mergeCustomEntries(
