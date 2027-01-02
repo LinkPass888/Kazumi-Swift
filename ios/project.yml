@@ -86,6 +86,15 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
 
+    # 本地 Xcode / xcodebuild 构建前也给 MPVKit 打 MoltenVK 画面实时适配补丁
+    # （CI 在解析完包之后已经跑过，脚本按已打补丁标记幂等跳过）。
+    # 必须在链接 Libmpv 之前运行，所以放在 preBuildScripts。
+    preBuildScripts:
+      - name: Patch MPVKit MoltenVK viewport resize
+        basedOnDependencyAnalysis: false
+        script: |
+          /bin/sh "$SRCROOT/Scripts/patch-moltenvk-resize-build-phase.sh"
+
     sources:
       # 纯 SwiftUI 业务代码。
       - path: Runner/NativeApp
